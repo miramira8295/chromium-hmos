@@ -173,6 +173,8 @@ struct Browser {
 | `url`、`domain`、`title` | 当前标签页。**`url` 只用于显示**:`data:` 网址只保留开头的类型部分,其他网址最长 2048 个字符。 |
 | `loading`、`canGoBack`、`canGoForward` | 用于驱动地址栏和前进后退按钮。 |
 | `tabs`、`tabCount`、`activeTabIndex` | 标签列表。每个标签有 `index`、`active`、`url`、`title`、`loading`。 |
+| `tabCloseReceipts` | 为 `true` 时，可恢复的标签关闭后会向所属窗口发送 `tabClosed`。旧内核省略此字段。 |
+| `activeNavigationId` | 可选字符串，标识当前已提交的历史项和文档。相同地址重新加载后会变化。内核暂时无法标识当前文档时省略。 |
 | `mobileUi`、`uiFamily` | 引擎当前使用的 UI 形态。 |
 | `loadProgress` | 0–1,不在加载时为 1。地址栏进度条用它。 |
 | `requestDesktopSite` | 当前标签是否在请求桌面版网站。 |
@@ -280,7 +282,7 @@ setAnchorRects { anchors: { id, x, y, width, height }[] }
 网页没有消费的按键,Chromium 解析成命令之后,属于外壳界面的那些改发事件:
 
 ```
-pageScrollSettled { url, scrollX, scrollY, pageWidth, pageHeight }
+pageScrollSettled { url, scrollX, scrollY, pageWidth, pageHeight, tabId?, scrollRatio?, imageIndex?, imageOffset?, imageKey? }
 
 滚动停下 300ms 后推一次,一次滚动只推一次。单位是 CSS 像素。
 
@@ -361,10 +363,10 @@ Chromium 自己的安装确认框,用户确认后才装。
 |---|---|---|
 | `moveTab` | `id`, `toIndex` | 按 id 重排标签 |
 | `activateTabById` | `id` | 按 id 切换标签 |
-| `handleBack` | `requestId` | `backHandled { requestId, handled, by? }`。系统返回手势**先发这条,不要直接发 `back`**。网页处于全屏(见 `pageFullscreenChanged`)时内核先退出全屏,`by` 为 `fullscreen`;否则内核先关浏览器自己打开的气泡或对话框(装完扩展的"已添加"气泡、权限询问等,手机上没有别的办法关掉它们),`by` 为 `browserDialog`;没有的话再问网页,页面开着 `<dialog>`、全屏、或自己注册了 CloseWatcher 时 `by` 为 `page`。`handled` 为 true 时外壳就不要再后退 |
+| `handleBack` | `requestId`，可选 `tabId`、`navigationId`、`url`、`fullscreenOnly` | 系统返回先发这条。依次尝试退出网页全屏、关闭浏览器气泡或对话框、通知网页 CloseWatcher。`backHandled { requestId, handled, by? }` 的 `by` 分别为 `fullscreen`、`browserDialog`、`page`。`handled: true` 时结束本次返回。 |
 | `insertText` | `text`，菜单粘贴时必须带 `requestId` | 外壳经用户点击系统 `PasteButton` 读取纯文本后发送。带 `requestId` 时，内核校验原菜单、原文档、活动标签页及焦点框架，然后关闭菜单并按普通粘贴路径插入；过期请求忽略。不带 ID 保留原有“当前输入位置”语义，不能用于异步菜单粘贴 |
 | `groupTabs` | `ids`, `openerIds?` | 把这些标签编成一个组。`openerIds` 与 `ids` 等长、`''` 表示没有,用来在重启后把"谁打开了谁"一起交回来(内核按 session id 记 opener,重开的标签是全新的,自己推不出来);长度对不上就整个忽略。自己保存网址列表、启动后逐个 `newTab` 重开的外壳用这个把组重新建起来。少于两个不建组;已经在别的组里的会退出来加入新组 |
-| `getPageContinuation` | `requestId` | `pageContinuation { requestId, url, title, scrollX, scrollY, pageWidth, pageHeight }`。当前窗口的当前标签 |
+| `getPageContinuation` | `requestId` | `pageContinuation { requestId, url, title, scrollX, scrollY, pageWidth, pageHeight, tabId?, scrollRatio?, imageIndex?, imageOffset?, imageKey? }`。当前窗口的当前标签 |
 | `closeTabById` | `id`, `returnToOpener?` | 按 id 关闭标签。`returnToOpener: true` 时关掉后切回打开它的那个标签(它还在的话);不传时用 Chromium 自己的规则挑下一个 |
 | `passwordAuthReset` | `reason?` | 让上一次身份验证立即失效。外壳在进入后台、以及在普通/无痕窗口之间切换时发。锁屏由内核自己监听,不用发 |
 | `moveTabToNewWindow` | `id` | 把标签拖出成为独立窗口。新窗口和无痕窗口同一形状:`windowRole: "browser"` 事件 + `aura_win_<widget>` 表面。同 Profile,不受单进程限制 |
@@ -484,7 +486,7 @@ function report() {
 | `home` | | 回到主页 |
 | `newTab` | `url?` | 新建标签页 |
 | `activateTab` | `index` | 切换标签页 |
-| `closeTab` | `index` | 关闭标签页 |
+| `closeTab` | `index`、可选 `id` | 提供非空 `id` 时仅关闭该标签，目标已关闭或移出窗口时忽略。旧外壳可以只传 `index`。 |
 | `requestState` | | 让引擎立即推送一次 `BrowserStateSnapshot`,即使没有变化 |
 | `filePickerResult` | `requestId`, `paths`, `fileTypeIndex`, `canceled` | 回复 `filePickerRequested` |
 | `permissionResult` | `requestId`, `granted`, `denied` | 回复 `permissionsRequested` |
@@ -718,7 +720,7 @@ Chromium 首次访问时重新抓。这是一直如此，不是偶尔。
 
 - **保存位置**：
   - 外壳页面出现后调用 HAR 的 `ShellDownloadDirectory.prepare(context)`。它用 `DocumentViewPicker` 的下载模式取到 `Download/<包名>` 目录，不弹界面，授权长期有效。
-  - 再把拿到的 URI 用 `setDownloadDirectory { uri }` 命令发给引擎。引擎把它设为 Chromium 的默认下载目录，并关掉"下载前询问保存位置"。
+  - 再把拿到的 URI 用 `setDownloadDirectory { uri }` 命令发给引擎，设为 Chromium 的默认下载目录。普通下载是否询问保存位置由用户偏好 `downloadAskWhereToSave` 控制，默认关闭。
   - **不能在页面出现之前调用**：在 `onWindowStageCreate` 里调用，选择器会报 13900042 错误。所以这个目录没法通过启动配置传，启动配置里的 `downloadDirectoryUri` 只适用于外壳已经保存了上次拿到的 URI 的情况。
   - 引擎收到目录之前开始的下载，仍会弹出系统的"选择保存位置"面板。
   - `filePath` 是真实路径，外壳用 `fileUri.getUriFromPath` 转成 URI 后再打开或分享。
@@ -986,8 +988,11 @@ siteEnabled=false 按 scheme/host/effective port 精确跳过该站点的两个�
 `newTab` 加了两个参数:`groupId` 非空时新页插到这个组的**末尾**(不是当前页旁边)、
 `openerId` 设为当前标签;`background: true` 时不切过去。
 
-关闭标签(`closeTab` / `closeTabById`)会写进"最近关闭",`restoreRecentlyClosed`
-能把它恢复回来 —— 组的撤销靠这个。
+普通窗口的标签关闭并产生恢复记录后，所属窗口会收到 `tabClosed { tabId, closedId }`。
+`tabId` 是原标签的稳定 ID，`closedId` 是这次关闭生成的记录 ID。撤销时向原窗口发送
+`restoreRecentlyClosed { id: closedId }`，可以分别恢复网址相同的标签。网页要求确认离开时，
+用户确认并实际关闭后才发送事件。取消关闭、移到其他窗口、无痕标签均无回执。
+用关闭命令关掉窗口的最后一页会在原标签打开新标签页，此时也没有关闭记录。
 
 组成员变化不另发事件,照常在 `tabs` 里读。
 
@@ -1060,9 +1065,15 @@ pageFullscreenChanged { windowId?: number, fullscreen: boolean }
 的,要外壳收到后隐藏,并把窗口切到沉浸式全屏;`false` 时恢复。全屏期间网页区域
 尺寸变化照常上报,内核按新尺寸布局。
 
+事件会送到发起全屏的网页组件。平板上拖出的标签和独立网页应用应通过各自的宿主窗口调整系统栏和网页顶部留白。多个网页组件共用一个系统窗口时，由当前显示的网页决定系统栏状态，最后一个全屏组件退出后再恢复该窗口的布局。
+
 退出全屏:系统返回走 `handleBack`,网页全屏时内核退出全屏并回
 `backHandled { handled: true, by: 'fullscreen' }`,随后发 `pageFullscreenChanged
 { fullscreen: false }`。网页自己退出(Esc、页面按钮)也会发这条。
+
+若按下返回时网页已全屏，传 `fullscreenOnly: true`。命令到达前网页自行退出时，内核也会回 `handled: true` 并省略 `by`，本次按键结束。
+
+外壳可在 `handleBack` 及其后续的 `back`、`home`、`closeTabById` 中携带按键时快照的活动标签 `tabId`、`url` 和 `activeNavigationId`（命令字段名为 `navigationId`）。提供 `tabId` 即启用核对，其余两个字段按需提供。内核执行时逐项比对，目标已变时丢弃命令，`handleBack` 仍回 `handled: true`。`closeTabById` 的 `id` 也须指向该活动标签。省略 `tabId` 时沿用原行为。
 
 内核在网页切换全屏时立即重建状态并发出事件;定时检查兜底。
 
@@ -1173,16 +1184,11 @@ ArkUI/系统接口，不替代 ArkTS 编译）。无声验收页为
 
 `browsingApiVersion` 3 起。
 
-- **优先用 `pageScrollSettled`**。滚动停下 300ms 后内核主动推一次,外壳存着就行,
-  `onContinue` 里直接拿,不用等回复。
-- 拿不准的时候再用 `getPageContinuation`,它要问渲染进程,答案晚一两帧才到 ——
-  `onContinue` 是同步回调,等不起。
-- 位置一律是 **CSS 像素**;`pageWidth` / `pageHeight` 是文档总宽高。目标设备宽度
-  不同、排版会变,所以按 `scrollY / pageHeight` 这个比例换算,不要直接搬像素。
-- 恢复:`newTab { url, scrollRatio }`,`scrollRatio` 是 0–1。页面**加载完成**后
-  滚一次(`load` 事件;4 秒还没 load 完就按当时的高度滚),**只滚这一次**。用户在
-  这之前自己滚过、或者用了手势/滚轮,就不滚了 —— 到了地方又被拽走比停在顶部更糟。
-- 无痕窗口不接续,内核这边没有特别处理,外壳不发就行。
+- 网页首次加载、滚动、点按或翻页键操作结束后，内核防抖发送 `pageScrollSettled`，并在版面稳定后补一次。外壳按活动标签 `tabId` 和地址缓存，系统同步调用 `onContinue` 时即可取用。尚无样本时可预先发 `getPageContinuation`，结果通过 `pageContinuation` 返回。
+- `scrollY`、`pageHeight` 等原字段以 CSS 像素表示文档尺寸。新版遇到独立滚动的阅读区域时提供该区域的 `scrollRatio`。缺少时使用原来的 `scrollY / pageHeight`。两者的有效范围均为 0–1。
+- 屏幕中点位于主文档内的大幅图片时，事件可携带从零起算的 `imageIndex`（0–4095）和图内纵向比例 `imageOffset`（0–1）。可选 `imageKey` 是 1–4294967295 的整数，由图片资源路径计算。资源地址、查询参数、网页文本和输入内容均不进入锚点。采样限于普通 HTTP(S) 标签的顶层文档。
+- 目标设备通过 `newTab { url, scrollRatio, imageIndex?, imageOffset?, imageKey? }` 恢复。页面加载完毕或提交后的等待期限到达后，内核以资源指纹定位图片；同指纹图片按与原序号的距离选择。缺少指纹时按原序号定位。图片无法识别时使用整页或阅读区域的比例。
+- 锚点恢复期间最多约五秒内有限次数调整位置，以等候懒加载、修正前面图片补高造成的偏移。用户触摸、滚轮、键盘输入、页面切换或隐藏后结束定位。旧版只使用 `scrollRatio`。无痕标签与含嵌入凭据的地址不采样、不恢复。
 
 **网站图标**
 
@@ -1359,7 +1365,7 @@ HAR 的 `module.json5` 声明了 13 项权限(包括 WebAuthn 用到的 `ACCESS_
 |---|---|
 | 一个进程只能有一个浏览器 `WebWindow` | 同一个进程里只能初始化一次 Chromium。多窗口(PWA)通过 `onAuxiliaryWindowState` 的 `pwa` 角色另开窗口。 |
 | 手机上默认是单进程模式 | 手机上网页和浏览器默认在同一个进程里(`--single-process`)。平板和 2in1 是多进程。可显式开启默认关闭的 `experimentalPhoneFork` 实验，验证范围见第 8 节。 |
-| 远程调试端口始终打开 | 非 headless 模式下,引擎监听 `127.0.0.1:9222`。**发布正式版之前必须关闭**,目前还没有开关。 |
+| 158 远程调试 | 常规引擎关闭 CDP 与浏览器内容 MCP。仅原生非正式调试构建可在 GN 中显式设置 `ohos_enable_remote_debugging=true`；启用后有界面模式在本机回环地址提供诊断服务。 |
 | JIT 取决于启动环境 | 构建包含 JIT 编译器；匿名可执行内存探测失败时，可由外壳通过 `jitCompatibility:true` 尝试兼容请求并复测，仍失败则使用解释器。显式 jitless 优先。实际模式看 `aboutInfo.jitEnabled`，不由手机/平板或签名类型直接推断。解释器模式下 WebAssembly 使用 DrumBrake。 |
 | SURFACE 模式下的旋转未验证 | 手机横竖屏、平板和折叠屏的展开折叠,还需要在真机上确认。 |
 | 投屏、PWA 菜单的实现还在 `entry/` 里 | 新外壳需要的话,先从参考实现复制,之后会移进 HAR。 |

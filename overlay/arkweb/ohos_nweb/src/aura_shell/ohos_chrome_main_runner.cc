@@ -393,9 +393,11 @@ bool OhosChromeMainRunner::EnsureStarted(const AuraStartupConfig& config) {
   }
   started_ = true;
   jit_visible_ = false;
+#if defined(OHOS_ENABLE_REMOTE_DEBUGGING)
   if (!config.headless) {
     mcp_server_.Start();
   }
+#endif
   chrome_thread_ =
       std::thread(&OhosChromeMainRunner::RunChromeMainOnThread, this);
   chrome_thread_.detach();
@@ -491,7 +493,9 @@ void OhosChromeMainRunner::OnThemeFontChanged(const std::string& font_id) {
 
 void OhosChromeMainRunner::Shutdown() {
   AURA_LOG_I("AuraShell Chromium runtime shutdown requested");
+#if defined(OHOS_ENABLE_REMOTE_DEBUGGING)
   mcp_server_.Stop();
+#endif
   chrome::ohos::ShutdownAuraShellBrowser();
 }
 
@@ -536,8 +540,10 @@ std::vector<std::string> OhosChromeMainRunner::BuildArgumentsLocked(
     // backend the embedder brings itself.
     arguments.push_back("--ohos-enable-sync");
   } else {
+#if defined(OHOS_ENABLE_REMOTE_DEBUGGING)
     arguments.push_back("--remote-debugging-address=127.0.0.1");
     arguments.push_back("--remote-debugging-port=9222");
+#endif
 
     // Unset on purpose almost always: the blocklist already takes
     // rasterization off a GPU whose fences do not work, which is what the
@@ -773,6 +779,10 @@ std::vector<std::string> OhosChromeMainRunner::BuildArgumentsLocked(
 
   for (const AuraAdditionalSwitch& additional_switch :
        config.additional_switches) {
+    // The build controls the local endpoints and the headless runner has none.
+    if (additional_switch.key.starts_with("remote-debugging-")) {
+      continue;
+    }
     if (!IsValidSwitchKey(additional_switch.key)) {
       AURA_LOG_E("AuraShell ignored an invalid additional switch key");
       continue;
@@ -830,7 +840,9 @@ void OhosChromeMainRunner::RunChromeMainOnThread() {
   const int exit_code = ChromeMain(static_cast<int>(argv.size()), argv.data());
   if (startup_config.experimental_phone_fork)
     base::internal::StopOhosForkServer();
+#if defined(OHOS_ENABLE_REMOTE_DEBUGGING)
   mcp_server_.Stop();
+#endif
   chrome::ohos::NotifyAuraShellBrowserStopped();
   {
     std::lock_guard<std::mutex> lock(mutex_);

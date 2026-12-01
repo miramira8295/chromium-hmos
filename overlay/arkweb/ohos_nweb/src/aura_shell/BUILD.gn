@@ -33,9 +33,13 @@ source_set("aura_shell_core") {
     "ohos_aura_xcomponent_bridge.h",
     "ohos_chrome_main_runner.cc",
     "ohos_chrome_main_runner.h",
-    "ohos_mcp_server.cc",
-    "ohos_mcp_server.h",
   ]
+  if (ohos_enable_remote_debugging) {
+    sources += [
+      "ohos_mcp_server.cc",
+      "ohos_mcp_server.h",
+    ]
+  }
 
   deps = [
     "//base",

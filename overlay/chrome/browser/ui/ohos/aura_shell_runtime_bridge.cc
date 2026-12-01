@@ -198,6 +198,7 @@
 #include "content/public/browser/page_navigator.h"
 #include "content/public/browser/document_service.h"
 #include "content/public/browser/render_frame_host.h"
+#include "services/metrics/public/cpp/ukm_source_id.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_widget_host.h"
@@ -1440,6 +1441,48 @@ std::string ShellTabId(content::WebContents* contents) {
   return id.is_valid() ? base::NumberToString(id.id()) : std::string();
 }
 
+std::string ShellBackNavigationId(content::WebContents* contents) {
+  if (contents->IsBeingDestroyed()) {
+    return {};
+  }
+  const auto* entry = contents->GetController().GetLastCommittedEntry();
+  auto* frame = contents->GetPrimaryMainFrame();
+  if (!entry || !frame || !frame->IsActive() || !frame->IsRenderFrameLive()) {
+    return {};
+  }
+  // A reload can reuse the history entry. The primary page's source ID
+  // comes from the last committed cross-document navigation.
+  const ukm::SourceId document_id = frame->GetPageUkmSourceId();
+  if (document_id == ukm::kInvalidSourceId) {
+    return {};
+  }
+  return base::StrCat({base::NumberToString(entry->GetUniqueID()), ":",
+                       base::NumberToString(document_id)});
+}
+
+bool MatchesShellBackTarget(content::WebContents* active,
+                            const base::DictValue& command) {
+  if (!command.Find("tabId")) {
+    return true;
+  }
+  const std::string* tab = command.FindString("tabId");
+  if (!active || !tab || tab->empty() || *tab != ShellTabId(active)) {
+    return false;
+  }
+  if (command.Find("navigationId")) {
+    const std::string* navigation = command.FindString("navigationId");
+    if (!navigation || navigation->empty() ||
+        *navigation != ShellBackNavigationId(active)) {
+      return false;
+    }
+  }
+  if (command.Find("url")) {
+    const std::string* url = command.FindString("url");
+    return url && *url == ShellVisibleUrl(active->GetVisibleURL());
+  }
+  return true;
+}
+
 content::WebContents* FindTabById(TabStripModel* tabs,
                                   const std::string* id) {
   if (!tabs || !id || id->empty()) {
@@ -2365,11 +2408,6 @@ void SendTabThumbnails(gfx::AcceleratedWidget widget,
 
 // --- Tab groups. ----------------------------------------------------------
 
-// Both defined further down, with the recently-closed helpers.
-sessions::TabRestoreService* RestoreServiceFor(BrowserWindowInterface* browser);
-void RememberOpenerOfClosedTab(sessions::TabRestoreService* service,
-                               content::WebContents* opener);
-
 // How the shell closes a tab. CLOSE_USER_GESTURE alone closes it and forgets
 // it: nothing reaches TabRestoreService, so the tab is missing from recently
 // closed and cannot be restored, which is what the group's undo depends on.
@@ -2471,15 +2509,15 @@ void GroupTabsById(TabStripModel* tabs, const base::DictValue& command) {
 
 // Close a tab the shell named, and afterwards go where it asked.
 void CloseTabById(gfx::AcceleratedWidget widget,
-                  BrowserWindowInterface* browser,
                   TabStripModel* tabs,
                   const base::DictValue& command) {
   content::WebContents* target = FindTabById(tabs, command.FindString("id"));
-  if (!target) {
+  if (!target ||
+      (command.Find("tabId") && target != tabs->GetActiveWebContents())) {
     return;
   }
-  const std::optional<int> index = tabs->GetIndexOfWebContents(target);
-  if (!index) {
+  const int index = tabs->GetIndexOfWebContents(target);
+  if (index == TabStripModel::kNoTab) {
     return;
   }
   // Read before the close: the tab is gone by the time it returns, and with
@@ -2496,19 +2534,16 @@ void CloseTabById(gfx::AcceleratedWidget widget,
                        ui::PAGE_TRANSITION_TYPED, 0);
     return;
   }
-  // Read before the close, and paired with the entry it produces, so undoing
-  // the close can put the reader back where they were.
-  content::WebContents* had_opener = chrome::ohos::PageOpenerOf(target);
-  tabs->CloseWebContentsAt(*index, kCloseAndRemember);
-  RememberOpenerOfClosedTab(RestoreServiceFor(browser), had_opener);
+  tabs->CloseWebContentsAt(index, kCloseAndRemember);
   if (!opener) {
     // Whatever Chromium picked. Its rule -- the tab to the right, or the one
     // that opened this one if it knows -- is the same rule every browser
     // uses and there is no reason to have a different one.
     return;
   }
-  if (const std::optional<int> back = tabs->GetIndexOfWebContents(opener)) {
-    tabs->ActivateTabAt(*back);
+  const int back = tabs->GetIndexOfWebContents(opener);
+  if (back != TabStripModel::kNoTab) {
+    tabs->ActivateTabAt(back);
   }
 }
 
@@ -2578,33 +2613,42 @@ void ToggleReaderMode(content::WebContents* contents) {
 // Windows are left out on purpose: the shell has one window per browser and
 // nothing to restore a window into.
 
-// Who opened the tab behind each recently-closed entry.
-//
-// The opener does not travel with the entry. TabRestoreService builds it from
-// the live tab through PopulateTab(), which copies navigations, the user
-// agent and a few other things but not the tab's session extra data -- that
-// is only filled in when an entry is read back from the session file, which
-// is the restart case rather than this one. So the pair is kept here, keyed
-// by the entry the close produced, for as long as that entry exists.
-//
-// Only closes the engine performs are recorded. A page closing itself with
-// window.close() is not, which is the honest limit: the shell's undo is what
-// this is for, and that always comes through here.
+// Keep the live opener under the exact history entry for a same-run undo.
 std::map<int, base::WeakPtr<content::WebContents>>& OpenersByClosedEntry() {
   static base::NoDestructor<std::map<int, base::WeakPtr<content::WebContents>>>
       map;
   return *map;
 }
 
-// Call with the opener read before the close; pairs it with whatever entry
-// the close just produced.
-void RememberOpenerOfClosedTab(sessions::TabRestoreService* service,
-                               content::WebContents* opener) {
-  if (!service || !opener || service->entries().empty()) {
+void NotifyRestorableTabClosures(gfx::AcceleratedWidget widget,
+                                TabStripModel* tabs,
+                                const TabStripModelChange& change) {
+  if (change.type() != TabStripModelChange::kRemoved ||
+      tabs->profile()->IsOffTheRecord()) {
     return;
   }
-  OpenersByClosedEntry()[service->entries().front()->id.id()] =
-      opener->GetWeakPtr();
+  // After beforeunload, Chromium pairs each removed WebContents with the
+  // entry created for it. Other tabs (including identical URLs in another
+  // window) can close while a beforeunload dialog is open.
+  for (const auto& removed : change.GetRemove()->contents) {
+    if (!removed.session_id || !removed.session_id->is_valid()) {
+      continue;
+    }
+    const std::string tab_id = ShellTabId(removed.contents);
+    if (tab_id.empty()) {
+      continue;
+    }
+    const int closed_id = removed.session_id->id();
+    if (auto* opener = chrome::ohos::PageOpenerOf(removed.contents)) {
+      OpenersByClosedEntry()[closed_id] = opener->GetWeakPtr();
+    }
+    base::DictValue event;
+    event.Set("event", "tabClosed");
+    event.Set("incognito", false);
+    event.Set("tabId", tab_id);
+    event.Set("closedId", base::NumberToString(closed_id));
+    DispatchRuntimeEvent(widget, std::move(event));
+  }
 }
 
 sessions::TabRestoreService* RestoreServiceFor(
@@ -2695,20 +2739,19 @@ void RestoreRecentlyClosed(BrowserWindowInterface* browser,
     return;
   }
   auto remembered = OpenersByClosedEntry().find(entry.id());
-  content::WebContents* opener =
-      remembered != OpenersByClosedEntry().end() ? remembered->second.get()
-                                                 : nullptr;
+  base::WeakPtr<content::WebContents> opener;
   if (remembered != OpenersByClosedEntry().end()) {
+    opener = remembered->second;
     OpenersByClosedEntry().erase(remembered);
   }
-  service->RestoreEntryById(context, entry,
-                            WindowOpenDisposition::kNewForegroundTab);
+  const auto restored = service->RestoreEntryById(
+      context, entry, WindowOpenDisposition::kNewForegroundTab);
   // The restored tab is the active one, and it is a new tab with a new id, so
   // the relation has to be made again rather than found. Skipped when the
   // opener has itself been closed in the meantime.
-  if (opener) {
+  if (opener && restored && !restored->empty()) {
     chrome::ohos::RecordPageOpener(
-        browser->GetTabStripModel()->GetActiveWebContents(), opener);
+        browser->GetTabStripModel()->GetActiveWebContents(), opener.get());
   }
 }
 
@@ -2973,6 +3016,7 @@ std::string BuildBrowserStateJson(std::string_view ui_family,
   state.Set("uiFamily", std::string(ui_family));
   state.Set("ready", false);
   state.Set("tabCount", 0);
+  state.Set("tabCloseReceipts", true);
   state.Set("activeTabIndex", -1);
   state.Set("sidePanelVisible", false);
   state.Set("sidePanelEntryId", "");
@@ -3133,6 +3177,10 @@ std::string BuildBrowserStateJson(std::string_view ui_family,
   content::WebContents* active = tabs->GetActiveWebContents();
   if (active) {
     const GURL url = active->GetVisibleURL();
+    const std::string navigation_id = ShellBackNavigationId(active);
+    if (!navigation_id.empty()) {
+      state.Set("activeNavigationId", navigation_id);
+    }
     state.Set("bookmarked", IsUrlBookmarked(browser->GetProfile(), url));
     const std::string visible_url = ShellVisibleUrl(url);
     state.Set("url", visible_url);
@@ -3722,7 +3770,8 @@ class BrowserStateWatcher : public TabStripModelObserver,
                             public zoom::ZoomObserver,
                             public dom_distiller::DistillabilityObserver {
  public:
-  explicit BrowserStateWatcher(TabStripModel* tabs) : tabs_(tabs), startup_(tabs) {
+  BrowserStateWatcher(TabStripModel* tabs, gfx::AcceleratedWidget widget)
+      : tabs_(tabs), widget_(widget), startup_(tabs) {
     tabs_->AddObserver(this);
     Follow(tabs_->GetActiveWebContents());
     WatchEveryTab();
@@ -3740,6 +3789,7 @@ class BrowserStateWatcher : public TabStripModelObserver,
   void OnTabStripModelChanged(TabStripModel* tab_strip_model,
                               const TabStripModelChange& change,
                               const TabStripSelectionChange& selection) override {
+    NotifyRestorableTabClosures(widget_, tab_strip_model, change);
     Follow(tab_strip_model->GetActiveWebContents());
     WatchEveryTab();
     RequestBrowserStateUpdate();
@@ -3873,6 +3923,7 @@ class BrowserStateWatcher : public TabStripModelObserver,
   }
 
   const raw_ptr<TabStripModel> tabs_;
+  const gfx::AcceleratedWidget widget_;
   StartupHandoff startup_;
   raw_ptr<zoom::ZoomController> zoom_ = nullptr;
   std::map<content::WebContents*, std::unique_ptr<TabStateWatcher>>
@@ -3905,13 +3956,13 @@ void BrowserStateWatcher::OnTabStripModelDestroyed(
 
 // Starts watching `tabs` if nothing does yet. Every rebuild calls this for
 // every window, so a new window is watched from its first one.
-void WatchBrowserState(TabStripModel* tabs) {
+void WatchBrowserState(TabStripModel* tabs, gfx::AcceleratedWidget widget) {
   if (!tabs) {
     return;
   }
   auto& watchers = GetBrowserStateWatchers();
   if (!watchers.contains(tabs)) {
-    watchers.emplace(tabs, std::make_unique<BrowserStateWatcher>(tabs));
+    watchers.emplace(tabs, std::make_unique<BrowserStateWatcher>(tabs, widget));
   }
 }
 
@@ -3971,7 +4022,7 @@ void UpdateBrowserStateOnUiThread(uint64_t generation,
           if (widget != gfx::kNullAcceleratedWidget) {
             const auto inset = bottom_insets.find(widget);
             TabStripModel* tabs = browser->GetTabStripModel();
-            WatchBrowserState(tabs);
+            WatchBrowserState(tabs, widget);
             UpdateShellAccessibility(widget,
                                      tabs ? tabs->GetActiveWebContents() : nullptr);
             if (inset != bottom_insets.end() && tabs) {
@@ -4795,7 +4846,7 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
   }
   if (*name == "startupProbe") {
     if (tabs && widget != gfx::kNullAcceleratedWidget) {
-      WatchBrowserState(tabs);
+      WatchBrowserState(tabs, widget);
       GetBrowserStateWatchers().at(tabs)->RequestStartup(widget, command);
     }
     return;
@@ -4867,6 +4918,19 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
   if (HandleShellExtensionUpdateCommand(*name, widget, browser, command)) {
     return;
   }
+  content::WebContents* active = tabs ? tabs->GetActiveWebContents() : nullptr;
+  if ((*name == "handleBack" || *name == "back" || *name == "home" ||
+       *name == "closeTabById") &&
+      !MatchesShellBackTarget(active, command)) {
+    if (*name == "handleBack") {
+      base::DictValue event;
+      event.Set("event", "backHandled");
+      event.Set("requestId", command.FindInt("requestId").value_or(0));
+      event.Set("handled", true);
+      DispatchRuntimeEvent(widget, std::move(event));
+    }
+    return;
+  }
   if (!browser || !tabs) {
     LOG(ERROR) << "OHOS Aura shell command has no active browser: " << *name;
     return;
@@ -4878,7 +4942,6 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
     return;
   }
 
-  content::WebContents* active = tabs->GetActiveWebContents();
   if (*name == "findInPage" && active) {
     const std::string* text = command.FindString("text");
     auto* helper = find_in_page::FindTabHelper::FromWebContents(active);
@@ -5259,12 +5322,8 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
                                     ui::PAGE_TRANSITION_TYPED,
                                     /*is_renderer_initiated=*/false);
       content::WebContents* opened = browser->OpenURL(params, {});
-      // Continuing a page from another device: the same article, in the same
-      // place, in a window of a different width -- so a fraction of the
-      // document rather than a pixel offset.
-      if (const std::optional<double> ratio =
-              command.FindDouble("scrollRatio")) {
-        chrome::ohos::RestoreScrollRatioOnce(opened, *ratio);
+      if (command.Find("scrollRatio")) {
+        chrome::ohos::RestorePagePosition(opened, url, command);
       }
     }
   } else if (*name == "pageDragFinished") {
@@ -5315,11 +5374,14 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
     if (left_fullscreen) {
       fullscreen->ExitFullscreenModeForTab(active);
     }
-    const bool closed_dialog =
-        !left_fullscreen && CloseTopBrowserDialog(browser);
-    const bool page_handled = !left_fullscreen && !closed_dialog && active &&
-                              active->SignalCloseWatcherIfActive();
-    event.Set("handled", left_fullscreen || closed_dialog || page_handled);
+    const bool fullscreen_only =
+        command.FindBool("fullscreenOnly").value_or(false);
+    const bool consumed = left_fullscreen || fullscreen_only;
+    const bool closed_dialog = !consumed && CloseTopBrowserDialog(browser);
+    const bool page_handled =
+        !consumed && !closed_dialog && active &&
+        active->SignalCloseWatcherIfActive();
+    event.Set("handled", consumed || closed_dialog || page_handled);
     if (left_fullscreen) {
       event.Set("by", "fullscreen");
     } else if (closed_dialog || page_handled) {
@@ -5367,19 +5429,21 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
       }
     }
   } else if (*name == "closeTabById") {
-    CloseTabById(widget, browser, tabs, command);
+    CloseTabById(widget, tabs, command);
   } else if (*name == "activateTab") {
     if (const std::optional<int> index = ReadTabIndex(tabs, command)) {
       tabs->ActivateTabAt(*index);
     }
   } else if (*name == "closeTab") {
+    // A delayed tap can name a tab that another action already closed.
+    if (const std::string* id = command.FindString("id"); id && !id->empty()) {
+      CloseTabById(widget, tabs, command);
+      return;
+    }
     const int index =
         ReadTabIndex(tabs, command).value_or(tabs->active_index());
     if (tabs->ContainsIndex(index) && tabs->count() > 1) {
-      content::WebContents* had_opener =
-          chrome::ohos::PageOpenerOf(tabs->GetWebContentsAt(index));
       tabs->CloseWebContentsAt(index, kCloseAndRemember);
-      RememberOpenerOfClosedTab(RestoreServiceFor(browser), had_opener);
     } else if (active) {
       NavigateOnUiThread(widget, GURL("chrome://newtab/"),
                        ui::PAGE_TRANSITION_TYPED, 0);

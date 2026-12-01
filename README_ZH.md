@@ -45,7 +45,7 @@
 - PWA 通过独立且不导出的 `PWASmallAppExperience` UIAbility 启动，使用沉浸式胶囊与 Chromium 原生 PWA 菜单模型。
 - ArkUI 桥接 HarmonyOS 分享、投播、打印、文件选择、默认浏览器选择、AppGallery 更新、华为账号和钱包入口。
 - Ozone 输入路径区分鼠标与触控，并在生命周期变化时清除陈旧捕获状态，同时转发 HarmonyOS 输入法焦点。
-- CDP 与浏览内容 MCP 桥接默认只监听本机回环地址。
+- Chromium 158 默认关闭远程调试。专用原生调试构建可通过 GN 参数 `ohos_enable_remote_debugging=true` 启用回环地址上的 CDP 与浏览内容 MCP。
 
 ## 仓库内容
 

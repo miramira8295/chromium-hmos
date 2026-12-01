@@ -132,7 +132,10 @@ export interface BrowserStateSnapshot {
   uiFamily: string;
   ready: boolean;
   tabCount: number;
+  tabCloseReceipts?: boolean;
   activeTabIndex: number;
+  // Opaque identity of the active committed history entry and document.
+  activeNavigationId?: string;
   sidePanelVisible: boolean;
   sidePanelEntryId: string;
   focusedTarget: 'webContents' | 'sidePanel';
@@ -226,7 +229,7 @@ export interface BrowserRuntimeEvent {
     'extensionUpdateCapabilities' | 'extensionUpdateProgress' |
     'extensionSettingsSnapshot' | 'extensionSettingApplied' | 'extensionSettingsChanged' | 'extensionSyncSnapshot' | 'extensionSyncApplied' |
     'pageDragStarted' | 'pageDragEnded' |
-    'recentlyClosed' | 'recentlyClosedChanged' | 'extensionActions' |
+    'tabClosed' | 'recentlyClosed' | 'recentlyClosedChanged' | 'extensionActions' |
     'recentBookmarks' |
     'extensionActionsChanged' |
     'sitePermissionCancelled' |
@@ -303,6 +306,11 @@ export interface BrowserRuntimeEvent {
   scrollY?: number;
   pageWidth?: number;
   pageHeight?: number;
+  tabId?: string;
+  scrollRatio?: number;
+  imageIndex?: number;
+  imageOffset?: number;
+  imageKey?: number;
   // browserControlsRatio: how much of the shell's top bar the page shows, 0-1.
   ratio?: number;
   // findResult: the match count, the active match (1-based; 0 for none) and
@@ -510,6 +518,8 @@ export interface BrowserCommandPayload {
   startupToken?: string;
   startupPhase?: 'ready' | 'frame' | 'cancel';
   command: string;
+  // handleBack: consume this press after checking page fullscreen.
+  fullscreenOnly?: boolean;
   // Translation v1: use native-issued identities from getTranslationState/start.
   sessionId?: string;
   batchId?: string;
@@ -527,6 +537,7 @@ export interface BrowserCommandPayload {
   retryable?: boolean;
   // URL/site protection: native-issued identity and atomic policy revision.
   contextId?: string;
+  // Back actions use the tab id and activeNavigationId from the same snapshot.
   tabId?: string;
   navigationId?: string;
   expectedRevision?: number;
@@ -605,9 +616,11 @@ export interface BrowserCommandPayload {
   // newTab: leave the reader where they are. Default false.
   background?: boolean;
   // newTab: how far down the document the reader was on the device they came
-  // from, 0 to 1. Applied once, when the page has finished loading, and not at
-  // all if they scroll first.
+  // from, 0 to 1. A panel anchor aligns the image at the viewport midpoint.
   scrollRatio?: number;
+  imageIndex?: number;
+  imageOffset?: number;
+  imageKey?: number;
   // closeTabById: after closing, go back to the tab that opened it, if that
   // tab is still open. Omitted leaves the choice to Chromium's own rule.
   returnToOpener?: boolean;

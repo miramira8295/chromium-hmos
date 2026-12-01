@@ -514,9 +514,13 @@ TEST(NWebAuraShellTest, ChromiumArgumentsEnforceJitlessWasmPhoneFallback) {
       "--user-data-dir=/data/storage/el2/base/files/chromium-profile"));
   EXPECT_TRUE(ContainsArgument(arguments, "--lang=zh-CN"));
   EXPECT_TRUE(ContainsArgument(arguments, "--ohos-color-scheme=dark"));
-  EXPECT_TRUE(
-      ContainsArgument(arguments, "--remote-debugging-address=127.0.0.1"));
+#if defined(OHOS_ENABLE_REMOTE_DEBUGGING)
+  EXPECT_TRUE(ContainsArgument(arguments, "--remote-debugging-address=127.0.0.1"));
   EXPECT_TRUE(ContainsArgument(arguments, "--remote-debugging-port=9222"));
+#else
+  EXPECT_FALSE(ContainsArgument(arguments, "--remote-debugging-address=127.0.0.1"));
+  EXPECT_FALSE(ContainsArgument(arguments, "--remote-debugging-port=9222"));
+#endif
   EXPECT_TRUE(ContainsArgument(arguments, kChromiumHomeUrl));
   EXPECT_FALSE(ContainsArgument(arguments, "--no-expose-wasm"));
 }
@@ -535,6 +539,23 @@ TEST(NWebAuraShellTest, HeadlessRuntimeHasNoWindowGlOrDebugPorts) {
   EXPECT_FALSE(ContainsArgument(arguments, "--use-gl=angle"));
   EXPECT_FALSE(ContainsArgument(arguments, "--remote-debugging-port=9222"));
   EXPECT_FALSE(ContainsArgument(arguments, kChromiumHomeUrl));
+}
+
+TEST(NWebAuraShellTest, AdditionalSwitchesCannotEnableRemoteDebugging) {
+  AuraStartupConfig config;
+  config.additional_switches = {
+      {"remote-debugging-port", "9234"},
+      {"remote-debugging-pipe", ""},
+      {"remote-debugging-address", "0.0.0.0"},
+  };
+  OhosChromeMainRunner runner;
+  for (bool headless : {false, true}) {
+    config.headless = headless;
+    const auto args = runner.BuildArgumentsForTesting(config);
+    EXPECT_FALSE(ContainsArgument(args, "--remote-debugging-port=9234"));
+    EXPECT_FALSE(ContainsArgument(args, "--remote-debugging-pipe"));
+    EXPECT_FALSE(ContainsArgument(args, "--remote-debugging-address=0.0.0.0"));
+  }
 }
 
 TEST(NWebAuraShellTest, AdditionalSwitchesAreAppended) {

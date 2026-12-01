@@ -70,7 +70,7 @@ codec and DRM boundaries are described in [media policy](docs/DRM_AND_MEDIA.md).
   browser selection, AppGallery update, Huawei account, and Wallet entry points.
 - The Ozone input path separates mouse and touch state, resets stale capture on
   lifecycle changes, and forwards IME focus through the HarmonyOS input method.
-- CDP and the local browser-content MCP bridge are loopback-only by default.
+- Chromium 158 keeps remote debugging off by default. A dedicated native debug build can enable loopback CDP and browser-content MCP with the GN argument `ohos_enable_remote_debugging=true`.
 
 ## Repository Layout
 

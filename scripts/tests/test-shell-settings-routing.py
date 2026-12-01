@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every settings handler must be reachable through the shell service router."""
+"""Check how the OHOS shell routes commands and updates profile preferences."""
 from pathlib import Path
 import re
 import unittest
@@ -19,6 +19,16 @@ class SettingsRoutingTest(unittest.TestCase):
         self.assertEqual(len(routes), len(set(routes)), 'Duplicate settings routes')
         self.assertEqual(set(handlers), set(routes),
                          'A settings handler is unreachable or a service route has no handler')
+
+    def test_applying_download_directory_preserves_save_prompt(self):
+        # The startup switch, a URI queued before the profile exists, and
+        # later setDownloadDirectory commands all use this implementation.
+        directory = (SHELL / 'shell_downloads_prefs_ohos.cc').read_text()
+        prefs_written = set(re.findall(r'\b(?:Set\w*|ClearPref)\(\s*prefs::(k\w+)', directory))
+        self.assertIn('kDownloadDefaultDirectory', prefs_written)
+        self.assertIn('kSaveFileDefaultDirectory', prefs_written)
+        self.assertNotIn('kPromptForDownload', prefs_written,
+                         'Applying the shell directory must preserve the saved prompt setting')
 
 
 if __name__ == '__main__':

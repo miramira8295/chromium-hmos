@@ -12,8 +12,11 @@
 
 #include "base/functional/callback_forward.h"
 #include "ohos_nweb/src/aura_shell/ohos_aura_shell_types.h"
-#include "ohos_nweb/src/aura_shell/ohos_mcp_server.h"
 #include "ui/gfx/native_ui_types.h"
+
+#if defined(OHOS_ENABLE_REMOTE_DEBUGGING)
+#include "ohos_nweb/src/aura_shell/ohos_mcp_server.h"
+#endif
 
 namespace ohos_nweb {
 
@@ -52,7 +55,9 @@ class OhosChromeMainRunner {
   AuraStartupConfig startup_config_;
   std::vector<std::string> arguments_;
   std::thread chrome_thread_;
+#if defined(OHOS_ENABLE_REMOTE_DEBUGGING)
   OhosMcpServer mcp_server_;
+#endif
 };
 
 OhosChromeMainRunner& GetOhosChromeMainRunner();
