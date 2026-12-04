@@ -177,6 +177,13 @@ else
       apply_incremental_patch "${repo_root}/patches/ohos-lumie-shell-action-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-audio-device-routing-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-remote-debugging-158.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-video-perf-158.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-dav1d-qos-158.patch" \
+        "${src}/third_party/dav1d/libdav1d"
+      apply_incremental_patch "${repo_root}/patches/ohos-libvpx-qos-158.patch" \
+        "${src}/third_party/libvpx/source/libvpx"
+      apply_incremental_patch "${repo_root}/patches/ohos-ffmpeg-qos-158.patch" \
+        "${src}/third_party/ffmpeg"
     fi
     bash "${repo_root}/scripts/setup-adblock-rust.sh" || die "Rust toolchain setup failed"
   else

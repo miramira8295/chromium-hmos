@@ -49,9 +49,10 @@ constexpr base::TimeDelta kPeriodRecheckEvery = base::Seconds(1);
 // the render service's next VSync.
 constexpr base::TimeDelta kBeginFramePhaseOffset = base::Milliseconds(2);
 
-// HarmonyOS runs an app at 60 Hz unless it asks for more, which leaves a
-// 120 Hz panel showing every frame twice.
-constexpr int32_t kMinFrameRate = 60;
+// Allow LTPO panels to step down to 24/30 Hz for cinema/video playback while
+// still boosting up to 120 Hz for scrolling and UI animations.
+constexpr int32_t kMinFrameRate = 24;
+constexpr int32_t kLegacyMinFrameRate = 60;
 constexpr int32_t kMaxFrameRate = 120;
 
 // NATIVE_ERROR_INVALID_ARGUMENTS from native_window/graphic_error_code.h:
@@ -189,8 +190,8 @@ bool OhosVSyncProvider::IsHWClock() const {
 
 void OhosVSyncProvider::SetPreferredFrameInterval(base::TimeDelta interval) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  // Viz supplies an interval chosen for content cadence within 60..120 Hz.
-  // Round fractional video cadences (e.g. 59.94) for the native integer API.
+  // Viz supplies an interval chosen for content cadence within 24..120 Hz.
+  // Round fractional video cadences (e.g. 23.976 / 59.94) for the native integer API.
   preferred_frame_rate_ =
       interval.is_positive()
           ? static_cast<int32_t>(std::lround(std::clamp(
@@ -236,7 +237,7 @@ void OhosVSyncProvider::ApplyFrameRate(int32_t expected) {
     // compatibility fallback for this provider.
     rate_control_failed_ = true;
     OH_NativeVSync_ExpectedRateRange fallback = {
-        kMinFrameRate, kMaxFrameRate, kMaxFrameRate};
+        kLegacyMinFrameRate, kMaxFrameRate, kMaxFrameRate};
     const int fallback_result =
         OH_NativeVSync_SetExpectedFrameRateRange(native_vsync_, &fallback);
     LOG(WARNING) << "OHOS VSync: rate request failed expected=" << expected

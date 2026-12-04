@@ -360,4 +360,11 @@ VideoEncodeAccelerator::SupportedProfiles GetOhosSupportedEncoderProfiles() {
   return result;
 }
 
+bool SupportsOhosHardwareLowLatency(VideoCodec codec) {
+  OH_AVCapability* capability =
+      GetHardwareCapability(codec, /*is_encoder=*/false);
+  return capability &&
+         OH_AVCapability_IsFeatureSupported(capability, VIDEO_LOW_LATENCY);
+}
+
 }  // namespace media

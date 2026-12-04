@@ -157,6 +157,10 @@ export struct WebWindow {
     }, 0);
   };
   private rotationSyncTimer: number = -1;
+  private surfaceResizeTimer: number = -1;
+  private pendingSurfaceRect: WindowRect | null = null;
+  private lastAppliedSurfaceRect: WindowRect | null = null;
+  private lastAppliedSurfaceDensity: number = 0;
   private lastExecutedBrowserCommandRevision: number = 0;
   // For commands from a BrowserCommandChannel: which channel, and the last
   // command of it run. See BrowserCommandChannel.
@@ -406,6 +410,9 @@ export struct WebWindow {
   }
 
   private destroyNativeContext(): void {
+    this.clearSurfaceResizeTimer();
+    this.lastAppliedSurfaceRect = null;
+    this.lastAppliedSurfaceDensity = 0;
     this.overlayNative?.DetachOverlayContent?.(this.xComponentId);
     this.overlayNative = null;
     if (this.nativeContext) {
@@ -769,6 +776,7 @@ export struct WebWindow {
     }
 
     this.clearFocusRecoveryTimers();
+    this.clearSurfaceResizeTimer();
     if (this.rotationSyncTimer >= 0) {
       clearTimeout(this.rotationSyncTimer);
       this.rotationSyncTimer = -1;
@@ -1034,17 +1042,77 @@ export struct WebWindow {
     }
   }
 
-  private updateSurfaceRect(rect: WindowRect): void {
+  private clearSurfaceResizeTimer(): void {
+    if (this.surfaceResizeTimer >= 0) {
+      clearTimeout(this.surfaceResizeTimer);
+      this.surfaceResizeTimer = -1;
+    }
+    this.pendingSurfaceRect = null;
+  }
+
+  private applySurfaceRectNow(rect: WindowRect): void {
     if (!this.nativeContext) {
+      return;
+    }
+    const density = this.getDisplayDensity();
+    if (this.lastAppliedSurfaceRect &&
+      this.lastAppliedSurfaceRect.x === rect.x &&
+      this.lastAppliedSurfaceRect.y === rect.y &&
+      this.lastAppliedSurfaceRect.width === rect.width &&
+      this.lastAppliedSurfaceRect.height === rect.height &&
+      this.lastAppliedSurfaceDensity === density) {
       return;
     }
 
     this.hasWindowOrigin = true;
     this.windowOriginX = rect.x;
     this.windowOriginY = rect.y;
-    this.nativeContext.OnSurfaceChanged(rect, this.getDisplayDensity());
+    this.lastAppliedSurfaceRect = {
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height
+    };
+    this.lastAppliedSurfaceDensity = density;
+    this.nativeContext.OnSurfaceChanged(rect, density);
     this.markSurfaceReady();
     this.notifySurfaceOffset();
+  }
+
+  private updateSurfaceRect(rect: WindowRect): void {
+    if (!this.nativeContext) {
+      return;
+    }
+
+    // Apply initial geometry and pure origin moves immediately; debounce rapid
+    // size transitions (rotation/fullscreen animation) to avoid recreating the
+    // Vulkan swapchain 3-4 times in ~100ms.
+    const sameSize = this.lastAppliedSurfaceRect !== null &&
+      this.lastAppliedSurfaceRect.width === rect.width &&
+      this.lastAppliedSurfaceRect.height === rect.height;
+    if (!this.surfaceReady || !this.lastAppliedSurfaceRect || sameSize) {
+      this.clearSurfaceResizeTimer();
+      this.applySurfaceRectNow(rect);
+      return;
+    }
+
+    this.pendingSurfaceRect = {
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height
+    };
+    if (this.surfaceResizeTimer >= 0) {
+      clearTimeout(this.surfaceResizeTimer);
+    }
+    this.surfaceResizeTimer = setTimeout(() => {
+      this.surfaceResizeTimer = -1;
+      const next = this.pendingSurfaceRect;
+      this.pendingSurfaceRect = null;
+      if (next) {
+        this.applySurfaceRectNow(next);
+      }
+    }, 80);
   }
 
   private configureSurfaceRotation(): void {

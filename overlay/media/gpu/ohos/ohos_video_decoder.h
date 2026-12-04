@@ -8,8 +8,9 @@
 #include <multimedia/player_framework/native_avcodec_base.h>
 #include <stdint.h>
 
-#include <memory>
+#include <deque>
 #include <map>
+#include <memory>
 #include "base/files/scoped_file.h"
 #include <optional>
 
@@ -195,6 +196,7 @@ class MEDIA_GPU_EXPORT OhosVideoDecoder final : public VideoDecoder {
   scoped_refptr<VideoFrame> CopyOutput(OH_AVBuffer* buffer,
                                        const OH_AVCodecBufferAttr& attr);
   void OnDrainComplete();
+  void RecordOutputTimestampAndUpdateFrameRate(int64_t pts_us);
   void EnterErrorState(const char* reason);
   void AbortPendingDecodes(DecoderStatus status);
 
@@ -209,6 +211,11 @@ class MEDIA_GPU_EXPORT OhosVideoDecoder final : public VideoDecoder {
   scoped_refptr<gpu::SharedImageInterface> browser_sii_;
   State state_ = State::kUninitialized;
   VideoDecoderConfig config_;
+  bool low_delay_ = false;
+  std::optional<double> estimated_fps_;
+  std::optional<double> last_reported_fps_;
+  std::optional<int64_t> last_output_pts_us_;
+  std::deque<int64_t> recent_frame_intervals_us_;
   OutputCB output_cb_;
   WaitingCB waiting_cb_;
 

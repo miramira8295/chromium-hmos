@@ -4,6 +4,7 @@
 
 #include "media/audio/ohos/ohos_audio_output.h"
 
+#include <dlfcn.h>
 #include <ohaudio/native_audiostreambuilder.h>
 
 #include <algorithm>
@@ -28,6 +29,29 @@ namespace {
 
 bool IsSuccess(OH_AudioStream_Result result) {
   return result == AUDIOSTREAM_SUCCESS;
+}
+
+void EnsureAudioThreadQoS() {
+  thread_local bool applied = false;
+  if (applied) {
+    return;
+  }
+  applied = true;
+  using SetThreadQoSFn = int (*)(int);
+  static const SetThreadQoSFn set_qos = []() -> SetThreadQoSFn {
+    void* handle = dlopen("libqos.so", RTLD_LAZY | RTLD_LOCAL);
+    if (!handle) {
+      handle = dlopen("libqos.z.so", RTLD_LAZY | RTLD_LOCAL);
+    }
+    return handle
+               ? reinterpret_cast<SetThreadQoSFn>(
+                     dlsym(handle, "OH_QoS_SetThreadQoS"))
+               : nullptr;
+  }();
+  if (set_qos) {
+    constexpr int kQosUserInteractive = 5;
+    set_qos(kQosUserInteractive);
+  }
 }
 
 }  // namespace
@@ -197,6 +221,7 @@ int32_t OhosAudioOutputStream::OnWriteData(OH_AudioRenderer* renderer,
                                            void* user_data,
                                            void* buffer,
                                            int32_t length) {
+  EnsureAudioThreadQoS();
   return static_cast<OhosAudioOutputStream*>(user_data)->FillBuffer(buffer,
                                                                     length);
 }

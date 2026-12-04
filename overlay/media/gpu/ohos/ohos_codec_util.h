@@ -42,6 +42,10 @@ MEDIA_GPU_EXPORT std::optional<std::string> GetOhosHardwareCodecName(
     VideoCodec codec,
     bool is_encoder);
 
+// Returns whether the hardware decoder for `codec` advertises low-latency
+// decoding support (VIDEO_LOW_LATENCY).
+MEDIA_GPU_EXPORT bool SupportsOhosHardwareLowLatency(VideoCodec codec);
+
 // Maps a supported Chromium profile to the AVCodecKit codec-specific profile
 // value, or nullopt when AVCodecKit has no equivalent.
 MEDIA_GPU_EXPORT std::optional<int32_t> VideoCodecProfileToOhosProfile(

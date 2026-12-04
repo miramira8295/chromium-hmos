@@ -14,9 +14,11 @@
 #include <sys/socket.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <limits>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
@@ -211,6 +213,8 @@ void OhosVideoDecoder::Initialize(const VideoDecoderConfig& config,
   AbortPendingDecodes(DecoderStatus::Codes::kAborted);
   DestroyCodec();
   config_ = config;
+  low_delay_ = low_delay;
+  estimated_fps_.reset();
   output_cb_ = output_cb;
   waiting_cb_ = waiting_cb;
   output_layout_.reset();
@@ -504,6 +508,7 @@ void OhosVideoDecoder::OnNewOutputBuffer(uint32_t generation,
       OH_VideoDecoder_FreeOutputBuffer(codec_.get(), output.index);
       return;
     }
+    RecordOutputTimestampAndUpdateFrameRate(attr.pts);
     if ((!output_layout_ && !UpdateOutputLayout()) ||
         surface_outputs_.size() >= 64) {
       OH_VideoDecoder_FreeOutputBuffer(codec_.get(), output.index);
@@ -529,6 +534,7 @@ void OhosVideoDecoder::OnNewOutputBuffer(uint32_t generation,
 
   scoped_refptr<VideoFrame> frame;
   if (attr.size > 0) {
+    RecordOutputTimestampAndUpdateFrameRate(attr.pts);
     frame = CopyOutput(output.buffer, attr);
   }
   OH_VideoDecoder_FreeOutputBuffer(codec_.get(), output.index);
@@ -589,6 +595,15 @@ DecoderStatus OhosVideoDecoder::CreateCodec() {
   // Never infer output precision from this AV enum; validate the NativeBuffer.
   OH_AVFormat_SetIntValue(format.get(), OH_MD_KEY_PIXEL_FORMAT,
                           AV_PIXEL_FORMAT_NV12);
+  if (estimated_fps_ && *estimated_fps_ >= 1.0 && *estimated_fps_ <= 240.0) {
+    OH_AVFormat_SetDoubleValue(format.get(), OH_MD_KEY_FRAME_RATE,
+                               *estimated_fps_);
+    last_reported_fps_ = *estimated_fps_;
+  }
+  if (low_delay_ && SupportsOhosHardwareLowLatency(config_.codec())) {
+    OH_AVFormat_SetIntValue(format.get(), OH_MD_KEY_VIDEO_ENABLE_LOW_LATENCY,
+                            1);
+  }
 
   OH_AVErrCode result = OH_VideoDecoder_Configure(codec_.get(), format.get());
   if (result != AV_ERR_OK) {
@@ -687,6 +702,48 @@ void OhosVideoDecoder::DestroyCodec() {
   relay_.reset();
   surface_.reset();
   output_layout_.reset();
+  last_reported_fps_.reset();
+  last_output_pts_us_.reset();
+  recent_frame_intervals_us_.clear();
+}
+
+void OhosVideoDecoder::RecordOutputTimestampAndUpdateFrameRate(int64_t pts_us) {
+  if (!codec_) {
+    return;
+  }
+  if (last_output_pts_us_) {
+    const int64_t delta_us = pts_us - *last_output_pts_us_;
+    // Accept normal frame intervals (1 fps .. 250 fps); ignore seeks/jumps.
+    if (delta_us >= 4000 && delta_us <= 1000000) {
+      constexpr size_t kWindowSize = 7;
+      recent_frame_intervals_us_.push_back(delta_us);
+      if (recent_frame_intervals_us_.size() > kWindowSize) {
+        recent_frame_intervals_us_.pop_front();
+      }
+      if (recent_frame_intervals_us_.size() >= 3) {
+        std::vector<int64_t> sorted(recent_frame_intervals_us_.begin(),
+                                    recent_frame_intervals_us_.end());
+        std::sort(sorted.begin(), sorted.end());
+        const int64_t median_us = sorted[sorted.size() / 2];
+        const double fps =
+            std::clamp(1000000.0 / static_cast<double>(median_us), 1.0, 240.0);
+        if (!last_reported_fps_ || std::abs(fps - *last_reported_fps_) >= 1.0) {
+          ScopedOhosAVFormat param(OH_AVFormat_Create());
+          if (param) {
+            OH_AVFormat_SetDoubleValue(param.get(), OH_MD_KEY_FRAME_RATE, fps);
+            if (OH_VideoDecoder_SetParameter(codec_.get(), param.get()) ==
+                AV_ERR_OK) {
+              last_reported_fps_ = fps;
+              estimated_fps_ = fps;
+            }
+          }
+        }
+      }
+    } else if (delta_us < 0 || delta_us > 1000000) {
+      recent_frame_intervals_us_.clear();
+    }
+  }
+  last_output_pts_us_ = pts_us;
 }
 
 bool OhosVideoDecoder::FlushAndRestartCodec() {
@@ -707,6 +764,8 @@ bool OhosVideoDecoder::FlushAndRestartCodec() {
   AdvanceGeneration();
   relay_->generation.store(generation_);
   free_inputs_.clear();
+  last_output_pts_us_.reset();
+  recent_frame_intervals_us_.clear();
   return OH_VideoDecoder_Start(codec_.get()) == AV_ERR_OK;
 }
 

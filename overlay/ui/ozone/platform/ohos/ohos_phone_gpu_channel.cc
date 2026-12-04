@@ -394,7 +394,7 @@ void ReceiveFrames(std::shared_ptr<Connection> connection) {
           LOG(ERROR)
               << "OHOS phone Vulkan: failed; subsequent GPU generations use GL";
         } else if (p.operation == Op::kTiming) {
-          if (p.width >= 30 && p.width <= 120)
+          if (p.width >= 24 && p.width <= 120)
             timing.SetPreferredFrameInterval(base::Seconds(1.0 / p.width));
           reply.result = static_cast<uint32_t>(phone_gpu::Result::kDropped);
         } else {
@@ -804,7 +804,7 @@ void SetOhosPhoneGpuFrameInterval(uint64_t widget, base::TimeDelta interval) {
   request.packet.width =
       interval.is_positive()
           ? static_cast<uint32_t>(
-                std::clamp(std::lround(1.0 / interval.InSecondsF()), 30l, 120l))
+                std::clamp(std::lround(1.0 / interval.InSecondsF()), 24l, 120l))
           : 120;
   ExchangeShared(&request, &response);
 }
