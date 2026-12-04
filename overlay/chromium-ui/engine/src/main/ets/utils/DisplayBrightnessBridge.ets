@@ -7,11 +7,9 @@ export interface DisplayBrightnessNativePort {
 }
 
 const MIN_PUBLISH_INTERVAL_MS: number = 80;
-const HEADROOM_EPSILON: number = 0.001;
+const REFERENCE_WHITE_NITS: number = 203.0;
+const CONTENT_PEAK_EPSILON_NITS: number = 1.0;
 const HEADROOM_IMMEDIATE_DELTA: number = 0.15;
-const SDR_NITS_EPSILON: number = 0.05;
-const SDR_NITS_IMMEDIATE_ABS: number = 5.0;
-const SDR_NITS_IMMEDIATE_RATIO: number = 0.05;
 const HDR_ACTIVE_THRESHOLD: number = 1.001;
 const HEADROOM_CEILING_EPSILON: number = 0.005;
 
@@ -20,6 +18,8 @@ const HEADROOM_CEILING_EPSILON: number = 0.005;
 // Continuous HDR brightness ramps fire at display refresh rate (~120 Hz);
 // coalesce intermediate ramp steps while keeping startup, display changes,
 // HDR boundary transitions, and the final steady-state value immediate/exact.
+// Pure panel sdrNits ramps with steady headroom and sub-nit content peak jitter
+// (< 1 nit) are dropped because RenderService applies panel sdrNits itself.
 export class DisplayBrightnessBridge {
   private displayId: number = -1;
   private brightnessListening: boolean = false;
@@ -30,8 +30,8 @@ export class DisplayBrightnessBridge {
   private lastReported: string = "";
   private hasPublished: boolean = false;
   private lastPublishedDisplayId: number = -1;
-  private lastPublishedSdrNits: number = 0;
-  private lastPublishedHeadroom: number = 0;
+  private lastPublishedValid: boolean = false;
+  private lastPublishedEffectiveHeadroom: number = 0;
   private lastPublishedMaxHeadroom: number = 0;
   private lastPublishAtMs: number = 0;
   private publishTimer: number = -1;
@@ -84,6 +84,7 @@ export class DisplayBrightnessBridge {
     } catch (error) {
       // Older systems retain the existing GL defaults / Vulkan SDR10 path.
       this.hasPublished = false;
+      this.lastPublishedValid = false;
       this.port.UpdateDisplayBrightness(0, 0, 0, 0);
       this.warn(error);
     }
@@ -93,6 +94,7 @@ export class DisplayBrightnessBridge {
     this.clearPendingPublish();
     this.displayId = -1;
     this.hasPublished = false;
+    this.lastPublishedValid = false;
     if (this.brightnessListening) {
       try {
         display.off('brightnessInfoChange', this.onBrightness);
@@ -119,41 +121,74 @@ export class DisplayBrightnessBridge {
     this.pendingInfo = null;
   }
 
+  private isValidInfo(info: display.BrightnessInfo): boolean {
+    return Number.isFinite(info.sdrNits) &&
+      Number.isFinite(info.currentHeadroom) &&
+      Number.isFinite(info.maxHeadroom) &&
+      info.sdrNits > 0 &&
+      info.currentHeadroom > 0 &&
+      info.maxHeadroom > 0;
+  }
+
+  private effectiveHeadroom(info: display.BrightnessInfo): number {
+    return Math.max(1.0, Math.min(info.currentHeadroom, info.maxHeadroom));
+  }
+
+  private contentPeakNits(headroom: number): number {
+    return Math.min(REFERENCE_WHITE_NITS * headroom, 10000.0);
+  }
+
   private isDuplicateOfPublished(info: display.BrightnessInfo): boolean {
-    return this.hasPublished &&
-      this.displayId === this.lastPublishedDisplayId &&
-      Math.abs(info.sdrNits - this.lastPublishedSdrNits) < SDR_NITS_EPSILON &&
-      Math.abs(info.currentHeadroom - this.lastPublishedHeadroom) < HEADROOM_EPSILON &&
-      Math.abs(info.maxHeadroom - this.lastPublishedMaxHeadroom) < HEADROOM_EPSILON;
+    if (!this.hasPublished || this.displayId !== this.lastPublishedDisplayId) {
+      return false;
+    }
+    const valid = this.isValidInfo(info);
+    if (valid !== this.lastPublishedValid) {
+      return false;
+    }
+    if (!valid) {
+      return true;
+    }
+    const nextHeadroom = this.effectiveHeadroom(info);
+    const prevHdr = this.lastPublishedEffectiveHeadroom > HDR_ACTIVE_THRESHOLD;
+    const nextHdr = nextHeadroom > HDR_ACTIVE_THRESHOLD;
+    if (prevHdr !== nextHdr) {
+      return false;
+    }
+    return Math.abs(
+      this.contentPeakNits(nextHeadroom) -
+      this.contentPeakNits(this.lastPublishedEffectiveHeadroom)
+    ) < CONTENT_PEAK_EPSILON_NITS;
   }
 
   private shouldPublishImmediately(info: display.BrightnessInfo, nowMs: number): boolean {
     if (!this.hasPublished || this.displayId !== this.lastPublishedDisplayId) {
       return true;
     }
+    const valid = this.isValidInfo(info);
+    if (valid !== this.lastPublishedValid) {
+      return true;
+    }
     if (nowMs - this.lastPublishAtMs >= MIN_PUBLISH_INTERVAL_MS) {
       return true;
     }
+    if (!valid) {
+      return false;
+    }
+    const nextHeadroom = this.effectiveHeadroom(info);
     const enteringOrLeavingHdr =
-      (info.currentHeadroom > HDR_ACTIVE_THRESHOLD) !==
-      (this.lastPublishedHeadroom > HDR_ACTIVE_THRESHOLD);
+      (nextHeadroom > HDR_ACTIVE_THRESHOLD) !==
+      (this.lastPublishedEffectiveHeadroom > HDR_ACTIVE_THRESHOLD);
     if (enteringOrLeavingHdr) {
       return true;
     }
     const reachedCeiling =
-      (info.maxHeadroom - info.currentHeadroom) <= HEADROOM_CEILING_EPSILON &&
-      (this.lastPublishedMaxHeadroom - this.lastPublishedHeadroom) > HEADROOM_CEILING_EPSILON;
+      (info.maxHeadroom - nextHeadroom) <= HEADROOM_CEILING_EPSILON &&
+      (this.lastPublishedMaxHeadroom - this.lastPublishedEffectiveHeadroom) > HEADROOM_CEILING_EPSILON;
     if (reachedCeiling) {
       return true;
     }
-    if (Math.abs(info.currentHeadroom - this.lastPublishedHeadroom) >= HEADROOM_IMMEDIATE_DELTA ||
-      Math.abs(info.maxHeadroom - this.lastPublishedMaxHeadroom) >= HEADROOM_IMMEDIATE_DELTA) {
-      return true;
-    }
-    const sdrJumpThreshold = Math.max(
-      SDR_NITS_IMMEDIATE_ABS,
-      this.lastPublishedSdrNits * SDR_NITS_IMMEDIATE_RATIO);
-    return Math.abs(info.sdrNits - this.lastPublishedSdrNits) >= sdrJumpThreshold;
+    return Math.abs(nextHeadroom - this.lastPublishedEffectiveHeadroom) >= HEADROOM_IMMEDIATE_DELTA;
   }
 
   private schedulePublish(info: display.BrightnessInfo): void {
@@ -188,8 +223,9 @@ export class DisplayBrightnessBridge {
     }
     this.hasPublished = true;
     this.lastPublishedDisplayId = this.displayId;
-    this.lastPublishedSdrNits = info.sdrNits;
-    this.lastPublishedHeadroom = info.currentHeadroom;
+    this.lastPublishedValid = this.isValidInfo(info);
+    this.lastPublishedEffectiveHeadroom =
+      this.lastPublishedValid ? this.effectiveHeadroom(info) : 0;
     this.lastPublishedMaxHeadroom = info.maxHeadroom;
     this.lastPublishAtMs = Date.now();
     this.port.UpdateDisplayBrightness(this.displayId, info.sdrNits,

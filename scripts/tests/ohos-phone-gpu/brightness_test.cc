@@ -33,4 +33,23 @@ int main() {
     assert(!ui::MakeOhosDisplayBrightness(0, 100, invalid, 4));
     assert(!ui::MakeOhosDisplayBrightness(0, 100, 2, invalid));
   }
+  // Sub-nit jitter and pure panel sdrNits dimming with steady headroom must not
+  // trigger redundant DisplayColorSpaces/GPU luminance updates.
+  assert(!ui::OhosDisplayBrightnessContentChanged(std::nullopt, std::nullopt));
+  assert(ui::OhosDisplayBrightnessContentChanged(std::nullopt, value));
+  assert(ui::OhosDisplayBrightnessContentChanged(value, std::nullopt));
+  auto thermal_hi = ui::MakeOhosDisplayBrightness(0, 178.96, 3.49931, 3.5);
+  auto thermal_lo = ui::MakeOhosDisplayBrightness(0, 156.39, 3.49995, 3.5);
+  assert(!ui::OhosDisplayBrightnessContentChanged(thermal_hi, thermal_lo));
+  // Real headroom drop (>= 1 nit in content peak) still propagates.
+  auto headroom_drop = ui::MakeOhosDisplayBrightness(0, 156.39, 3.49, 3.5);
+  assert(ui::OhosDisplayBrightnessContentChanged(thermal_hi, headroom_drop));
+  // HDR on/off transitions propagate immediately even below 1 nit.
+  auto sdr_only = ui::MakeOhosDisplayBrightness(0, 150.0, 1.0, 3.5);
+  auto hdr_just_on = ui::MakeOhosDisplayBrightness(0, 150.0, 1.002, 3.5);
+  assert(ui::OhosDisplayBrightnessContentChanged(sdr_only, hdr_just_on));
+  assert(ui::OhosDisplayBrightnessContentChanged(hdr_just_on, sdr_only));
+  // Display ID changes always propagate.
+  auto other_display = ui::MakeOhosDisplayBrightness(1, 178.96, 3.49931, 3.5);
+  assert(ui::OhosDisplayBrightnessContentChanged(thermal_hi, other_display));
 }

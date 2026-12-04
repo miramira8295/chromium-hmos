@@ -155,7 +155,11 @@ void UpdateOhosDisplayBrightness(std::optional<OhosDisplayBrightness> value) {
   base::RepeatingClosure changed;
   {
     base::AutoLock lock(Brightness().lock);
-    if (Brightness().value == value)
+    // Retain the last published baseline when the content output envelope
+    // shifts by less than 1 nit (e.g. ambient/thermal sdrNits dimming with
+    // steady headroom), avoiding redundant DisplayColorSpaces/GPU reshapes
+    // without letting slow ramps silently drift.
+    if (!OhosDisplayBrightnessContentChanged(Brightness().value, value))
       return;
     Brightness().value = value;
     changed = Brightness().changed;
