@@ -184,6 +184,8 @@ else
         "${src}/third_party/libvpx/source/libvpx"
       apply_incremental_patch "${repo_root}/patches/ohos-ffmpeg-qos-158.patch" \
         "${src}/third_party/ffmpeg"
+      apply_incremental_patch "${repo_root}/patches/ohos-ffmpeg-thinlto-158.patch" \
+        "${src}/third_party/ffmpeg"
     fi
     bash "${repo_root}/scripts/setup-adblock-rust.sh" || die "Rust toolchain setup failed"
   else

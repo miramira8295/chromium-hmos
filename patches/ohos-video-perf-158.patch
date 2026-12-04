@@ -210,6 +210,106 @@ index 350c367..558f5c7 100644
  };
  
  // Helper class for creating a Dav1dVideoDecoder which will offload all AV1
+diff --git a/media/filters/ffmpeg_video_decoder.cc b/media/filters/ffmpeg_video_decoder.cc
+index 3e35153..ce10e11 100644
+--- a/media/filters/ffmpeg_video_decoder.cc
++++ b/media/filters/ffmpeg_video_decoder.cc
+@@ -6,6 +6,7 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++#include <algorithm>
+ #include <memory>
+ #include <numeric>
+ 
+@@ -30,6 +31,9 @@
+ #include "media/ffmpeg/ffmpeg_common.h"
+ #include "media/ffmpeg/ffmpeg_decoding_loop.h"
+ #include "media/filters/ffmpeg_glue.h"
++#if BUILDFLAG(IS_OHOS)
++#include "base/system/sys_info.h"
++#endif
+ 
+ namespace media {
+ 
+@@ -95,6 +99,20 @@ static int GetFFmpegVideoDecoderThreadCount(const VideoDecoderConfig& config) {
+                         config.coded_size().height() * 3 / 1920 / 1080;
+   }
+ 
++#if BUILDFLAG(IS_OHOS)
++  {
++    const int cores = std::max(1, base::SysInfo::NumberOfProcessors());
++    const bool high_spec = config.coded_size().width() >= 2000 ||
++                           config.coded_size().height() >= 1400;
++    if (high_spec) {
++      desired_threads = std::min(8, cores);
++    } else {
++      desired_threads =
++          std::min(desired_threads, std::clamp(cores / 3, 2, 4));
++    }
++  }
++#endif
++
+   return VideoDecoder::GetRecommendedThreadCount(desired_threads);
+ }
+ 
+@@ -270,6 +288,10 @@ void FFmpegVideoDecoder::Initialize(const VideoDecoderConfig& config,
+ 
+   // Success!
+   config_ = config;
++#if BUILDFLAG(IS_OHOS)
++  ohos_perf_hint_.SetActive(config.coded_size().width() >= 2000 ||
++                            config.coded_size().height() >= 1400);
++#endif
+   output_cb_ = output_cb;
+   state_ = DecoderState::kNormal;
+   std::move(bound_init_cb).Run(DecoderStatus::Codes::kOk);
+@@ -316,6 +338,9 @@ void FFmpegVideoDecoder::Decode(scoped_refptr<DecoderBuffer> buffer,
+   // (any state) -> DecoderState::kNormal:
+   //     Any time Reset() is called.
+ 
++#if BUILDFLAG(IS_OHOS)
++  ohos_perf_hint_.MaybeRefresh();
++#endif
+   if (!FFmpegDecode(*buffer)) {
+     state_ = DecoderState::kError;
+     error_status_ = decoding_loop_->last_averror_code() == AVERROR(ENOMEM)
+@@ -487,6 +512,9 @@ void FFmpegVideoDecoder::ReleaseFFmpegResources() {
+   decoding_loop_.reset();
+   codec_context_.reset();
+   hdr_metadata_reordering_map_.Clear();
++#if BUILDFLAG(IS_OHOS)
++  ohos_perf_hint_.SetActive(false);
++#endif
+ }
+ 
+ bool FFmpegVideoDecoder::ConfigureDecoder(const VideoDecoderConfig& config,
+diff --git a/media/filters/ffmpeg_video_decoder.h b/media/filters/ffmpeg_video_decoder.h
+index 75dce31..4ae9db9 100644
+--- a/media/filters/ffmpeg_video_decoder.h
++++ b/media/filters/ffmpeg_video_decoder.h
+@@ -18,7 +18,11 @@
+ #include "media/base/supported_video_decoder_config.h"
+ #include "media/base/video_decoder.h"
+ #include "media/base/video_decoder_config.h"
++#include "build/build_config.h"
+ #include "media/ffmpeg/ffmpeg_deleters.h"
++#if BUILDFLAG(IS_OHOS)
++#include "media/filters/ohos_video_perf_hint.h"
++#endif
+ 
+ struct AVCodecContext;
+ struct AVFrame;
+@@ -98,6 +102,9 @@ class MEDIA_EXPORT FFmpegVideoDecoder : public VideoDecoder {
+   HdrMetadataReorderingMap hdr_metadata_reordering_map_;
+ 
+   std::unique_ptr<FFmpegDecodingLoop> decoding_loop_;
++#if BUILDFLAG(IS_OHOS)
++  ScopedOhosSoftwareDecodePerfHint ohos_perf_hint_;
++#endif
+ };
+ 
+ }  // namespace media
 diff --git a/media/filters/vpx_video_decoder.cc b/media/filters/vpx_video_decoder.cc
 index 02e2613..87d6603 100644
 --- a/media/filters/vpx_video_decoder.cc
@@ -305,10 +405,31 @@ index 8f8f07e..fb05576 100644
  
  // Helper class for creating a VpxVideoDecoder which will offload > 720p VP9
 diff --git a/third_party/dav1d/BUILD.gn b/third_party/dav1d/BUILD.gn
-index 3dd0e6a..b741b57 100644
+index 3dd0e6a..a943e40 100644
 --- a/third_party/dav1d/BUILD.gn
 +++ b/third_party/dav1d/BUILD.gn
-@@ -167,6 +167,10 @@ source_set("dav1d_headers") {
+@@ -72,6 +72,10 @@ config("public_dav1d_config") {
+   defines += [ "DAV1D_API=" ]
+ }
+ 
++config("dav1d_ohos_thinlto_link") {
++  ldflags = [ "-Wl,--lto-O3" ]
++}
++
+ config("dav1d_config") {
+   configs = [ ":public_dav1d_config" ]
+   include_dirs = [
+@@ -83,6 +87,9 @@ config("dav1d_config") {
+   if (is_win && !is_clang) {
+     include_dirs += [ "libdav1d/include/compat/msvc" ]
+   }
++  if (!is_debug && is_ohos && use_lld) {
++    cflags_c = [ "-flto=thin" ]
++  }
+ }
+ 
+ dav1d_copts = [
+@@ -167,6 +174,10 @@ source_set("dav1d_headers") {
  }
  
  static_library("dav1d_8bit") {
@@ -319,7 +440,7 @@ index 3dd0e6a..b741b57 100644
    configs -= [ "//build/config/compiler:chromium_code" ]
    configs += [
      "//build/config/compiler:no_chromium_code",
-@@ -189,6 +193,10 @@ static_library("dav1d_8bit") {
+@@ -189,6 +200,10 @@ static_library("dav1d_8bit") {
  }
  
  static_library("dav1d_10bit") {
@@ -330,7 +451,7 @@ index 3dd0e6a..b741b57 100644
    configs -= [
      "//build/config/compiler:chromium_code",
  
-@@ -238,6 +246,10 @@ if (current_cpu == "x86" || current_cpu == "x64") {
+@@ -238,6 +253,10 @@ if (current_cpu == "x86" || current_cpu == "x64") {
  } else if (current_cpu == "arm" || current_cpu == "arm64" ||
             current_cpu == "arm64e") {
    static_library("dav1d_arm") {
@@ -341,7 +462,7 @@ index 3dd0e6a..b741b57 100644
      sources = [
        "libdav1d/src/arm/cpu.c",
        "libdav1d/src/arm/cpu.h",
-@@ -287,6 +299,10 @@ if (current_cpu == "x86" || current_cpu == "x64") {
+@@ -287,6 +306,10 @@ if (current_cpu == "x86" || current_cpu == "x64") {
  }
  
  static_library("dav1d") {
@@ -352,11 +473,43 @@ index 3dd0e6a..b741b57 100644
    sources = c_sources
    if (is_win) {
      sources += [ "libdav1d/src/win32/thread.c" ]
+@@ -306,6 +329,9 @@ static_library("dav1d") {
+   ]
+ 
+   public_configs = [ ":public_dav1d_config" ]
++  if (!is_debug && is_ohos && use_lld) {
++    all_dependent_configs = [ ":dav1d_ohos_thinlto_link" ]
++  }
+ 
+   if (current_cpu == "x86" || current_cpu == "x64") {
+     deps += [ ":dav1d_x86" ]
 diff --git a/third_party/libvpx/BUILD.gn b/third_party/libvpx/BUILD.gn
-index 9a94190..55b267d 100644
+index 9a94190..e3433c6 100644
 --- a/third_party/libvpx/BUILD.gn
 +++ b/third_party/libvpx/BUILD.gn
-@@ -315,6 +315,10 @@ if (current_cpu == "loong64") {
+@@ -5,6 +5,7 @@
+ import("//build/buildflag_header.gni")
+ import("//build/config/arm.gni")
+ import("//build/config/chrome_build.gni")
++import("//build/config/compiler/compiler.gni")
+ import("//testing/test.gni")
+ import("//third_party/libvpx/libvpx_srcs.gni")
+ import("//third_party/libvpx/libvpx_test_srcs.gni")
+@@ -109,6 +110,13 @@ config("libvpx_config") {
+       "-Wno-sign-compare",
+     ]
+   }
++  if (!is_debug && is_ohos && use_lld) {
++    cflags_c = [ "-flto=thin" ]
++  }
++}
++
++config("libvpx_ohos_thinlto_link") {
++  ldflags = [ "-Wl,--lto-O3" ]
+ }
+ 
+ # This config is applied to targets that depend on libvpx.
+@@ -315,6 +323,10 @@ if (current_cpu == "loong64") {
  
  if (current_cpu == "arm" || current_cpu == "arm64" || current_cpu == "arm64e") {
    source_set("libvpx_intrinsics_neon") {
@@ -367,7 +520,7 @@ index 9a94190..55b267d 100644
      check_includes = false
      configs -= [ "//build/config/compiler:chromium_code" ]
      configs += [ "//build/config/compiler:no_chromium_code" ]
-@@ -339,6 +343,10 @@ if (current_cpu == "arm" || current_cpu == "arm64" || current_cpu == "arm64e") {
+@@ -339,6 +351,10 @@ if (current_cpu == "arm" || current_cpu == "arm64" || current_cpu == "arm64e") {
  
  if (current_cpu == "arm64" || current_cpu == "arm64e") {
    source_set("libvpx_intrinsics_neon_dotprod") {
@@ -378,7 +531,7 @@ index 9a94190..55b267d 100644
      check_includes = false
      configs -= [ "//build/config/compiler:chromium_code" ]
      configs += [ "//build/config/compiler:no_chromium_code" ]
-@@ -355,6 +363,10 @@ if (current_cpu == "arm64" || current_cpu == "arm64e") {
+@@ -355,6 +371,10 @@ if (current_cpu == "arm64" || current_cpu == "arm64e") {
    }
  
    source_set("libvpx_intrinsics_neon_i8mm") {
@@ -389,7 +542,7 @@ index 9a94190..55b267d 100644
      check_includes = false
      configs -= [ "//build/config/compiler:chromium_code" ]
      configs += [ "//build/config/compiler:no_chromium_code" ]
-@@ -375,6 +387,10 @@ if (current_cpu == "arm64" || current_cpu == "arm64e") {
+@@ -375,6 +395,10 @@ if (current_cpu == "arm64" || current_cpu == "arm64e") {
    # error: cannot mangle this built-in __SVInt8_t type yet
    if (!is_win) {
      source_set("libvpx_intrinsics_sve") {
@@ -400,7 +553,7 @@ index 9a94190..55b267d 100644
        check_includes = false
        configs -= [ "//build/config/compiler:chromium_code" ]
        configs += [ "//build/config/compiler:no_chromium_code" ]
-@@ -389,6 +405,10 @@ if (current_cpu == "arm64" || current_cpu == "arm64e") {
+@@ -389,6 +413,10 @@ if (current_cpu == "arm64" || current_cpu == "arm64e") {
      }
  
      source_set("libvpx_intrinsics_sve2") {
@@ -411,7 +564,7 @@ index 9a94190..55b267d 100644
        check_includes = false
        configs -= [ "//build/config/compiler:chromium_code" ]
        configs += [ "//build/config/compiler:no_chromium_code" ]
-@@ -490,7 +510,7 @@ source_set("libvpx_headers") {
+@@ -490,7 +518,7 @@ source_set("libvpx_headers") {
  }
  
  static_library("libvpx") {
@@ -420,3 +573,13 @@ index 9a94190..55b267d 100644
      configs -= [ "//build/config/compiler:default_optimization" ]
      configs += [ "//build/config/compiler:optimize_max" ]
    }
+@@ -569,6 +597,9 @@ static_library("libvpx") {
+   }
+ 
+   public_configs = [ ":libvpx_public_config" ]
++  if (!is_debug && is_ohos && use_lld) {
++    all_dependent_configs = [ ":libvpx_ohos_thinlto_link" ]
++  }
+ }
+ 
+ static_library("libvpxrc") {

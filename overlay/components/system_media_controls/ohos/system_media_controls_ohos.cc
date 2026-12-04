@@ -10,6 +10,7 @@
 #include <multimedia/av_session/native_avsession_errors.h>
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <utility>
 
@@ -346,6 +347,7 @@ void SystemMediaControlsOhos::SetIsSeekToEnabled(bool value) {
 
 void SystemMediaControlsOhos::SetPlaybackStatus(PlaybackStatus value) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  last_published_position_time_.reset();
   OH_AVSession_SetPlaybackState(session_, ToAVSessionState(value));
   // SystemMediaControlsNotifier calls SetEnabled only on Windows, for the
   // lock screen; other platforms show their controls from creation. AVSession
@@ -362,6 +364,7 @@ void SystemMediaControlsOhos::SetID(const std::string* value) {
   const std::string id = value ? *value : std::string();
   if (id != media_id_) {
     media_id_ = id;
+    last_published_position_time_.reset();
     ClearThumbnail();
   }
 }
@@ -453,9 +456,32 @@ void SystemMediaControlsOhos::OnThumbnailReady(
 void SystemMediaControlsOhos::SetPosition(
     const media_session::MediaPosition& position) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  duration_ms_ = position.duration().InMilliseconds();
+  const int64_t duration_ms = position.duration().InMilliseconds();
+  const int64_t elapsed_ms = position.GetPosition().InMilliseconds();
+  const double rate = position.playback_rate();
+  const base::TimeTicks now_ticks = base::TimeTicks::Now();
+  // AVSession extrapolates elapsed time from elapsedTime + updateTime.
+  // Skip redundant steady-state IPCs while still syncing immediately on
+  // duration/rate changes, seeks (>1.5s drift), or every 5 seconds.
+  if (last_published_position_time_) {
+    const base::TimeDelta since_last =
+        now_ticks - *last_published_position_time_;
+    const double expected_elapsed_ms =
+        static_cast<double>(last_published_elapsed_ms_) +
+        since_last.InMillisecondsF() * last_published_playback_rate_;
+    const double drift_ms =
+        std::abs(static_cast<double>(elapsed_ms) - expected_elapsed_ms);
+    if (duration_ms == duration_ms_ && rate == last_published_playback_rate_ &&
+        drift_ms < 1500.0 && since_last < base::Seconds(5)) {
+      return;
+    }
+  }
+  duration_ms_ = duration_ms;
+  last_published_elapsed_ms_ = elapsed_ms;
+  last_published_playback_rate_ = rate;
+  last_published_position_time_ = now_ticks;
   AVSession_PlaybackPosition playback_position = {
-      .elapsedTime = position.GetPosition().InMilliseconds(),
+      .elapsedTime = elapsed_ms,
       .updateTime = base::Time::Now().InMillisecondsSinceUnixEpoch(),
   };
   OH_AVSession_SetPlaybackPosition(session_, &playback_position);
@@ -463,6 +489,7 @@ void SystemMediaControlsOhos::SetPosition(
 
 void SystemMediaControlsOhos::ClearPosition() {
   duration_ms_ = -1;
+  last_published_position_time_.reset();
 }
 
 void SystemMediaControlsOhos::ClearThumbnail() {
@@ -489,6 +516,7 @@ void SystemMediaControlsOhos::ClearMetadata() {
   artist_.clear();
   album_.clear();
   duration_ms_ = -1;
+  last_published_position_time_.reset();
   ClearThumbnail();
 }
 

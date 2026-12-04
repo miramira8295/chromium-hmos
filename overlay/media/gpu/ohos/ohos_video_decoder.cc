@@ -10,6 +10,7 @@
 #include <multimedia/player_framework/native_avformat.h>
 #include <native_buffer/native_buffer.h>
 
+#include <dlfcn.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <algorithm>
@@ -88,6 +89,31 @@ int32_t ReadIntOrMissing(OH_AVFormat* format, const char* key) {
 
 bool RequiresP010(VideoCodecProfile profile) {
   return profile == HEVCPROFILE_MAIN10 || profile == VP9PROFILE_PROFILE2;
+}
+
+// Promote the active hardware decoder sequence thread (which on the OHOS phone
+// browser media service starts as a USER_VISIBLE ThreadPool thread at default
+// QoS) to QOS_USER_INTERACTIVE so input pumping and zero-copy output handoff
+// are not demoted to little cores under load.
+void EnsureOhosMediaThreadQoS() {
+  thread_local bool applied = false;
+  if (applied) {
+    return;
+  }
+  applied = true;
+  using SetThreadQoSFn = int (*)(int);
+  static const SetThreadQoSFn set_qos = []() -> SetThreadQoSFn {
+    void* handle = dlopen("libqos.so", RTLD_LAZY | RTLD_LOCAL);
+    if (!handle) {
+      handle = dlopen("libqos.z.so", RTLD_LAZY | RTLD_LOCAL);
+    }
+    return handle ? reinterpret_cast<SetThreadQoSFn>(
+                        dlsym(handle, "OH_QoS_SetThreadQoS"))
+                  : nullptr;
+  }();
+  if (set_qos) {
+    set_qos(5);  // QOS_USER_INTERACTIVE
+  }
 }
 
 }  // namespace
@@ -177,6 +203,7 @@ void OhosVideoDecoder::Initialize(const VideoDecoderConfig& config,
                                   const OutputCB& output_cb,
                                   const WaitingCB& waiting_cb) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  EnsureOhosMediaThreadQoS();
   InitCB bound_init_cb = base::BindPostTaskToCurrentDefault(std::move(init_cb));
 
   if (!config.IsValidConfig()) {
@@ -470,6 +497,7 @@ void OhosVideoDecoder::OnNeedInputBuffer(uint32_t generation,
 void OhosVideoDecoder::OnNewOutputBuffer(uint32_t generation,
                                          CodecBuffer output) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  EnsureOhosMediaThreadQoS();
   // A stale index belongs to a destroyed codec or was invalidated by a
   // flush; handing it back would be rejected, so it is simply forgotten.
   if (generation != generation_ || !codec_) {
