@@ -1,5 +1,5 @@
 diff --git a/scripts/dawn_features.gni b/scripts/dawn_features.gni
-index 9605846a7f07a2e29eb6ffe6504a8cf8d724d0e4..03b2345cc4c604f3b54cb748cf0ad7348cfe07ab 100644
+index 9605846a7f..03b2345cc4 100644
 --- a/scripts/dawn_features.gni
 +++ b/scripts/dawn_features.gni
 @@ -160,7 +160,7 @@ declare_args() {
@@ -12,7 +12,7 @@ index 9605846a7f07a2e29eb6ffe6504a8cf8d724d0e4..03b2345cc4c604f3b54cb748cf0ad734
    # Enables error injection for faking failures to native API calls
    dawn_enable_error_injection = is_debug || use_fuzzing_engine
 diff --git a/src/dawn/common/BUILD.gn b/src/dawn/common/BUILD.gn
-index 6669c9ea2f9caff08b9770657a830e739a431882..89b9c063de8d72a882a8f78950ff860ae37d8941 100644
+index 6669c9ea2f..89b9c063de 100644
 --- a/src/dawn/common/BUILD.gn
 +++ b/src/dawn/common/BUILD.gn
 @@ -152,7 +152,7 @@ dawn_generator("dawn_gpu_info_gen") {
@@ -25,7 +25,7 @@ index 6669c9ea2f9caff08b9770657a830e739a431882..89b9c063de8d72a882a8f78950ff860a
    static_library("common") {
      sources = [
 diff --git a/src/dawn/native/BUILD.gn b/src/dawn/native/BUILD.gn
-index cd4558a6a807c834a62f5f03e1556ff424cb67c5..229ece49e6120c95c132f4ceffdc2b5aadf6865e 100644
+index cd4558a6a8..229ece49e6 100644
 --- a/src/dawn/native/BUILD.gn
 +++ b/src/dawn/native/BUILD.gn
 @@ -1009,7 +1009,8 @@ source_set("sources") {
@@ -48,7 +48,7 @@ index cd4558a6a807c834a62f5f03e1556ff424cb67c5..229ece49e6120c95c132f4ceffdc2b5a
            "vulkan/external_memory/MemoryServiceImplementationDmaBuf.cpp",
            "vulkan/external_memory/MemoryServiceImplementationDmaBuf.h",
 diff --git a/src/dawn/native/IndirectDrawMetadata.cpp b/src/dawn/native/IndirectDrawMetadata.cpp
-index db9eaac425f57f25298385061b53d9d6a6adf610..11881d7e69beec6eaff2c95174d78940ae85f3cf 100644
+index db9eaac425..11881d7e69 100644
 --- a/src/dawn/native/IndirectDrawMetadata.cpp
 +++ b/src/dawn/native/IndirectDrawMetadata.cpp
 @@ -179,7 +179,8 @@ IndirectDrawMetadata::GetIndirectMultiDraws() const {
@@ -70,7 +70,7 @@ index db9eaac425f57f25298385061b53d9d6a6adf610..11881d7e69beec6eaff2c95174d78940
      // TODO(crbug.com/495489174): Currently running without validation does not populate the
      // validated indirect draws array. Setting the indirectBuffer of the command to null is used as
 diff --git a/src/dawn/native/IndirectDrawMetadata.h b/src/dawn/native/IndirectDrawMetadata.h
-index 63aa76b816b8f6b2f4802d68639a7ec470c2deac..0a52fe0f9c80138629f728e816fdc71a52099eca 100644
+index 63aa76b816..0a52fe0f9c 100644
 --- a/src/dawn/native/IndirectDrawMetadata.h
 +++ b/src/dawn/native/IndirectDrawMetadata.h
 @@ -84,6 +84,7 @@ class IndirectDrawMetadata : public NonCopyable {
@@ -92,7 +92,7 @@ index 63aa76b816b8f6b2f4802d68639a7ec470c2deac..0a52fe0f9c80138629f728e816fdc71a
                                                     IndirectDrawIndex indirectDrawIndex) const;
  
 diff --git a/src/dawn/native/IndirectDrawValidationEncoder.cpp b/src/dawn/native/IndirectDrawValidationEncoder.cpp
-index dd6ddca1316021f97b77ec999ac0b74ae920fb82..0032fb3aa01e43b5928e70dec5ebccc85b527e42 100644
+index dd6ddca131..0032fb3aa0 100644
 --- a/src/dawn/native/IndirectDrawValidationEncoder.cpp
 +++ b/src/dawn/native/IndirectDrawValidationEncoder.cpp
 @@ -66,6 +66,7 @@ constexpr uint32_t kValidationEnabled = 4;
@@ -191,7 +191,7 @@ index dd6ddca1316021f97b77ec999ac0b74ae920fb82..0032fb3aa01e43b5928e70dec5ebccc8
                      outputParamsOffset += kDrawIndexedIndirectSize;
                  } else {
 diff --git a/src/dawn/native/PassResourceUsage.h b/src/dawn/native/PassResourceUsage.h
-index 69ff442dfc07fb0c32bebc5e4aeaaaac12d6a17c..aba09fdb31debdf4f0558300c9ed7bab3eacb8e9 100644
+index 69ff442dfc..aba09fdb31 100644
 --- a/src/dawn/native/PassResourceUsage.h
 +++ b/src/dawn/native/PassResourceUsage.h
 @@ -109,6 +109,7 @@ struct RenderPassResourceUsage : public SyncScopeResourceUsage {
@@ -203,7 +203,7 @@ index 69ff442dfc07fb0c32bebc5e4aeaaaac12d6a17c..aba09fdb31debdf4f0558300c9ed7bab
  
  using RenderPassUsages = ityp::vector<PassIndex, RenderPassResourceUsage>;
 diff --git a/src/dawn/native/PassResourceUsageTracker.cpp b/src/dawn/native/PassResourceUsageTracker.cpp
-index 4d41eefd3378e7d93f3ba75dbecd839c318d2bdf..184b53a913653e86c0866bd3509a68f3135abd33 100644
+index 4d41eefd33..184b53a913 100644
 --- a/src/dawn/native/PassResourceUsageTracker.cpp
 +++ b/src/dawn/native/PassResourceUsageTracker.cpp
 @@ -369,6 +369,7 @@ RenderPassResourceUsage RenderPassResourceUsageTracker::AcquireResourceUsage() {
@@ -215,7 +215,7 @@ index 4d41eefd3378e7d93f3ba75dbecd839c318d2bdf..184b53a913653e86c0866bd3509a68f3
      return result;
  }
 diff --git a/src/dawn/native/PassResourceUsageTracker.h b/src/dawn/native/PassResourceUsageTracker.h
-index fbcd4e54fd1987942ccd2570044faebc4f724d85..44637d5b3f0aab1b5098f16d515a9265024dc5ca 100644
+index fbcd4e54fd..44637d5b3f 100644
 --- a/src/dawn/native/PassResourceUsageTracker.h
 +++ b/src/dawn/native/PassResourceUsageTracker.h
 @@ -137,6 +137,7 @@ class RenderPassResourceUsageTracker : public SyncScopeUsageTracker {
@@ -235,7 +235,7 @@ index fbcd4e54fd1987942ccd2570044faebc4f724d85..44637d5b3f0aab1b5098f16d515a9265
  
  }  // namespace dawn::native
 diff --git a/src/dawn/native/RenderEncoderBase.cpp b/src/dawn/native/RenderEncoderBase.cpp
-index d08527ed3dec5ab5311a2751d744c270c7cbc1b9..991804d9c478dfb86ff08dda4f4e22085b255478 100644
+index d08527ed3d..991804d9c4 100644
 --- a/src/dawn/native/RenderEncoderBase.cpp
 +++ b/src/dawn/native/RenderEncoderBase.cpp
 @@ -570,6 +570,9 @@ void RenderEncoderBase::APISetPipeline(RenderPipelineBase* pipeline) {
@@ -249,7 +249,7 @@ index d08527ed3dec5ab5311a2751d744c270c7cbc1b9..991804d9c478dfb86ff08dda4f4e2208
                  mUsageTracker.MarkFramebufferFetchUsed();
              }
 diff --git a/src/dawn/native/RenderPassEncoder.cpp b/src/dawn/native/RenderPassEncoder.cpp
-index 3907be6ad9d596faebeaab9f3a8767a9ad5fadd2..71335de6e81529a66d26adec181af1d2a5629d84 100644
+index 3907be6ad9..71335de6e8 100644
 --- a/src/dawn/native/RenderPassEncoder.cpp
 +++ b/src/dawn/native/RenderPassEncoder.cpp
 @@ -419,6 +419,9 @@ void RenderPassEncoder::APIExecuteBundles(Span<RenderBundleBase* const> renderBu
@@ -263,7 +263,7 @@ index 3907be6ad9d596faebeaab9f3a8767a9ad5fadd2..71335de6e81529a66d26adec181af1d2
                      mUsageTracker.MarkFramebufferFetchUsed();
                  }
 diff --git a/src/dawn/native/RenderPipeline.h b/src/dawn/native/RenderPipeline.h
-index 705677d22373ff02ef9fbca58ef36e4170a39f1e..a69ea8fdce3f5e243593af5d5f21cb951956e323 100644
+index 705677d223..a69ea8fdce 100644
 --- a/src/dawn/native/RenderPipeline.h
 +++ b/src/dawn/native/RenderPipeline.h
 @@ -133,6 +133,17 @@ class RenderPipelineBase : public PipelineBase,
@@ -285,7 +285,7 @@ index 705677d22373ff02ef9fbca58ef36e4170a39f1e..a69ea8fdce3f5e243593af5d5f21cb95
  
      // Shader builtin getters
 diff --git a/src/dawn/native/SystemEvent.cpp b/src/dawn/native/SystemEvent.cpp
-index a2dadad790365808aaad3f67fb0069dda5bf497f..29182482f9f5728994c966656fe3a9afc3a94bca 100644
+index a2dadad790..29182482f9 100644
 --- a/src/dawn/native/SystemEvent.cpp
 +++ b/src/dawn/native/SystemEvent.cpp
 @@ -38,7 +38,7 @@
@@ -298,12 +298,12 @@ index a2dadad790365808aaad3f67fb0069dda5bf497f..29182482f9f5728994c966656fe3a9af
  #endif
  
 diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
-index 9d0dfc90aa6608bb5087139657c3e569ac8c8bf6..df15b5d47c3277ae717265039d28880ffdfce7c2 100644
+index 4d2408180a..64509eccb2 100644
 --- a/src/dawn/native/Toggles.cpp
 +++ b/src/dawn/native/Toggles.cpp
-@@ -986,7 +986,30 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
-       "Does not limit cumulative allocations or imported textures.",
-       "https://crbug.com/573237633", ToggleStage::Device}},
+@@ -989,7 +989,30 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+       "compiler bug.",
+       "https://crbug.com/587021111", ToggleStage::Device}},
  
 +    {Toggle::OhosNativeYuvHardwareProbe,
 +     {"ohos_native_yuv_hardware_probe",
@@ -333,12 +333,12 @@ index 9d0dfc90aa6608bb5087139657c3e569ac8c8bf6..df15b5d47c3277ae717265039d28880f
  
  }  // anonymous namespace
 diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
-index c8bb00d950a2d7b8fda85f9feb2e3898abbee135..e7ba41c5afc8e8ccdaf9b8ff767728d595aa95d7 100644
+index 427fd65698..ad37818eec 100644
 --- a/src/dawn/native/Toggles.h
 +++ b/src/dawn/native/Toggles.h
-@@ -236,6 +236,13 @@ enum class Toggle {
-     Limit3DTexturePotFootprintTo4GB,
-     LimitMaxTextureBytesTo1MB,
+@@ -237,6 +237,13 @@ enum class Toggle {
+     GLLimitTextureImageUnitsTo13,
+     MetalPolyfillExtractBits,
  
 +
 +    OhosNativeYuvHardwareProbe,
@@ -351,7 +351,7 @@ index c8bb00d950a2d7b8fda85f9feb2e3898abbee135..e7ba41c5afc8e8ccdaf9b8ff767728d5
      InvalidEnum = EnumCount,
  };
 diff --git a/src/dawn/native/WaitAnySystemEvent.cpp b/src/dawn/native/WaitAnySystemEvent.cpp
-index ece869bc98db7e2faad92bf759fe43f5a94648bf..737d93e672a619e6dc49049a33beccc0996ab58b 100644
+index ece869bc98..737d93e672 100644
 --- a/src/dawn/native/WaitAnySystemEvent.cpp
 +++ b/src/dawn/native/WaitAnySystemEvent.cpp
 @@ -33,7 +33,7 @@
@@ -364,7 +364,7 @@ index ece869bc98db7e2faad92bf759fe43f5a94648bf..737d93e672a619e6dc49049a33beccc0
  #endif
  
 diff --git a/src/dawn/native/vulkan/BackendVk.cpp b/src/dawn/native/vulkan/BackendVk.cpp
-index f55dc878f5b14605c566c1227b8e923f9d666cb9..fa9ee6070c786370d4b6c9f5aace0da82ec99622 100644
+index f55dc878f5..fa9ee6070c 100644
 --- a/src/dawn/native/vulkan/BackendVk.cpp
 +++ b/src/dawn/native/vulkan/BackendVk.cpp
 @@ -58,7 +58,9 @@ constexpr char kSwiftshaderLibName[] = "libvk_swiftshader.dylib";
@@ -387,7 +387,7 @@ index f55dc878f5b14605c566c1227b8e923f9d666cb9..fa9ee6070c786370d4b6c9f5aace0da8
      // info.
      ScopedEnvironmentVar vkICDFilenames;
 diff --git a/src/dawn/native/vulkan/CommandBufferVk.cpp b/src/dawn/native/vulkan/CommandBufferVk.cpp
-index 3a17c5d9608e7658100de5e8fa5f5cc00eb2f1ab..9eeb00c573c0534c93c06b6040c72c65171fa635 100644
+index 6c18785bb8..2ad6ccb660 100644
 --- a/src/dawn/native/vulkan/CommandBufferVk.cpp
 +++ b/src/dawn/native/vulkan/CommandBufferVk.cpp
 @@ -31,6 +31,8 @@
@@ -617,7 +617,7 @@ index 3a17c5d9608e7658100de5e8fa5f5cc00eb2f1ab..9eeb00c573c0534c93c06b6040c72c65
                      vk.CmdDrawIndexedIndirect(commands, indirectBuffer->GetHandle(),
                                                validatedDraw.indirectOffset, 1, 0);
 diff --git a/src/dawn/native/vulkan/DeviceVk.cpp b/src/dawn/native/vulkan/DeviceVk.cpp
-index 328b9f38c5f538c0254641c8b027b0efcd0906ec..74cd7b7b9f30772aae851b8aeb5d5e3362b9f0ef 100644
+index 328b9f38c5..74cd7b7b9f 100644
 --- a/src/dawn/native/vulkan/DeviceVk.cpp
 +++ b/src/dawn/native/vulkan/DeviceVk.cpp
 @@ -28,6 +28,7 @@
@@ -797,7 +797,7 @@ index 328b9f38c5f538c0254641c8b027b0efcd0906ec..74cd7b7b9f30772aae851b8aeb5d5e33
      mDescriptorAllocatorsPendingDeallocation.Use([&](auto pending) {
          for (Ref<DescriptorSetAllocator>& allocator : pending->IterateUpTo(kMaxExecutionSerial)) {
 diff --git a/src/dawn/native/vulkan/DeviceVk.h b/src/dawn/native/vulkan/DeviceVk.h
-index 2524d1d24194233ead83df76ed7a942d860625e9..55c034580eb5c14bb6a48eda5560bd4a0109d787 100644
+index 2524d1d241..55c034580e 100644
 --- a/src/dawn/native/vulkan/DeviceVk.h
 +++ b/src/dawn/native/vulkan/DeviceVk.h
 @@ -51,6 +51,7 @@ class BufferUploader;
@@ -829,7 +829,7 @@ index 2524d1d24194233ead83df76ed7a942d860625e9..55c034580eb5c14bb6a48eda5560bd4a
      // Entries can be appended without holding the device mutex.
      MutexProtected<SerialQueue<ExecutionSerial, Ref<DescriptorSetAllocator>>>
 diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-index d2fb028c5d873566f174f8b90998308821f892cd..3517c783e35356670a997d5cf7eebe7e493e2e77 100644
+index 6060568238..3a5fa2f67a 100644
 --- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
 +++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
 @@ -30,6 +30,7 @@
@@ -900,7 +900,7 @@ index d2fb028c5d873566f174f8b90998308821f892cd..3517c783e35356670a997d5cf7eebe7e
      // Vulkan SPEC and drivers.
      deviceToggles->Default(Toggle::UseTemporaryBufferInCompressedTextureToTextureCopy, true);
 diff --git a/src/dawn/native/vulkan/PipelineLayoutVk.cpp b/src/dawn/native/vulkan/PipelineLayoutVk.cpp
-index bc153db47d13506352a0f7dbbcce231a1d0eed50..64cf55a85d2bed105f2443c002adb9714f87b653 100644
+index bc153db47d..64cf55a85d 100644
 --- a/src/dawn/native/vulkan/PipelineLayoutVk.cpp
 +++ b/src/dawn/native/vulkan/PipelineLayoutVk.cpp
 @@ -53,7 +53,7 @@ ResultOrError<Ref<PipelineLayout>> PipelineLayout::Create(
@@ -937,7 +937,7 @@ index bc153db47d13506352a0f7dbbcce231a1d0eed50..64cf55a85d2bed105f2443c002adb971
      PerBindGroup<const CachedObject*> cachedObjects;
      cachedObjects.fill(GetDevice()->GetEmptyBindGroupLayout()->GetInternalBindGroupLayout());
 diff --git a/src/dawn/native/vulkan/PipelineLayoutVk.h b/src/dawn/native/vulkan/PipelineLayoutVk.h
-index c50133e167bb88aab48a3cd73a040e2c7cb1f59a..c54f884bd1235c63ba24cd9b93ee0864149244bb 100644
+index c50133e167..c54f884bd1 100644
 --- a/src/dawn/native/vulkan/PipelineLayoutVk.h
 +++ b/src/dawn/native/vulkan/PipelineLayoutVk.h
 @@ -54,19 +54,22 @@ class PipelineLayout final : public PipelineLayoutBase {
@@ -965,7 +965,7 @@ index c50133e167bb88aab48a3cd73a040e2c7cb1f59a..c54f884bd1235c63ba24cd9b93ee0864
      friend void StreamIn(stream::Sink* sink, const PipelineLayout& obj) {
          StreamIn(sink, static_cast<const CachedObject&>(obj));
 diff --git a/src/dawn/native/vulkan/RenderPipelineVk.cpp b/src/dawn/native/vulkan/RenderPipelineVk.cpp
-index 0e2e8ad63aea3beb47c4f0fd6e3502a678b895b1..5067e702aaf860e3f3ebe4a7e0297e97d7866e56 100644
+index 0e2e8ad63a..5067e702aa 100644
 --- a/src/dawn/native/vulkan/RenderPipelineVk.cpp
 +++ b/src/dawn/native/vulkan/RenderPipelineVk.cpp
 @@ -31,6 +31,7 @@
@@ -1061,7 +1061,7 @@ index 0e2e8ad63aea3beb47c4f0fd6e3502a678b895b1..5067e702aaf860e3f3ebe4a7e0297e97
      DAWN_ASSERT(mHandles.layout != nullptr);
      return mHandles.layout;
 diff --git a/src/dawn/native/vulkan/RenderPipelineVk.h b/src/dawn/native/vulkan/RenderPipelineVk.h
-index f2012c617484f2162a43ee53b3dbff4b3273f99c..7855c843a51a079e3d710d831787ced4ef293ce1 100644
+index f2012c6174..7855c843a5 100644
 --- a/src/dawn/native/vulkan/RenderPipelineVk.h
 +++ b/src/dawn/native/vulkan/RenderPipelineVk.h
 @@ -51,6 +51,8 @@ class RenderPipeline final : public RenderPipelineBase {
@@ -1074,7 +1074,7 @@ index f2012c617484f2162a43ee53b3dbff4b3273f99c..7855c843a51a079e3d710d831787ced4
      VkPipeline GetHandle() const;
      VkPipelineLayout GetVkLayout() const;
 diff --git a/src/dawn/native/vulkan/SamplerVk.cpp b/src/dawn/native/vulkan/SamplerVk.cpp
-index 1614051d2da01f721a180dad637d0f186bad7318..8069a05ab256208867492e0d511b5478d67c9353 100644
+index 1614051d2d..8069a05ab2 100644
 --- a/src/dawn/native/vulkan/SamplerVk.cpp
 +++ b/src/dawn/native/vulkan/SamplerVk.cpp
 @@ -28,6 +28,7 @@
@@ -1154,7 +1154,7 @@ index 1614051d2da01f721a180dad637d0f186bad7318..8069a05ab256208867492e0d511b5478
  }
  
 diff --git a/src/dawn/native/vulkan/SamplerVk.h b/src/dawn/native/vulkan/SamplerVk.h
-index f5dd3984c83b6986bb5255914eb438ca49f6c1b5..00da697d7aa1f96f19a833cfac68d56bb4ffb7f3 100644
+index f5dd3984c8..00da697d7a 100644
 --- a/src/dawn/native/vulkan/SamplerVk.h
 +++ b/src/dawn/native/vulkan/SamplerVk.h
 @@ -75,7 +75,8 @@ struct StaticSamplerSpecialization {
@@ -1168,7 +1168,7 @@ index f5dd3984c83b6986bb5255914eb438ca49f6c1b5..00da697d7aa1f96f19a833cfac68d56b
  
      wgpu::FilterMode minFilter;
 diff --git a/src/dawn/native/vulkan/ShaderModuleVk.cpp b/src/dawn/native/vulkan/ShaderModuleVk.cpp
-index 2d5e66a285826b19ee734f584f944a0e2ad7e748..2f8cc4a7fc9e835fefa316dea818046eb331efe9 100644
+index 2d5e66a285..2f8cc4a7fc 100644
 --- a/src/dawn/native/vulkan/ShaderModuleVk.cpp
 +++ b/src/dawn/native/vulkan/ShaderModuleVk.cpp
 @@ -290,6 +290,9 @@ ResultOrUnknownError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpi
@@ -1182,7 +1182,7 @@ index 2d5e66a285826b19ee734f584f944a0e2ad7e748..2f8cc4a7fc9e835fefa316dea818046e
      req.tintOptions.spirv_version = GetDevice()->IsToggleEnabled(Toggle::UseSpirv14)
                                          ? tint::spirv::writer::SpvVersion::kSpv14
 diff --git a/src/dawn/native/vulkan/ShaderModuleVk.h b/src/dawn/native/vulkan/ShaderModuleVk.h
-index e3be10cf92d8e550f5f3df3a125bc7d36d0cf974..5c50322651eeee3380b161458927ccfa0a1fcf53 100644
+index e3be10cf92..5c50322651 100644
 --- a/src/dawn/native/vulkan/ShaderModuleVk.h
 +++ b/src/dawn/native/vulkan/ShaderModuleVk.h
 @@ -123,6 +123,7 @@ class ShaderModule final : public ShaderModuleBase {
@@ -1194,7 +1194,7 @@ index e3be10cf92d8e550f5f3df3a125bc7d36d0cf974..5c50322651eeee3380b161458927ccfa
  
      ResultOrUnknownError<ModuleAndSpirv> GetHandleAndSpirv(const CompileParameters& in);
 diff --git a/src/dawn/native/vulkan/SharedTextureMemoryVk.cpp b/src/dawn/native/vulkan/SharedTextureMemoryVk.cpp
-index 1dc32bd44216ce048dc4f2405f774a1c6f5ad522..f6662c408e8cbd7a5aaf99912e0ea97b55f7a981 100644
+index 1dc32bd442..f6662c408e 100644
 --- a/src/dawn/native/vulkan/SharedTextureMemoryVk.cpp
 +++ b/src/dawn/native/vulkan/SharedTextureMemoryVk.cpp
 @@ -54,6 +54,10 @@
@@ -1621,7 +1621,7 @@ index 1dc32bd44216ce048dc4f2405f774a1c6f5ad522..f6662c408e8cbd7a5aaf99912e0ea97b
      DAWN_UNREACHABLE();
  #endif  // DAWN_PLATFORM_IS(ANDROID)
 diff --git a/src/dawn/native/vulkan/TextureVk.cpp b/src/dawn/native/vulkan/TextureVk.cpp
-index 26678f33f976c8148d6d44310414e31b4485770b..481dedd5e2838dfb91f24fd22e05f4f0be37622c 100644
+index 26678f33f9..481dedd5e2 100644
 --- a/src/dawn/native/vulkan/TextureVk.cpp
 +++ b/src/dawn/native/vulkan/TextureVk.cpp
 @@ -28,6 +28,7 @@
@@ -1693,7 +1693,7 @@ index 26678f33f976c8148d6d44310414e31b4485770b..481dedd5e2838dfb91f24fd22e05f4f0
          DAWN_TRY_ASSIGN(mSamplerYCbCrConversion, CreateSamplerYCbCrConversion(device, yCbCr));
  
 diff --git a/src/dawn/native/vulkan/UtilsVulkan.cpp b/src/dawn/native/vulkan/UtilsVulkan.cpp
-index f37f07ddcd02c7f6699d92e05660578559804f40..be386b2b423204d7f8c5bcedb6f8bf304e76807e 100644
+index f37f07ddcd..be386b2b42 100644
 --- a/src/dawn/native/vulkan/UtilsVulkan.cpp
 +++ b/src/dawn/native/vulkan/UtilsVulkan.cpp
 @@ -490,6 +490,17 @@ ResultOrError<VkSamplerYcbcrConversion> CreateSamplerYCbCrConversion(
@@ -1715,7 +1715,7 @@ index f37f07ddcd02c7f6699d92e05660578559804f40..be386b2b423204d7f8c5bcedb6f8bf30
      }
  #endif  // DAWN_PLATFORM_IS(ANDROID)
 diff --git a/src/dawn/native/vulkan/VulkanExtensions.cpp b/src/dawn/native/vulkan/VulkanExtensions.cpp
-index 2e4be1b9fce40d0034bb5baf1a9e054ffd83ebc9..adfd3a99d4a1b182f6ed39a8d98bec5c468260df 100644
+index 2e4be1b9fc..adfd3a99d4 100644
 --- a/src/dawn/native/vulkan/VulkanExtensions.cpp
 +++ b/src/dawn/native/vulkan/VulkanExtensions.cpp
 @@ -166,6 +166,7 @@ static constexpr std::array<DeviceExtInfo, kDeviceExtCount> sDeviceExtInfos{{
@@ -1735,7 +1735,7 @@ index 2e4be1b9fce40d0034bb5baf1a9e054ffd83ebc9..adfd3a99d4a1b182f6ed39a8d98bec5c
                  break;
  
 diff --git a/src/dawn/native/vulkan/VulkanExtensions.h b/src/dawn/native/vulkan/VulkanExtensions.h
-index eafb86872c992160c84f7723767dd94c3dabe824..69974624fd83157e776058ae6811bf6820537d9b 100644
+index eafb86872c..69974624fd 100644
 --- a/src/dawn/native/vulkan/VulkanExtensions.h
 +++ b/src/dawn/native/vulkan/VulkanExtensions.h
 @@ -125,6 +125,7 @@ enum class DeviceExt : uint32_t {
@@ -1747,7 +1747,7 @@ index eafb86872c992160c84f7723767dd94c3dabe824..69974624fd83157e776058ae6811bf68
      ExternalMemoryDmaBuf,
      ExternalMemoryZirconHandle,
 diff --git a/src/dawn/native/vulkan/VulkanFunctions.cpp b/src/dawn/native/vulkan/VulkanFunctions.cpp
-index 1406c763330f30780614499d47b01dfd8bde2643..c8a93ce66e4822cf2b75d60acabb313cee13816f 100644
+index 1406c76333..c8a93ce66e 100644
 --- a/src/dawn/native/vulkan/VulkanFunctions.cpp
 +++ b/src/dawn/native/vulkan/VulkanFunctions.cpp
 @@ -470,6 +470,16 @@ MaybeError VulkanFunctions::LoadDeviceProcs(VkInstance instance,
@@ -1768,7 +1768,7 @@ index 1406c763330f30780614499d47b01dfd8bde2643..c8a93ce66e4822cf2b75d60acabb313c
  }
  
 diff --git a/src/dawn/native/vulkan/VulkanFunctions.h b/src/dawn/native/vulkan/VulkanFunctions.h
-index 5f50822dea00d90f41cfd470c9ec997b5c75bbe1..f59a15de53f1314328a43c4c9f9eaf9675523eea 100644
+index 5f50822dea..f59a15de53 100644
 --- a/src/dawn/native/vulkan/VulkanFunctions.h
 +++ b/src/dawn/native/vulkan/VulkanFunctions.h
 @@ -191,6 +191,16 @@ struct VulkanFunctions {
@@ -1789,7 +1789,7 @@ index 5f50822dea00d90f41cfd470c9ec997b5c75bbe1..f59a15de53f1314328a43c4c9f9eaf96
      // KHR_xlib_surface
      VkFn<PFN_vkCreateXlibSurfaceKHR> CreateXlibSurfaceKHR = nullptr;
 diff --git a/src/dawn/native/vulkan/VulkanInfo.h b/src/dawn/native/vulkan/VulkanInfo.h
-index fdb28c819ddf2c87b45ed85ca032e8e22e310255..f2bba5315c303c18d1f5f783f76372a65269ddc2 100644
+index fdb28c819d..f2bba5315c 100644
 --- a/src/dawn/native/vulkan/VulkanInfo.h
 +++ b/src/dawn/native/vulkan/VulkanInfo.h
 @@ -28,6 +28,7 @@
@@ -1826,7 +1826,7 @@ index fdb28c819ddf2c87b45ed85ca032e8e22e310255..f2bba5315c303c18d1f5f783f76372a6
  class Backend;
  struct VulkanFunctions;
 diff --git a/src/tint/lang/core/ir/transform/multiplanar_external_texture.cc b/src/tint/lang/core/ir/transform/multiplanar_external_texture.cc
-index 2728f3e6551b89c9e9ac9ead1357f0b8ebc56aef..91cc841f82e0d1bf22fc5227662dedb8ce50021a 100644
+index 2728f3e655..91cc841f82 100644
 --- a/src/tint/lang/core/ir/transform/multiplanar_external_texture.cc
 +++ b/src/tint/lang/core/ir/transform/multiplanar_external_texture.cc
 @@ -313,7 +313,8 @@ struct State {
@@ -1885,7 +1885,7 @@ index 2728f3e6551b89c9e9ac9ead1357f0b8ebc56aef..91cc841f82e0d1bf22fc5227662dedb8
              auto* extract_rgb =
                  b.Construct(ty.vec4f(), b.Swizzle(ty.vec3f(), load, {0u, 1u, 2u}), 1_f);
 diff --git a/src/tint/lang/core/ir/transform/multiplanar_external_texture_test.cc b/src/tint/lang/core/ir/transform/multiplanar_external_texture_test.cc
-index 3d37639ee26d3ba852887cca4752a36f00db7bb9..4ecd71edb5614cf9e91984be08db8035e77347e9 100644
+index 3d37639ee2..4ecd71edb5 100644
 --- a/src/tint/lang/core/ir/transform/multiplanar_external_texture_test.cc
 +++ b/src/tint/lang/core/ir/transform/multiplanar_external_texture_test.cc
 @@ -658,82 +658,87 @@ $B1: {  # root
@@ -2429,7 +2429,7 @@ index 3d37639ee26d3ba852887cca4752a36f00db7bb9..4ecd71edb5614cf9e91984be08db8035
  }
  )";
 diff --git a/src/tint/lang/spirv/writer/common/options.h b/src/tint/lang/spirv/writer/common/options.h
-index e7c224421c8a2c705923c33abc14b1b58186d313..32ff0083c4f12fd0328145b489a6890359bd9f73 100644
+index e7c224421c..32ff0083c4 100644
 --- a/src/tint/lang/spirv/writer/common/options.h
 +++ b/src/tint/lang/spirv/writer/common/options.h
 @@ -303,6 +303,9 @@ struct Options {
@@ -2453,7 +2453,7 @@ index e7c224421c8a2c705923c33abc14b1b58186d313..32ff0083c4f12fd0328145b489a68903
  
  }  // namespace tint::spirv::writer
 diff --git a/src/tint/lang/spirv/writer/raise/raise.cc b/src/tint/lang/spirv/writer/raise/raise.cc
-index df575460cba36b00f1842dc7f8513eb129d2ca90..989dee115f3f91276653e5717c1cffc01bc8d5e4 100644
+index df575460cb..989dee115f 100644
 --- a/src/tint/lang/spirv/writer/raise/raise.cc
 +++ b/src/tint/lang/spirv/writer/raise/raise.cc
 @@ -27,7 +27,11 @@
