@@ -191,6 +191,7 @@ else
       apply_incremental_patch "${repo_root}/patches/ohos-vulkan-gl-zero-copy-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-skia-fixes-158.patch" \
         "${src}/third_party/skia"
+      apply_incremental_patch "${repo_root}/patches/ohos-skia-backend-fixes-158.patch"
     fi
     bash "${repo_root}/scripts/setup-adblock-rust.sh" || die "Rust toolchain setup failed"
   else
