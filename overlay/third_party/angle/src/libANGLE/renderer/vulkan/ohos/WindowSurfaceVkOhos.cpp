@@ -44,11 +44,14 @@ WindowSurfaceVkOhos::WindowSurfaceVkOhos(const egl::SurfaceState &surfaceState,
 
 angle::Result WindowSurfaceVkOhos::createSurfaceVk(vk::ErrorContext *context)
 {
-    vk::Renderer *renderer  = context->getRenderer();
+    vk::Renderer *renderer    = context->getRenderer();
     const VkInstance instance = renderer->getInstance();
 
-    static PFN_vkCreateSurfaceOHOS createSurface = reinterpret_cast<
-        PFN_vkCreateSurfaceOHOS>(vkGetInstanceProcAddr(instance, "vkCreateSurfaceOHOS"));
+    // Look up per VkInstance rather than caching in a function-local static so
+    // instance recreation after context/display teardown never holds a stale
+    // dispatch pointer.
+    auto createSurface = reinterpret_cast<PFN_vkCreateSurfaceOHOS>(
+        vkGetInstanceProcAddr(instance, "vkCreateSurfaceOHOS"));
     ANGLE_VK_CHECK(context, createSurface != nullptr, VK_ERROR_EXTENSION_NOT_PRESENT);
 
     VkSurfaceCreateInfoOHOS createInfo = {};

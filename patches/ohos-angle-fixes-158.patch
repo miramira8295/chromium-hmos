@@ -1,0 +1,122 @@
+diff --git a/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp b/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp
+index 0a0d99f..86401ec 100644
+--- a/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp
++++ b/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp
+@@ -29,6 +29,7 @@
+ #include "libANGLE/renderer/gl/renderergl_utils.h"
+ 
+ #if defined(ANGLE_PLATFORM_OHOS)
++#    include <native_buffer/native_buffer.h>
+ #    include <native_window/external_window.h>
+ #endif
+ 
+@@ -105,40 +106,53 @@ class NativeBufferImageSiblingOHOS : public ExternalImageSiblingEGL
+     explicit NativeBufferImageSiblingOHOS(EGLClientBuffer buffer)
+         : mBuffer(static_cast<OHNativeWindowBuffer *>(buffer)), mFormat(GL_NONE)
+     {
+-        OH_NativeWindow_NativeObjectReference(mBuffer);
++        if (mBuffer != nullptr)
++        {
++            OH_NativeWindow_NativeObjectReference(mBuffer);
++        }
+     }
+     ~NativeBufferImageSiblingOHOS() override
+     {
+-        OH_NativeWindow_NativeObjectUnreference(mBuffer);
++        if (mBuffer != nullptr)
++        {
++            OH_NativeWindow_NativeObjectUnreference(mBuffer);
++        }
+     }
+ 
+     egl::Error initialize(const egl::Display *display) override
+     {
+-        BufferHandle *handle = OH_NativeWindow_GetBufferHandleFromNative(mBuffer);
++        BufferHandle *handle =
++            mBuffer != nullptr ? OH_NativeWindow_GetBufferHandleFromNative(mBuffer) : nullptr;
+         if (handle == nullptr)
+         {
+             return egl::Error(EGL_BAD_PARAMETER, "No BufferHandle for the OHNativeWindowBuffer.");
+         }
+         mSize = gl::Extents(handle->width, handle->height, 1);
+-        // OH_NativeBuffer_Format values.
+         switch (handle->format)
+         {
+-            case 11:  // NATIVEBUFFER_PIXEL_FMT_RGBX_8888
++            case NATIVEBUFFER_PIXEL_FMT_RGB_565:
++                mFormat = gl::Format(GL_RGB565);
++                break;
++            case NATIVEBUFFER_PIXEL_FMT_RGB_888:
++            case NATIVEBUFFER_PIXEL_FMT_RGBX_8888:
+                 mFormat = gl::Format(GL_RGB8);
+                 break;
+-            case 12:  // NATIVEBUFFER_PIXEL_FMT_RGBA_8888
++            case NATIVEBUFFER_PIXEL_FMT_RGBA_8888:
+                 mFormat = gl::Format(GL_RGBA8);
+                 break;
+-            case 34:  // NATIVEBUFFER_PIXEL_FMT_RGBA_1010102
++            case NATIVEBUFFER_PIXEL_FMT_RGBA_1010102:
+                 mFormat = gl::Format(GL_RGB10_A2);
+                 break;
+-            case 20:  // NATIVEBUFFER_PIXEL_FMT_BGRA_8888
++            case NATIVEBUFFER_PIXEL_FMT_RGBA16_FLOAT:
++                mFormat = gl::Format(GL_RGBA16F);
++                break;
++            case NATIVEBUFFER_PIXEL_FMT_BGRA_8888:
+                 mFormat = gl::Format(GL_BGRA8_EXT);
+                 break;
+-            case 24:  // NATIVEBUFFER_PIXEL_FMT_YCBCR_420_SP
+-            case 25:  // NATIVEBUFFER_PIXEL_FMT_YCRCB_420_SP
+-            case 35:  // NATIVEBUFFER_PIXEL_FMT_YCBCR_P010
+-            case 36:  // NATIVEBUFFER_PIXEL_FMT_YCRCB_P010
++            case NATIVEBUFFER_PIXEL_FMT_YCBCR_420_SP:
++            case NATIVEBUFFER_PIXEL_FMT_YCRCB_420_SP:
++            case NATIVEBUFFER_PIXEL_FMT_YCBCR_P010:
++            case NATIVEBUFFER_PIXEL_FMT_YCRCB_P010:
+                 mFormat = gl::Format(GL_RGB8);
+                 mYUV    = true;
+                 break;
+diff --git a/src/libANGLE/renderer/vulkan/SurfaceVk.cpp b/src/libANGLE/renderer/vulkan/SurfaceVk.cpp
+index 5a8505f..8c597a4 100644
+--- a/src/libANGLE/renderer/vulkan/SurfaceVk.cpp
++++ b/src/libANGLE/renderer/vulkan/SurfaceVk.cpp
+@@ -1406,15 +1406,39 @@ angle::Result WindowSurfaceVk::initializeImpl(ThreadSafeDisplayVk *displayVk, bo
+     // hint for RGBX backed VK_FORMAT_R8G8B8A8_* surface format. So here we would default to the
+     // INHERTI bit if detecting Android and the client has explicitly requested alpha channel.
+     mCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
++#if defined(ANGLE_PLATFORM_OHOS)
++    // Preserve alpha compositing for translucent OHOS windows/popups when the
++    // WSI advertises INHERIT alongside OPAQUE, matching Android semantics.
++    if (mState.config->alphaSize != 0 &&
++        (surfaceCaps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) != 0)
++    {
++        mCompositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
++    }
++#else
+     if (IsAndroid() && mState.config->alphaSize != 0)
+     {
+         mCompositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+     }
++#endif
+ 
+     if ((surfaceCaps.supportedCompositeAlpha & mCompositeAlpha) == 0)
+     {
+         mCompositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+     }
++#if defined(ANGLE_PLATFORM_OHOS)
++    if ((surfaceCaps.supportedCompositeAlpha & mCompositeAlpha) == 0)
++    {
++        if ((surfaceCaps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) != 0)
++        {
++            mCompositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
++        }
++        else if ((surfaceCaps.supportedCompositeAlpha &
++                  VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR) != 0)
++        {
++            mCompositeAlpha = VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
++        }
++    }
++#endif
+     ANGLE_VK_CHECK(displayVk, (surfaceCaps.supportedCompositeAlpha & mCompositeAlpha) != 0,
+                    VK_ERROR_INITIALIZATION_FAILED);
+ 
