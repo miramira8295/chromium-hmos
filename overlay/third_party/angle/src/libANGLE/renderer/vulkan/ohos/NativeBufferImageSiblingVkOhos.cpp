@@ -271,6 +271,9 @@ angle::Result NativeBufferImageSiblingVkOhos::initImpl(DisplayVk *displayVk)
     NativeBufferPropertiesOHOS bufferProperties;
     NativeBufferFormatPropertiesOHOS formatProperties;
     ANGLE_TRY(GetProperties(displayVk, mNativeBuffer, &bufferProperties, &formatProperties));
+    ANGLE_VK_CHECK(displayVk,
+                   bufferProperties.allocationSize != 0 && bufferProperties.memoryTypeBits != 0,
+                   VK_ERROR_INVALID_EXTERNAL_HANDLE);
 
     const VkFormat importFormat = ImportFormat(formatProperties, config.format);
     // An opaque driver format (P010 on Maleoon: the layout is the driver's,
@@ -282,9 +285,14 @@ angle::Result NativeBufferImageSiblingVkOhos::initImpl(DisplayVk *displayVk)
     ANGLE_VK_CHECK(displayVk, importFormat != VK_FORMAT_UNDEFINED || isExternal,
                    VK_ERROR_FORMAT_NOT_SUPPORTED);
 
+    // Match Android's RGBX handling: preserve opaque alpha semantics through
+    // GL_RGBX8_ANGLE while keeping VK_FORMAT_R8G8B8A8_UNORM as the backing
+    // Vulkan format.
     const vk::Format &vkFormat =
-        renderer->getFormat(isExternal ? angle::FormatID::NONE
-                                       : vk::GetFormatIDFromVkFormat(importFormat));
+        isExternal ? renderer->getFormat(angle::FormatID::NONE)
+                   : (config.format == NATIVEBUFFER_PIXEL_FMT_RGBX_8888
+                          ? renderer->getFormat(GL_RGBX8_ANGLE)
+                          : renderer->getFormat(vk::GetFormatIDFromVkFormat(importFormat)));
     const angle::Format &imageFormat = vkFormat.getActualRenderableImageFormat();
     const bool isTenBitExternal =
         config.format == NATIVEBUFFER_PIXEL_FMT_YCBCR_P010 ||
@@ -293,12 +301,29 @@ angle::Result NativeBufferImageSiblingVkOhos::initImpl(DisplayVk *displayVk)
                          : gl::Format(vkFormat.getIntendedGLFormat());
     mYUV    = isExternal || imageFormat.isYUV;
 
+    const angle::FormatID intendedFormatID = vkFormat.getIntendedFormatID();
+    angle::FormatID actualFormatID =
+        vkFormat.getActualImageFormatID(vk::ImageFormatSupport::SampleOnly);
+    if (renderer->getFeatures().preferBGR565ToRGB565.enabled &&
+        intendedFormatID == angle::FormatID::R5G6B5_UNORM &&
+        actualFormatID == angle::FormatID::B5G6R5_UNORM)
+    {
+        actualFormatID = angle::FormatID::R5G6B5_UNORM;
+    }
+
     VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if ((config.usage & NATIVEBUFFER_USAGE_HW_TEXTURE) != 0 || mYUV)
     {
         usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+        // Allow framebuffer fetch / advanced blend on non-YUV sampled buffers,
+        // matching Android's AHB VkImageUsage mapping.
+        if (!mYUV)
+        {
+            usage |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+        }
     }
-    if ((config.usage & NATIVEBUFFER_USAGE_HW_RENDER) != 0 && !mYUV)
+    if ((config.usage & NATIVEBUFFER_USAGE_HW_RENDER) != 0 && !mYUV &&
+        renderer->hasImageFormatFeatureBits(actualFormatID, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT))
     {
         usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     }
@@ -357,21 +382,17 @@ angle::Result NativeBufferImageSiblingVkOhos::initImpl(DisplayVk *displayVk)
     mImage = new vk::ImageHelper();
     mImage->setTilingMode(VK_IMAGE_TILING_OPTIMAL);
 
-    const angle::FormatID intendedFormatID = vkFormat.getIntendedFormatID();
-    angle::FormatID actualFormatID =
-        vkFormat.getActualImageFormatID(vk::ImageFormatSupport::SampleOnly);
-    if (renderer->getFeatures().preferBGR565ToRGB565.enabled &&
-        intendedFormatID == angle::FormatID::R5G6B5_UNORM &&
-        actualFormatID == angle::FormatID::B5G6R5_UNORM)
-    {
-        actualFormatID = angle::FormatID::R5G6B5_UNORM;
-    }
     // YUV images are sampled through their conversion only; RGBA ones may
     // be given sRGB views.
     const vk::ImageFormatReinterpretability formatReinterpretability =
         mYUV ? vk::ImageFormatReinterpretability::None
              : vk::ImageFormatReinterpretability::ColorspaceOverrides;
     VkImageCreateFlags imageCreateFlags = vk::kVkImageCreateFlagsNone;
+    if (renderer->getFeatures().supportsMultisampledRenderToSingleSampled.enabled &&
+        (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) != 0)
+    {
+        imageCreateFlags |= VK_IMAGE_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT;
+    }
     VkImageFormatListCreateInfoKHR imageFormatListInfoStorage;
     vk::ImageHelper::ImageFormats imageFormats;
     const void *imageCreateInfoPNext = vk::ImageHelper::DeriveCreateInfoPNext(

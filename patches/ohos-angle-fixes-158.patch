@@ -1,3 +1,152 @@
+diff --git a/src/common/platform_helpers.h b/src/common/platform_helpers.h
+index d078be1..b2ce1ec 100644
+--- a/src/common/platform_helpers.h
++++ b/src/common/platform_helpers.h
+@@ -78,6 +78,15 @@ inline constexpr bool IsMac()
+ #endif
+ }
+ 
++inline constexpr bool IsOhos()
++{
++#if defined(ANGLE_PLATFORM_OHOS)
++    return true;
++#else
++    return false;
++#endif
++}
++
+ inline constexpr bool IsWindows()
+ {
+ #if defined(ANGLE_PLATFORM_WINDOWS)
+diff --git a/src/gpu_info_util/SystemInfo.cpp b/src/gpu_info_util/SystemInfo.cpp
+index e4699c4..29dc7be 100644
+--- a/src/gpu_info_util/SystemInfo.cpp
++++ b/src/gpu_info_util/SystemInfo.cpp
+@@ -36,6 +36,8 @@ std::string VendorName(VendorID vendor)
+             return "Broadcom";
+         case kVendorID_GOOGLE:
+             return "Google";
++        case kVendorID_Huawei:
++            return "Huawei";
+         case kVendorID_ImgTec:
+             return "ImgTec";
+         case kVendorID_Intel:
+@@ -143,6 +145,11 @@ bool IsBroadcom(VendorID vendorId)
+     return vendorId == kVendorID_Broadcom;
+ }
+ 
++bool IsHuawei(VendorID vendorId)
++{
++    return vendorId == kVendorID_Huawei;
++}
++
+ bool IsImgTec(VendorID vendorId)
+ {
+     return vendorId == kVendorID_ImgTec;
+diff --git a/src/gpu_info_util/SystemInfo.h b/src/gpu_info_util/SystemInfo.h
+index c9e5e8b..df45a1d 100644
+--- a/src/gpu_info_util/SystemInfo.h
++++ b/src/gpu_info_util/SystemInfo.h
+@@ -106,6 +106,7 @@ constexpr VendorID kVendorID_AMD           = 0x1002;
+ constexpr VendorID kVendorID_ARM           = 0x13B5;
+ constexpr VendorID kVendorID_Broadcom      = 0x14E4;
+ constexpr VendorID kVendorID_GOOGLE        = 0x1AE0;
++constexpr VendorID kVendorID_Huawei        = 0x19E5;
+ constexpr VendorID kVendorID_ImgTec        = 0x1010;
+ constexpr VendorID kVendorID_Intel         = 0x8086;
+ constexpr VendorID kVendorID_NVIDIA        = 0x10DE;
+@@ -137,6 +138,7 @@ constexpr DeviceID kDeviceID_UHD630Mobile = 0x3E9B;
+ bool IsAMD(VendorID vendorId);
+ bool IsARM(VendorID vendorId);
+ bool IsBroadcom(VendorID vendorId);
++bool IsHuawei(VendorID vendorId);
+ bool IsImgTec(VendorID vendorId);
+ bool IsIntel(VendorID vendorId);
+ bool IsKazan(VendorID vendorId);
+diff --git a/src/gpu_info_util/SystemInfo_vulkan.cpp b/src/gpu_info_util/SystemInfo_vulkan.cpp
+index adfea9e..965c91a 100644
+--- a/src/gpu_info_util/SystemInfo_vulkan.cpp
++++ b/src/gpu_info_util/SystemInfo_vulkan.cpp
+@@ -62,6 +62,11 @@ VersionInfo ParseSwiftShaderVulkanDriverVersion(uint32_t driverVersion)
+     return ParseGenericDriverVersion(driverVersion);
+ }
+ 
++VersionInfo ParseHuaweiVulkanDriverVersion(uint32_t driverVersion)
++{
++    return ParseGenericDriverVersion(driverVersion);
++}
++
+ VersionInfo ParseImaginationVulkanDriverVersion(uint32_t driverVersion)
+ {
+     return ParseGenericDriverVersion(driverVersion);
+@@ -604,6 +609,10 @@ bool GetSystemInfoVulkanWithICD(SystemInfo *info, vk::ICD preferredICD)
+                 gpu.detailedDriverVersion =
+                     ParseSwiftShaderVulkanDriverVersion(properties.driverVersion);
+                 break;
++            case kVendorID_Huawei:
++                gpu.driverVendor          = "Huawei";
++                gpu.detailedDriverVersion = ParseHuaweiVulkanDriverVersion(properties.driverVersion);
++                break;
+             case kVendorID_ImgTec:
+                 gpu.driverVendor                = "Imagination Technologies Limited";
+                 gpu.detailedDriverVersion =
+diff --git a/src/gpu_info_util/SystemInfo_vulkan.h b/src/gpu_info_util/SystemInfo_vulkan.h
+index 5d633fc..1b22dba 100644
+--- a/src/gpu_info_util/SystemInfo_vulkan.h
++++ b/src/gpu_info_util/SystemInfo_vulkan.h
+@@ -24,6 +24,7 @@ VersionInfo ParseAMDVulkanDriverVersion(uint32_t version);
+ VersionInfo ParseArmVulkanDriverVersion(uint32_t version);
+ VersionInfo ParseBroadcomVulkanDriverVersion(uint32_t version);
+ VersionInfo ParseSwiftShaderVulkanDriverVersion(uint32_t version);
++VersionInfo ParseHuaweiVulkanDriverVersion(uint32_t version);
+ VersionInfo ParseImaginationVulkanDriverVersion(uint32_t version);
+ VersionInfo ParseIntelWindowsVulkanDriverVersion(uint32_t version);
+ VersionInfo ParseKazanVulkanDriverVersion(uint32_t version);
+diff --git a/src/libANGLE/renderer/driver_utils.cpp b/src/libANGLE/renderer/driver_utils.cpp
+index 6ae49b8..81eb9e8 100644
+--- a/src/libANGLE/renderer/driver_utils.cpp
++++ b/src/libANGLE/renderer/driver_utils.cpp
+@@ -236,6 +236,8 @@ std::string GetVendorString(uint32_t vendorId)
+             return "Broadcom";
+         case VENDOR_ID_GOOGLE:
+             return "Google";
++        case VENDOR_ID_HUAWEI:
++            return "Huawei";
+         case VENDOR_ID_INTEL:
+             return "Intel";
+         case VENDOR_ID_MESA:
+diff --git a/src/libANGLE/renderer/driver_utils.h b/src/libANGLE/renderer/driver_utils.h
+index 1b86d3c..0d3a67b 100644
+--- a/src/libANGLE/renderer/driver_utils.h
++++ b/src/libANGLE/renderer/driver_utils.h
+@@ -32,6 +32,7 @@ enum VendorID : uint32_t
+     // Broadcom devices won't use PCI, but this is their Vulkan vendor id.
+     VENDOR_ID_BROADCOM      = 0x14E4,
+     VENDOR_ID_GOOGLE        = 0x1AE0,
++    VENDOR_ID_HUAWEI        = 0x19E5,
+     VENDOR_ID_INTEL         = 0x8086,
+     VENDOR_ID_MESA          = 0x10005,
+     VENDOR_ID_MICROSOFT     = 0x1414,
+@@ -87,6 +88,11 @@ inline bool IsGoogle(uint32_t vendorId)
+     return vendorId == VENDOR_ID_GOOGLE;
+ }
+ 
++inline bool IsHuawei(uint32_t vendorId)
++{
++    return vendorId == VENDOR_ID_HUAWEI;
++}
++
+ inline bool IsMicrosoft(uint32_t vendorId)
+ {
+     return vendorId == VENDOR_ID_MICROSOFT;
+@@ -211,6 +217,7 @@ using angle::IsFuchsia;
+ using angle::IsIOS;
+ using angle::IsLinux;
+ using angle::IsMac;
++using angle::IsOhos;
+ using angle::IsWindows;
+ using angle::IsWindows10OrLater;
+ using angle::IsWindows8OrLater;
 diff --git a/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp b/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp
 index 0a0d99f..86401ec 100644
 --- a/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp
@@ -76,6 +225,115 @@ index 0a0d99f..86401ec 100644
                  mFormat = gl::Format(GL_RGB8);
                  mYUV    = true;
                  break;
+diff --git a/src/libANGLE/renderer/gl/renderergl_utils.cpp b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+index 4e2b32a..0c0cc5f 100644
+--- a/src/libANGLE/renderer/gl/renderergl_utils.cpp
++++ b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+@@ -329,6 +329,11 @@ VendorID GetVendorID(const FunctionsGL *functions)
+     {
+         return VENDOR_ID_ARM;
+     }
++    else if (nativeVendorString.find("HUAWEI") != std::string::npos ||
++             nativeVendorString.find("Maleoon") != std::string::npos)
++    {
++        return VENDOR_ID_HUAWEI;
++    }
+     else
+     {
+         return VENDOR_ID_UNKNOWN;
+@@ -2208,9 +2213,10 @@ bool GetSystemInfoVendorIDAndDeviceID(const FunctionsGL *functions,
+     *outDevice = 0;
+ 
+     // Gather additional information from the system to detect multi-GPU scenarios. Do not collect
+-    // system info on Android as it may use Vulkan which can crash on older devices. All the system
+-    // info we need is available in the version and renderer strings on Android.
+-    bool isGetSystemInfoSuccess = !IsAndroid() && angle::GetSystemInfo(outSystemInfo);
++    // system info on Android/OHOS as it may load Vulkan in a GLES-only process. All the system
++    // info we need is available in the version and renderer strings on mobile platforms.
++    bool isGetSystemInfoSuccess =
++        !IsAndroid() && !IsOhos() && angle::GetSystemInfo(outSystemInfo);
+ 
+     // Get the device id from system info, corresponding to the vendor of the active GPU.
+     if (isGetSystemInfoSuccess && !outSystemInfo->gpus.empty())
+@@ -2373,7 +2379,7 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
+     ANGLE_FEATURE_CONDITION(features, emulateAtan2Float, isNvidia);
+ 
+     ANGLE_FEATURE_CONDITION(features, reapplyUBOBindingsAfterUsingBinaryProgram,
+-                            isAMD || IsAndroid());
++                            isAMD || IsAndroid() || IsOhos());
+ 
+     // TODO(oetuaho): Make this specific to the affected driver versions. Versions at least up to
+     // 390 are known to be affected. Versions after that are expected not to be affected.
+@@ -2385,7 +2391,7 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
+ 
+     // TODO(jmadill): Narrow workaround range for specific devices.
+ 
+-    ANGLE_FEATURE_CONDITION(features, clampPointSize, IsAndroid() || isNvidia);
++    ANGLE_FEATURE_CONDITION(features, clampPointSize, IsAndroid() || IsOhos() || isNvidia);
+ 
+     // Ported from gpu_driver_bug_list.json (#246, #258)
+     ANGLE_FEATURE_CONDITION(features, dontUseLoopsToInitializeVariables,
+@@ -2403,11 +2409,13 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
+         isIntel && IsLinux() && GetLinuxOSVersion() < OSVersion(5, 0, 0);
+     ANGLE_FEATURE_CONDITION(features, limitWebglMaxTextureSizeTo4096,
+                             isAndroidLessThan14 || isIntelLinuxLessThanKernelVersion5);
+-    ANGLE_FEATURE_CONDITION(features, limitWebglMaxTextureSizeTo8192, isAndroidAtLeast14);
++    ANGLE_FEATURE_CONDITION(features, limitWebglMaxTextureSizeTo8192,
++                            isAndroidAtLeast14 || IsOhos());
+     // On Apple switchable graphics, GL_MAX_SAMPLES may differ between the GPUs.
+     // 4 is a lowest common denominator that is always supported.
+     ANGLE_FEATURE_CONDITION(features, limitMaxMSAASamplesTo4,
+-                            IsAndroid() || (IsApple() && (isIntel || isAMD || isNvidia)));
++                            IsAndroid() || IsOhos() ||
++                                (IsApple() && (isIntel || isAMD || isNvidia)));
+     ANGLE_FEATURE_CONDITION(features, disableMSAASampleCount1, isHuaweiMaleoon);
+     ANGLE_FEATURE_CONDITION(features, limitMax3dArrayTextureSizeTo1024,
+                             isIntelLinuxLessThanKernelVersion5);
+@@ -2425,9 +2433,9 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
+     // on AMD and Android devices.
+     // This test is also flaky on Linux Nvidia. So we just turn it on everywhere and don't rely on
+     // driver since security is important.
+-    ANGLE_FEATURE_CONDITION(
+-        features, clampArrayAccess,
+-        IsAndroid() || isAMD || !functions->hasExtension("GL_KHR_robust_buffer_access_behavior"));
++    ANGLE_FEATURE_CONDITION(features, clampArrayAccess,
++                            IsAndroid() || IsOhos() || isAMD ||
++                                !functions->hasExtension("GL_KHR_robust_buffer_access_behavior"));
+ 
+     ANGLE_FEATURE_CONDITION(features, resetTexImage2DBaseLevel,
+                             IsApple() && isIntel && GetMacOSVersion() >= OSVersion(10, 12, 4));
+@@ -2441,10 +2449,10 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
+     ANGLE_FEATURE_CONDITION(features, readback3DDepthStencilPbosDuringUpload, isPowerVR);
+ 
+     ANGLE_FEATURE_CONDITION(features, recreateTextureOnTexImage3dDepthIncrease,
+-                            isQualcomm && IsAndroid());
++                            isQualcomm && (IsAndroid() || IsOhos()));
+ 
+     ANGLE_FEATURE_CONDITION(features, adjustSrcDstRegionForBlitFramebuffer,
+-                            IsLinux() || (IsAndroid() && (isNvidia || isMali)) ||
++                            IsLinux() || ((IsAndroid() || IsOhos()) && (isNvidia || isMali)) ||
+                                 (IsWindows() && isNvidia) ||
+                                 (IsApple() && functions->standard == STANDARD_GL_ES));
+ 
+@@ -2732,7 +2740,8 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
+     ANGLE_FEATURE_CONDITION(features, scalarizeVecAndMatConstructorArgs, isMali || isNvidia);
+ 
+     // http://crbug.com/40066076
+-    ANGLE_FEATURE_CONDITION(features, ensureNonEmptyBufferIsBoundForDraw, IsApple() || IsAndroid());
++    ANGLE_FEATURE_CONDITION(features, ensureNonEmptyBufferIsBoundForDraw,
++                            IsApple() || IsAndroid() || IsOhos());
+ 
+     // https://anglebug.com/42266857
+     ANGLE_FEATURE_CONDITION(features, preTransformTextureCubeGradDerivatives, isApple);
+@@ -2818,7 +2827,7 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
+ 
+     // http://crbug.com/499602793
+     ANGLE_FEATURE_CONDITION(features, reattachTextureToFboAfterLayerIncrease,
+-                            isPowerVR && IsAndroid());
++                            isPowerVR && (IsAndroid() || IsOhos()));
+ 
+     // crbug.com/553172761
+     ANGLE_FEATURE_CONDITION(features, useTexSubImageForClientDataNpotUploads,
 diff --git a/src/libANGLE/renderer/vulkan/SurfaceVk.cpp b/src/libANGLE/renderer/vulkan/SurfaceVk.cpp
 index 5a8505f..8c597a4 100644
 --- a/src/libANGLE/renderer/vulkan/SurfaceVk.cpp
@@ -120,3 +378,65 @@ index 5a8505f..8c597a4 100644
      ANGLE_VK_CHECK(displayVk, (surfaceCaps.supportedCompositeAlpha & mCompositeAlpha) != 0,
                     VK_ERROR_INITIALIZATION_FAILED);
  
+diff --git a/src/libANGLE/renderer/vulkan/vk_renderer.cpp b/src/libANGLE/renderer/vulkan/vk_renderer.cpp
+index 524120c..06bceca 100644
+--- a/src/libANGLE/renderer/vulkan/vk_renderer.cpp
++++ b/src/libANGLE/renderer/vulkan/vk_renderer.cpp
+@@ -5721,6 +5721,7 @@ void Renderer::initFeatures(const vk::ExtensionNameList &deviceExtensionNames,
+     const bool isAMD      = IsAMD(mPhysicalDeviceProperties.vendorID);
+     const bool isApple    = IsAppleGPU(mPhysicalDeviceProperties.vendorID);
+     const bool isARM      = IsARM(mPhysicalDeviceProperties.vendorID);
++    const bool isHuawei   = IsHuawei(mPhysicalDeviceProperties.vendorID);
+     const bool isIntel    = IsIntel(mPhysicalDeviceProperties.vendorID);
+     const bool isNvidia   = IsNvidia(mPhysicalDeviceProperties.vendorID);
+     const bool isPowerVR  = IsPowerVR(mPhysicalDeviceProperties.vendorID);
+@@ -5790,6 +5791,11 @@ void Renderer::initFeatures(const vk::ExtensionNameList &deviceExtensionNames,
+         driverVersion =
+             angle::ParseSamsungVulkanDriverVersion(mPhysicalDeviceProperties.driverVersion);
+     }
++    else if (isHuawei)
++    {
++        driverVersion =
++            angle::ParseHuaweiVulkanDriverVersion(mPhysicalDeviceProperties.driverVersion);
++    }
+ 
+     INFO() << "driverVersion: " << driverVersion.major << "." << driverVersion.minor << "."
+            << driverVersion.subMinor << "." << driverVersion.patch;
+@@ -5806,7 +5812,8 @@ void Renderer::initFeatures(const vk::ExtensionNameList &deviceExtensionNames,
+     // the device architecture for optimal performance on both.
+     const bool isImmediateModeRenderer =
+         isNvidia || isAMD || isIntel || isSamsung || isSoftwareRenderer;
+-    const bool isTileBasedRenderer = isARM || isPowerVR || isQualcomm || isBroadcom || isApple;
++    const bool isTileBasedRenderer =
++        isARM || isPowerVR || isQualcomm || isBroadcom || isApple || isHuawei;
+ 
+     // Make sure all known architectures are accounted for.
+     if (!isImmediateModeRenderer && !isTileBasedRenderer && !isMockICDEnabled())
+@@ -6176,7 +6183,8 @@ void Renderer::initFeatures(const vk::ExtensionNameList &deviceExtensionNames,
+     // (if applicable) into account.
+     mMaxBufferMemorySizeLimit = mMaxMemoryAllocationSize - mMaxVertexAttribStride;
+ 
+-    ANGLE_FEATURE_CONDITION(&mFeatures, forceD16TexFilter, IsAndroid() && isQualcommProprietary);
++    ANGLE_FEATURE_CONDITION(&mFeatures, forceD16TexFilter,
++                            (IsAndroid() || IsOhos()) && isQualcommProprietary);
+ 
+     // Allocation sanitization disabled by default because of a heavyweight implementation
+     // that can cause OOM and timeouts.
+@@ -6198,7 +6206,7 @@ void Renderer::initFeatures(const vk::ExtensionNameList &deviceExtensionNames,
+     // conditions are the same. Set to zero will use GPU to do copy. This is subject to further
+     // tuning for each platform https://issuetracker.google.com/201826021
+     mMaxCopyBytesUsingCPUWhenPreservingBufferData =
+-        IsAndroid() ? std::numeric_limits<uint32_t>::max() : 0;
++        (IsAndroid() || IsOhos()) ? std::numeric_limits<uint32_t>::max() : 0;
+ 
+     ANGLE_FEATURE_CONDITION(&mFeatures, persistentlyMappedBuffers, true);
+ 
+@@ -6965,7 +6973,7 @@ void Renderer::initFeatures(const vk::ExtensionNameList &deviceExtensionNames,
+     const bool canSyncLargeMonolithicCache =
+         mFeatures.supportsGraphicsPipelineLibrary.enabled &&
+         mFeatures.preferMonolithicPipelinesOverLibraries.enabled &&
+-        (!IsAndroid() || mFeatures.enableAsyncPipelineCacheCompression.enabled);
++        ((!IsAndroid() && !IsOhos()) || mFeatures.enableAsyncPipelineCacheCompression.enabled);
+     ANGLE_FEATURE_CONDITION(&mFeatures, syncMonolithicPipelinesToBlobCache,
+                             !mFeatures.skipPipelineCacheSerialization.enabled &&
+                                 (hasNoPipelineWarmUp || canSyncLargeMonolithicCache));
