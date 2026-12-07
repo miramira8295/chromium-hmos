@@ -461,17 +461,17 @@ TEST(NWebAuraShellTest,
   EXPECT_TRUE(ContainsArgument(arguments, "--in-process-gpu"));
   EXPECT_TRUE(ContainsArgument(arguments, "--renderer-process-limit=16"));
 
-  // Only an explicit GPU selection enables the readback relay. Vulkan
-  // requires native-window presentation, which this path does not provide.
+  // Separate GPU on phone fork uses shared OH_NativeBuffers, so both Skia
+  // Vulkan and ANGLE Vulkan work without child-side OHNativeWindow access.
   config.gpu_process = "separate";
   config.skia_backend = "vulkan";
   arguments = runner.BuildArgumentsForTesting(config);
   EXPECT_FALSE(ContainsArgument(arguments, "--in-process-gpu"));
-  EXPECT_FALSE(ContainsArgument(arguments, "--use-vulkan=native"));
+  EXPECT_TRUE(ContainsArgument(arguments, "--use-vulkan=native"));
   config.angle_backend = "vulkan";
   arguments = runner.BuildArgumentsForTesting(config);
-  EXPECT_TRUE(ContainsArgument(arguments, "--use-angle=gles-egl"));
-  EXPECT_FALSE(ContainsArgument(arguments, "--use-angle=vulkan"));
+  EXPECT_TRUE(ContainsArgument(arguments, "--use-angle=vulkan"));
+  EXPECT_FALSE(ContainsArgument(arguments, "--use-angle=gles-egl"));
 }
 
 TEST(NWebAuraShellTest, ChromiumArgumentsFollowAngleBackend) {

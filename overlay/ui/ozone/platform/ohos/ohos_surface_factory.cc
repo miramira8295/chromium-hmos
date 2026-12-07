@@ -909,9 +909,13 @@ class OhosPhoneGpuGLSurface final : public gl::PbufferGLSurfaceEGL,
         int fence = sync == EGL_NO_SYNC_KHR
                         ? -1
                         : eglDupNativeFenceFDANDROID(display, sync);
+        EGLint sync_status = EGL_UNSIGNALED_KHR;
+        if (fence < 0 && sync != EGL_NO_SYNC_KHR) {
+          eglGetSyncAttribKHR(display, sync, EGL_SYNC_STATUS_KHR, &sync_status);
+        }
         if (sync != EGL_NO_SYNC_KHR)
           eglDestroySyncKHR(display, sync);
-        if (fence >= 0) {
+        if (fence >= 0 || sync_status == EGL_SIGNALED_KHR) {
           result = PresentOhosPhoneGpuBuffer(widget_, lease_, fence,
                                              color_, color_generation_);
           lease_ = 0;

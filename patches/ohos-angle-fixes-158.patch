@@ -20,6 +20,41 @@ index 8e9f1c9..da058bf 100644
    angle_common_configs += [ "//build/config/compiler:thinlto_optimize_max" ]
    angle_remove_configs += [ "//build/config/compiler:thinlto_optimize_default" ]
  }
+diff --git a/include/platform/autogen/FeaturesVk_autogen.h b/include/platform/autogen/FeaturesVk_autogen.h
+index f76e82f..e75ecfd 100644
+--- a/include/platform/autogen/FeaturesVk_autogen.h
++++ b/include/platform/autogen/FeaturesVk_autogen.h
+@@ -1796,6 +1796,12 @@ struct FeaturesVk : FeatureSetBase
+         &members,
+     };
+ 
++    FeatureInfo bindEmptyUniformsAndXfbDescriptorSet = {
++        "bindEmptyUniformsAndXfbDescriptorSet",
++        FeatureCategory::VulkanWorkarounds,
++        &members,
++    };
++
+ };
+ 
+ inline FeaturesVk::FeaturesVk()  = default;
+diff --git a/include/platform/vk_features.json b/include/platform/vk_features.json
+index ccfa653..c2cd072 100644
+--- a/include/platform/vk_features.json
++++ b/include/platform/vk_features.json
+@@ -2362,6 +2362,13 @@
+                 "Allow preferPipelineBinaries where VK_KHR_pipeline_binary is supported, for testing."
+             ],
+             "issue": "http://anglebug.com/481364092"
++        },
++        {
++            "name": "bind_empty_uniforms_and_xfb_descriptor_set",
++            "category": "Workarounds",
++            "description": [
++                "Always bind a valid descriptor set for UniformsAndXfb (set 0) even when a program has no default uniforms."
++            ]
+         }
+     ]
+ }
 diff --git a/src/common/platform_helpers.h b/src/common/platform_helpers.h
 index d078be1..b2ce1ec 100644
 --- a/src/common/platform_helpers.h
@@ -574,6 +609,91 @@ index 4e2b32a..0c0cc5f 100644
  
      // crbug.com/553172761
      ANGLE_FEATURE_CONDITION(features, useTexSubImageForClientDataNpotUploads,
+diff --git a/src/libANGLE/renderer/vulkan/ContextVk.cpp b/src/libANGLE/renderer/vulkan/ContextVk.cpp
+index 6903238..ff8b434 100644
+--- a/src/libANGLE/renderer/vulkan/ContextVk.cpp
++++ b/src/libANGLE/renderer/vulkan/ContextVk.cpp
+@@ -3738,6 +3738,25 @@ template <typename CommandBufferHelperT>
+ angle::Result ContextVk::handleDirtyDescriptorSetsImpl(CommandBufferHelperT *commandBufferHelper,
+                                                        PipelineType pipelineType)
+ {
++    ProgramExecutableVk *executableVk = vk::GetImpl(mState.getProgramExecutable());
++    if (getFeatures().bindEmptyUniformsAndXfbDescriptorSet.enabled)
++    {
++        const gl::ProgramExecutable *executable = mState.getProgramExecutable();
++        const bool hasXfbOutput                 = executable->hasTransformFeedbackOutput();
++        const bool xfbActiveUnpaused            = pipelineType == PipelineType::Graphics &&
++                                       mState.isTransformFeedbackActiveUnpaused() && hasXfbOutput &&
++                                       getFeatures().emulateTransformFeedback.enabled;
++        if (!xfbActiveUnpaused &&
++            executableVk->needsEmptyUniformsAndXfbDescriptorSet(mEmptyBuffer.getBufferSerial()))
++        {
++            TransformFeedbackVk *transformFeedbackVk =
++                hasXfbOutput ? vk::SafeGetImpl(mState.getCurrentTransformFeedback()) : nullptr;
++            ANGLE_TRY(executableVk->updateUniformsAndXfbDescInfo(
++                this, &mEmptyBuffer, mEmptyBuffer, getCurrentFrameCount(),
++                mShareGroupVk->getUpdateDescriptorSetsBuilder(), false, transformFeedbackVk));
++        }
++    }
++
+     // When using Vulkan secondary command buffers, the descriptor sets need to be updated before
+     // they are bound.
+     if (!CommandBufferHelperT::ExecutesInline())
+@@ -3745,7 +3764,6 @@ angle::Result ContextVk::handleDirtyDescriptorSetsImpl(CommandBufferHelperT *com
+         flushDescriptorSetUpdates();
+     }
+ 
+-    ProgramExecutableVk *executableVk = vk::GetImpl(mState.getProgramExecutable());
+     return executableVk->bindDescriptorSets(this, getCurrentFrameCount(), commandBufferHelper,
+                                             &commandBufferHelper->getCommandBuffer(), pipelineType);
+ }
+@@ -6430,7 +6448,8 @@ void ContextVk::invalidateCurrentDefaultUniforms()
+     const gl::ProgramExecutable *executable = mState.getProgramExecutable();
+     ASSERT(executable);
+ 
+-    if (executable->hasDefaultUniforms())
++    if (executable->hasDefaultUniforms() ||
++        getFeatures().bindEmptyUniformsAndXfbDescriptorSet.enabled)
+     {
+         mGraphicsDirtyBits.set(DIRTY_BIT_DESCRIPTOR_SETS);
+         mComputeDirtyBits.set(DIRTY_BIT_DESCRIPTOR_SETS);
+diff --git a/src/libANGLE/renderer/vulkan/ProgramExecutableVk.cpp b/src/libANGLE/renderer/vulkan/ProgramExecutableVk.cpp
+index 1fa1ed2..efe6051 100644
+--- a/src/libANGLE/renderer/vulkan/ProgramExecutableVk.cpp
++++ b/src/libANGLE/renderer/vulkan/ProgramExecutableVk.cpp
+@@ -2129,6 +2129,20 @@ angle::Result ProgramExecutableVk::updateTexturesDescriptorSet(
+     return angle::Result::Continue;
+ }
+ 
++bool ProgramExecutableVk::needsEmptyUniformsAndXfbDescriptorSet(
++    vk::BufferSerial emptyBufferSerial) const
++{
++    for (gl::ShaderType shaderType : mExecutable->getLinkedShaderStages())
++    {
++        if (!mDefaultUniformBlocks[shaderType]->uniformData.empty())
++        {
++            return false;
++        }
++    }
++    return !mValidDescriptorSetIndices.test(DescriptorSetIndex::UniformsAndXfb) ||
++           mCurrentDefaultUniformBufferSerial != emptyBufferSerial;
++}
++
+ angle::Result ProgramExecutableVk::updateUniformsAndXfbDescInfo(
+     vk::Context *context,
+     const vk::BufferHelper *currentUniformBuffer,
+diff --git a/src/libANGLE/renderer/vulkan/ProgramExecutableVk.h b/src/libANGLE/renderer/vulkan/ProgramExecutableVk.h
+index 69585b9..cb1b417 100644
+--- a/src/libANGLE/renderer/vulkan/ProgramExecutableVk.h
++++ b/src/libANGLE/renderer/vulkan/ProgramExecutableVk.h
+@@ -324,6 +324,7 @@ class ProgramExecutableVk : public ProgramExecutableImpl
+ 
+     angle::Result mergePipelineCacheToRenderer(vk::ErrorContext *context) const;
+ 
++    bool needsEmptyUniformsAndXfbDescriptorSet(vk::BufferSerial emptyBufferSerial) const;
+     angle::Result updateUniformsAndXfbDescInfo(vk::Context *context,
+                                                const vk::BufferHelper *currentUniformBuffer,
+                                                const vk::BufferHelper &emptyBuffer,
 diff --git a/src/libANGLE/renderer/vulkan/SurfaceVk.cpp b/src/libANGLE/renderer/vulkan/SurfaceVk.cpp
 index 5a8505f..8c597a4 100644
 --- a/src/libANGLE/renderer/vulkan/SurfaceVk.cpp
@@ -619,7 +739,7 @@ index 5a8505f..8c597a4 100644
                     VK_ERROR_INITIALIZATION_FAILED);
  
 diff --git a/src/libANGLE/renderer/vulkan/vk_renderer.cpp b/src/libANGLE/renderer/vulkan/vk_renderer.cpp
-index 524120c..06bceca 100644
+index 524120c..68b9ebb 100644
 --- a/src/libANGLE/renderer/vulkan/vk_renderer.cpp
 +++ b/src/libANGLE/renderer/vulkan/vk_renderer.cpp
 @@ -5721,6 +5721,7 @@ void Renderer::initFeatures(const vk::ExtensionNameList &deviceExtensionNames,
@@ -680,3 +800,16 @@ index 524120c..06bceca 100644
      ANGLE_FEATURE_CONDITION(&mFeatures, syncMonolithicPipelinesToBlobCache,
                              !mFeatures.skipPipelineCacheSerialization.enabled &&
                                  (hasNoPipelineWarmUp || canSyncLargeMonolithicCache));
+@@ -7195,6 +7203,12 @@ void Renderer::initFeatures(const vk::ExtensionNameList &deviceExtensionNames,
+     // Disable descriptorSet cache for testing drivers to ensure the code path gets tested.
+     ANGLE_FEATURE_CONDITION(&mFeatures, descriptorSetCache, !isSoftwareRenderer);
+ 
++    // Huawei Maleoon Vulkan drivers dereference null inside vkCmdDraw when set 0
++    // (UniformsAndXfb) declares dynamic uniform buffers in the pipeline layout but no
++    // descriptor set is bound for set 0 on the current command buffer (for example,
++    // programs with zero default uniforms). Bind a placeholder set backed by mEmptyBuffer.
++    ANGLE_FEATURE_CONDITION(&mFeatures, bindEmptyUniformsAndXfbDescriptorSet, isHuawei);
++
+     ANGLE_FEATURE_CONDITION(&mFeatures, supportsImageCompressionControl,
+                             mImageCompressionControlFeatures.imageCompressionControl == VK_TRUE);
+ 

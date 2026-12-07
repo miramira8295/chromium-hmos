@@ -575,11 +575,10 @@ std::vector<std::string> OhosChromeMainRunner::BuildArgumentsLocked(
 
     arguments.push_back("--use-gl=angle");
     // ANGLE on HarmonyOS's own EGL and GLES unless the shell asks for
-    // Vulkan, which presents through VK_OHOS_surface
-    // (ohos-angle.patch) and is here to be measured against
-    // GLES before it could be anyone's default.
-    if (config.angle_backend == "vulkan" &&
-        !(config.experimental_phone_fork && config.gpu_process == "separate")) {
+    // Vulkan. Phone fork GPU children present through shared OH_NativeBuffers
+    // (OhosPhoneGpuGLSurface / SkiaOutputDeviceOhosPhoneVulkan) and do not
+    // need VK_OHOS_surface / OHNativeWindow in the child process.
+    if (config.angle_backend == "vulkan") {
       arguments.push_back("--use-angle=vulkan");
       AURA_LOG_I("AuraShell ANGLE backend vulkan by config");
     } else {
@@ -739,8 +738,7 @@ std::vector<std::string> OhosChromeMainRunner::BuildArgumentsLocked(
   // Keep the historical switch name for shell/config compatibility.
   if ((config.experimental_phone_fork && gpu_in_own_process && !config.headless) ||
       ((config.skia_backend == "vulkan" || graphite) && gpu_in_own_process) ||
-      (!config.headless && config.angle_backend == "vulkan" &&
-       !(config.experimental_phone_fork && config.gpu_process == "separate"))) {
+      (!config.headless && config.angle_backend == "vulkan")) {
     if (config.vulkan_output_mode == "sdr10" ||
         config.vulkan_output_mode == "hdr10" ||
         config.vulkan_output_mode == "auto") {
