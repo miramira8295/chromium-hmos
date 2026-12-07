@@ -1,3 +1,25 @@
+diff --git a/gni/angle.gni b/gni/angle.gni
+index 8e9f1c9..da058bf 100644
+--- a/gni/angle.gni
++++ b/gni/angle.gni
+@@ -245,7 +245,7 @@ declare_args() {
+ 
+   # Disable null backend to save space for official build.
+   angle_enable_null = !is_official_build
+-  angle_enable_gl_desktop_backend = !is_android && !is_ios
++  angle_enable_gl_desktop_backend = !is_android && !is_ios && !is_ohos
+ 
+   angle_enable_metal = is_apple
+ 
+@@ -465,7 +465,7 @@ if (angle_has_build) {
+ }
+ 
+ # Enable max lto optimization
+-if (is_android && angle_enable_vulkan) {
++if ((is_android || (is_ohos && angle_has_build)) && angle_enable_vulkan) {
+   angle_common_configs += [ "//build/config/compiler:thinlto_optimize_max" ]
+   angle_remove_configs += [ "//build/config/compiler:thinlto_optimize_default" ]
+ }
 diff --git a/src/common/platform_helpers.h b/src/common/platform_helpers.h
 index d078be1..b2ce1ec 100644
 --- a/src/common/platform_helpers.h
@@ -18,6 +40,47 @@ index d078be1..b2ce1ec 100644
  inline constexpr bool IsWindows()
  {
  #if defined(ANGLE_PLATFORM_WINDOWS)
+diff --git a/src/common/vulkan/vulkan_icd.cpp b/src/common/vulkan/vulkan_icd.cpp
+index 934fd84..0709fcf 100644
+--- a/src/common/vulkan/vulkan_icd.cpp
++++ b/src/common/vulkan/vulkan_icd.cpp
+@@ -116,10 +116,10 @@ ScopedVkLoaderEnvironment::ScopedVkLoaderEnvironment(bool enableDebugLayers, vk:
+       mChangedICDEnv(false),
+       mChangedNoDeviceSelect(false)
+ {
+-// Changing CWD and setting environment variables makes no sense on Android,
+-// since this code is a part of Java application there.
+-// Android Vulkan loader doesn't need this either.
+-#if !defined(ANGLE_PLATFORM_ANDROID)
++// Changing CWD and setting environment variables makes no sense on Android/OHOS,
++// since this code runs inside an app process and mutating process-global CWD is
++// not thread-safe. The platform Vulkan loader doesn't need this either.
++#if !defined(ANGLE_PLATFORM_ANDROID) && !defined(ANGLE_PLATFORM_OHOS)
+     if (icd == vk::ICD::Mock)
+     {
+         if (!setICDEnvironment(WrapICDEnvironment(ANGLE_VK_MOCK_ICD_JSON).c_str()))
+@@ -173,7 +173,7 @@ ScopedVkLoaderEnvironment::ScopedVkLoaderEnvironment(bool enableDebugLayers, vk:
+         }
+ #    endif  // defined(ANGLE_VK_LAYERS_DIR)
+     }
+-#endif  // !defined(ANGLE_PLATFORM_ANDROID)
++#endif  // !defined(ANGLE_PLATFORM_ANDROID) && !defined(ANGLE_PLATFORM_OHOS)
+ 
+     if (IsMSan() || IsASan())
+     {
+@@ -189,10 +189,10 @@ ScopedVkLoaderEnvironment::~ScopedVkLoaderEnvironment()
+ {
+     if (mChangedCWD)
+     {
+-#if !defined(ANGLE_PLATFORM_ANDROID)
++#if !defined(ANGLE_PLATFORM_ANDROID) && !defined(ANGLE_PLATFORM_OHOS)
+         ASSERT(mPreviousCWD.valid());
+         angle::SetCWD(mPreviousCWD.value().c_str());
+-#endif  // !defined(ANGLE_PLATFORM_ANDROID)
++#endif  // !defined(ANGLE_PLATFORM_ANDROID) && !defined(ANGLE_PLATFORM_OHOS)
+     }
+     if (mChangedICDEnv)
+     {
 diff --git a/src/gpu_info_util/SystemInfo.cpp b/src/gpu_info_util/SystemInfo.cpp
 index e4699c4..29dc7be 100644
 --- a/src/gpu_info_util/SystemInfo.cpp
@@ -102,6 +165,19 @@ index 5d633fc..1b22dba 100644
  VersionInfo ParseImaginationVulkanDriverVersion(uint32_t version);
  VersionInfo ParseIntelWindowsVulkanDriverVersion(uint32_t version);
  VersionInfo ParseKazanVulkanDriverVersion(uint32_t version);
+diff --git a/src/libANGLE/Display.cpp b/src/libANGLE/Display.cpp
+index 8c68550..22e307b 100644
+--- a/src/libANGLE/Display.cpp
++++ b/src/libANGLE/Display.cpp
+@@ -505,7 +505,7 @@ EGLAttrib GetDisplayTypeFromEnvironment()
+ #elif defined(ANGLE_ENABLE_VULKAN) && defined(ANGLE_PLATFORM_ANDROID)
+     return EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE;
+ #elif defined(ANGLE_ENABLE_OPENGL)
+-#    if defined(ANGLE_PLATFORM_ANDROID) || defined(ANGLE_USE_GBM)
++#    if defined(ANGLE_PLATFORM_ANDROID) || defined(ANGLE_PLATFORM_OHOS) || defined(ANGLE_USE_GBM)
+     return EGL_PLATFORM_ANGLE_TYPE_OPENGLES_ANGLE;
+ #    else
+     return EGL_PLATFORM_ANGLE_TYPE_OPENGL_ANGLE;
 diff --git a/src/libANGLE/renderer/driver_utils.cpp b/src/libANGLE/renderer/driver_utils.cpp
 index 6ae49b8..81eb9e8 100644
 --- a/src/libANGLE/renderer/driver_utils.cpp
@@ -147,8 +223,32 @@ index 1b86d3c..0d3a67b 100644
  using angle::IsWindows;
  using angle::IsWindows10OrLater;
  using angle::IsWindows8OrLater;
+diff --git a/src/libANGLE/renderer/gl/BUILD.gn b/src/libANGLE/renderer/gl/BUILD.gn
+index b2869f8..17adf0a 100644
+--- a/src/libANGLE/renderer/gl/BUILD.gn
++++ b/src/libANGLE/renderer/gl/BUILD.gn
+@@ -54,13 +54,18 @@ angle_source_set("angle_gl_backend") {
+     deps += [ "$angle_root:angle_d3d_format_tables" ]
+   }
+ 
++  libs = []
+   if (angle_use_x11) {
+-    libs = [
++    libs += [
+       "X11",
+       "Xi",
+       "Xext",
+     ]
+   }
++  if (is_ohos) {
++    # OHNativeWindowBuffer helpers used by DisplayEGL's OHOS image sibling.
++    libs += [ "native_window" ]
++  }
+   if (is_android || is_linux || is_chromeos || is_ohos) {
+     deps += [ "$angle_root/src/common/linux:angle_dma_buf" ]
+   }
 diff --git a/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp b/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp
-index 0a0d99f..86401ec 100644
+index 0a0d99f..b1a2530 100644
 --- a/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp
 +++ b/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp
 @@ -29,6 +29,7 @@
@@ -225,6 +325,133 @@ index 0a0d99f..86401ec 100644
                  mFormat = gl::Format(GL_RGB8);
                  mYUV    = true;
                  break;
+@@ -795,7 +809,11 @@ egl::ConfigSet DisplayEGL::generateConfigs()
+ 
+ bool DisplayEGL::isValidNativeWindow(EGLNativeWindowType window) const
+ {
++#if defined(ANGLE_PLATFORM_OHOS)
++    return window != 0;
++#else
+     return true;
++#endif
+ }
+ 
+ egl::Error DisplayEGL::validateClientBuffer(const egl::Config *configuration,
+diff --git a/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp b/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp
+index 2f03098..f5993dc 100644
+--- a/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp
++++ b/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp
+@@ -64,42 +64,70 @@ egl::Error FunctionsEGLDL::initialize(EGLAttrib platformType,
+     return FunctionsEGL::initialize(platformType, nativeDisplay);
+ }
+ 
++#if defined(ANGLE_PLATFORM_OHOS)
++namespace
++{
++void *GetNativeGLESHandle()
++{
++    static void *gles = dlopen("libGLESv3.so", RTLD_NOW | RTLD_LOCAL);
++    return gles;
++}
++}  // namespace
++#endif
++
+ void *FunctionsEGLDL::getProcAddress(const char *name) const
+ {
+ #if defined(ANGLE_PLATFORM_OHOS)
+-    // EGLImages of HarmonyOS native buffers (EGL_NATIVE_BUFFER_OHOS) have to
+-    // be made by the wrapper's own eglCreateImageKHR. The entry point
+-    // eglGetProcAddress hands back goes past the wrapper, does not know the
+-    // display the wrapper gave out, and fails with EGL_BAD_DISPLAY -- in
+-    // every process, not only where OHOS_ANGLE_WRAPPER_EXPORTS is set. So the
+-    // image functions, and binding an image to a texture, always come from
+-    // the wrapper's exports, the way an NDK app reaches them.
+-    static const char *const kImageEntryPoints[] = {
+-        "eglCreateImage", "eglCreateImageKHR", "eglDestroyImage", "eglDestroyImageKHR"};
+-    for (const char *imageEntryPoint : kImageEntryPoints)
++    // EGLImages of HarmonyOS native buffers (EGL_NATIVE_BUFFER_OHOS) and EGL
++    // sync objects operating on the wrapper's EGLDisplay have to go through
++    // the wrapper's own exports rather than raw vendor entry points returned
++    // by eglGetProcAddress, which can reject the wrapped display with
++    // EGL_BAD_DISPLAY -- in every process, not only where
++    // OHOS_ANGLE_WRAPPER_EXPORTS is set. If the wrapper does not export a
++    // given symbol, lookup falls through cleanly to eglGetProcAddress below.
++    static const char *const kWrapperDisplayEntryPoints[] = {
++        "eglCreateImage",
++        "eglCreateImageKHR",
++        "eglDestroyImage",
++        "eglDestroyImageKHR",
++        "eglCreateSync",
++        "eglCreateSyncKHR",
++        "eglDestroySync",
++        "eglDestroySyncKHR",
++        "eglClientWaitSync",
++        "eglClientWaitSyncKHR",
++        "eglWaitSync",
++        "eglWaitSyncKHR",
++        "eglGetSyncAttrib",
++        "eglGetSyncAttribKHR",
++        "eglDupNativeFenceFDANDROID",
++    };
++    if (nativeEGLHandle != nullptr)
+     {
+-        if (strcmp(name, imageEntryPoint) == 0)
++        for (const char *entryPoint : kWrapperDisplayEntryPoints)
+         {
+-            if (void *exported = dlsym(nativeEGLHandle, name))
++            if (strcmp(name, entryPoint) == 0)
+             {
+-                return exported;
++                if (void *exported = dlsym(nativeEGLHandle, name))
++                {
++                    return exported;
++                }
++                break;
+             }
+         }
+     }
+     if (strcmp(name, "glEGLImageTargetTexture2DOES") == 0 ||
+         strcmp(name, "glEGLImageTargetRenderbufferStorageOES") == 0)
+     {
+-        static void *glesForImages = dlopen("libGLESv3.so", RTLD_NOW | RTLD_LOCAL);
+-        if (glesForImages != nullptr)
++        if (void *gles = GetNativeGLESHandle())
+         {
+-            if (void *exported = dlsym(glesForImages, name))
++            if (void *exported = dlsym(gles, name))
+             {
+                 return exported;
+             }
+         }
+     }
+-#endif
+-#if defined(ANGLE_PLATFORM_OHOS)
++
+     // HarmonyOS's libEGL.so and libGLESv3.so are a wrapper over the vendor
+     // driver. A GLES call is dispatched through the table the wrapper's own
+     // eglMakeCurrent installs for the calling thread, and eglGetProcAddress
+@@ -121,15 +149,17 @@ void *FunctionsEGLDL::getProcAddress(const char *name) const
+     }
+     else if (strncmp(name, "egl", 3) == 0)
+     {
+-        if (void *exported = dlsym(nativeEGLHandle, name))
++        if (nativeEGLHandle != nullptr)
+         {
+-            return exported;
++            if (void *exported = dlsym(nativeEGLHandle, name))
++            {
++                return exported;
++            }
+         }
+     }
+     else if (strncmp(name, "gl", 2) == 0)
+     {
+-        static void *gles = dlopen("libGLESv3.so", RTLD_NOW | RTLD_LOCAL);
+-        if (gles != nullptr)
++        if (void *gles = GetNativeGLESHandle())
+         {
+             if (void *exported = dlsym(gles, name))
+             {
 diff --git a/src/libANGLE/renderer/gl/renderergl_utils.cpp b/src/libANGLE/renderer/gl/renderergl_utils.cpp
 index 4e2b32a..0c0cc5f 100644
 --- a/src/libANGLE/renderer/gl/renderergl_utils.cpp
