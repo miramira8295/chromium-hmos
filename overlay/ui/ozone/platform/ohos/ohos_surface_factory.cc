@@ -3,6 +3,7 @@
 #include <optional>
 #include <map>
 #include <cstring>
+#include <cstdint>
 #include <utility>
 #include <unistd.h>
 #include "base/functional/callback_helpers.h"
@@ -1568,7 +1569,7 @@ OhosSurfaceFactory::CreateVulkanImplementation(bool use_swiftshader,
       /*force_native=*/true,
       base::BindRepeating(
           [](gfx::AcceleratedWidget widget)
-              -> gpu::VulkanImplementationOhos::OhosNativeWindowHandle {
+              -> gpu::OhosNativeWindowHandle {
             std::optional<OhosNativeSurface> surface =
                 AcquireOhosNativeSurfaceForPhoneGpu(widget);
             if ((!surface || !surface->window) &&
@@ -1580,11 +1581,14 @@ OhosSurfaceFactory::CreateVulkanImplementation(bool use_swiftshader,
               return {};
             }
             void* native_window = surface->window;
-            return {
+            return gpu::OhosNativeWindowHandle{
                 native_window,
                 base::BindOnce(
-                    [](void* w) { OH_NativeWindow_NativeObjectUnreference(w); },
-                    native_window),
+                    [](std::uintptr_t w) {
+                      OH_NativeWindow_NativeObjectUnreference(
+                          reinterpret_cast<void*>(w));
+                    },
+                    reinterpret_cast<std::uintptr_t>(native_window)),
             };
           }),
       // The same NativeVSync the GL path gives its surface: timing for the
