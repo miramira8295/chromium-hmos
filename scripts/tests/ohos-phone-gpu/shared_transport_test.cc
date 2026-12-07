@@ -341,6 +341,29 @@ int main() {
   assert(!p::ReceiveSharedMessage(s[1], &got, 20));
   close(s[1]);
   close(source);
+  assert(p::IsSharedImageFormat(p::kSharedImageRgba1010102));
+  assert(p::SharedImageBytesPerPixel(p::kSharedImageRgba1010102) == 4);
+  {
+    p::SharedPacket alloc10;
+    alloc10.operation = p::SharedOp::kAllocateImage;
+    alloc10.sequence = 9;
+    alloc10.widget = 1;
+    alloc10.width = 64;
+    alloc10.height = 64;
+    alloc10.prefix[8] = p::kSharedImageRgba1010102;
+    assert(p::ValidSharedPacket(alloc10, 0));
+
+    p::SharedPacket img10;
+    img10.operation = p::SharedOp::kImage;
+    img10.sequence = 10;
+    img10.widget = 1;
+    img10.width = 64;
+    img10.height = 64;
+    img10.fd_count = 1;
+    img10.prefix = {7, 1, 0, 0, 64, 64 * 4, 64, 64 * 64 * 4,
+                    p::kSharedImageRgba1010102, 0, 0, 0, 0, 1};
+    assert(p::ValidSharedPacket(img10, 1));
+  }
   std::cout << "Shared NativeBuffer transport: schema, fences, FD leaks and "
                "disconnect passed\n";
 }

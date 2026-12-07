@@ -18,6 +18,7 @@
 namespace ui::phone_gpu {
 static_assert(kSharedImageRgba8888 == NATIVEBUFFER_PIXEL_FMT_RGBA_8888);
 static_assert(kSharedImageBgra8888 == NATIVEBUFFER_PIXEL_FMT_BGRA_8888);
+static_assert(kSharedImageRgba1010102 == NATIVEBUFFER_PIXEL_FMT_RGBA_1010102);
 static_assert(kSharedImageRgba16Float == NATIVEBUFFER_PIXEL_FMT_RGBA16_FLOAT);
 namespace {
 std::atomic<bool> ready{false};

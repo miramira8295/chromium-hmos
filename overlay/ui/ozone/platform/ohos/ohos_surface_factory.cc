@@ -59,6 +59,7 @@ constexpr base::TimeDelta kNativeSurfaceWaitTimeout = base::Seconds(3);
 bool IsOffscreenNativeFormat(viz::SharedImageFormat format) {
   return format == viz::SinglePlaneFormat::kRGBA_8888 ||
          format == viz::SinglePlaneFormat::kBGRA_8888 ||
+         format == viz::SinglePlaneFormat::kRGBA_1010102 ||
          format == viz::SinglePlaneFormat::kRGBA_F16;
 }
 
@@ -1491,6 +1492,7 @@ class VideoVulkanImplementation : public gpu::VulkanImplementationOhos {
       const gfx::ColorSpace& color) override {
     if (format == VK_FORMAT_R8G8B8A8_UNORM ||
         format == VK_FORMAT_B8G8R8A8_UNORM ||
+        format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
         format == VK_FORMAT_R16G16B16A16_SFLOAT) {
       if (handle.type != gfx::NATIVE_PIXMAP)
         return nullptr;
@@ -1498,9 +1500,11 @@ class VideoVulkanImplementation : public gpu::VulkanImplementationOhos {
       const uint32_t native_format =
           format == VK_FORMAT_R16G16B16A16_SFLOAT
               ? phone_gpu::kSharedImageRgba16Float
-              : format == VK_FORMAT_R8G8B8A8_UNORM
-                    ? phone_gpu::kSharedImageRgba8888
-                    : phone_gpu::kSharedImageBgra8888;
+              : format == VK_FORMAT_A2B10G10R10_UNORM_PACK32
+                    ? phone_gpu::kSharedImageRgba1010102
+                    : format == VK_FORMAT_R8G8B8A8_UNORM
+                          ? phone_gpu::kSharedImageRgba8888
+                          : phone_gpu::kSharedImageBgra8888;
       if (prefix.size() != 14 || prefix[8] != native_format)
         return nullptr;
       return ImportOhosOffscreenVulkan(queue, std::move(handle), size);
@@ -1513,11 +1517,12 @@ class PhoneVulkanImplementation final : public VideoVulkanImplementation {
  public:
   PhoneVulkanImplementation() : VideoVulkanImplementation(true, {}, {}) {}
   std::vector<const char*> GetRequiredDeviceExtensions() override {
-    auto extensions = VulkanImplementationOhos::GetRequiredDeviceExtensions();
-    extensions.push_back("VK_OHOS_external_memory");
-    extensions.push_back(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
-    extensions.push_back(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME);
-    return extensions;
+    // Phone Skia presents through shared OH_NativeBuffers, never WSI swapchain.
+    return {
+        "VK_OHOS_external_memory",
+        VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME,
+        VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME,
+    };
   }
   std::vector<const char*> GetOptionalDeviceExtensions() override {
     std::vector<const char*> optional;
@@ -1528,6 +1533,7 @@ class PhoneVulkanImplementation final : public VideoVulkanImplementation {
         optional.push_back(extension);
       }
     }
+    optional.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     return optional;
   }
   std::unique_ptr<gpu::VulkanSurface> CreateViewSurface(
@@ -1560,15 +1566,27 @@ OhosSurfaceFactory::CreateVulkanImplementation(bool use_swiftshader,
   // when one is expected and has not arrived yet.
   return std::make_unique<VideoVulkanImplementation>(
       /*force_native=*/true,
-      base::BindRepeating([](gfx::AcceleratedWidget widget) -> void* {
-        std::optional<OhosNativeSurface> surface =
-            GetOhosNativeSurface(widget);
-        if ((!surface || !surface->window) &&
-            IsOhosNativeSurfaceExpected(widget)) {
-          surface = WaitForOhosNativeSurface(widget, kNativeSurfaceWaitTimeout);
-        }
-        return surface ? surface->window : nullptr;
-      }),
+      base::BindRepeating(
+          [](gfx::AcceleratedWidget widget)
+              -> gpu::VulkanImplementationOhos::OhosNativeWindowHandle {
+            std::optional<OhosNativeSurface> surface =
+                AcquireOhosNativeSurfaceForPhoneGpu(widget);
+            if ((!surface || !surface->window) &&
+                IsOhosNativeSurfaceExpected(widget)) {
+              WaitForOhosNativeSurface(widget, kNativeSurfaceWaitTimeout);
+              surface = AcquireOhosNativeSurfaceForPhoneGpu(widget);
+            }
+            if (!surface || !surface->window) {
+              return {};
+            }
+            void* native_window = surface->window;
+            return {
+                native_window,
+                base::BindOnce(
+                    [](void* w) { OH_NativeWindow_NativeObjectUnreference(w); },
+                    native_window),
+            };
+          }),
       // The same NativeVSync the GL path gives its surface: timing for the
       // swap chain's feedback, and where the content frame rate goes.
       base::BindRepeating([](gfx::AcceleratedWidget widget)
