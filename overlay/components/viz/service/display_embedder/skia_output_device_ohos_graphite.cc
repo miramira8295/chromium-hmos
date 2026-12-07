@@ -11,6 +11,7 @@
 #include <vulkan/vulkan_core.h>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <utility>
 #include "base/compiler_specific.h"
 #include "base/files/scoped_file.h"
@@ -33,6 +34,7 @@
 #include "ui/ozone/platform/ohos/ohos_output_color_config.h"
 #include "ui/ozone/platform/ohos/ohos_phone_gpu_channel.h"
 #include "ui/ozone/platform/ohos/ohos_phone_gpu_shared_buffer.h"
+#include "ui/ozone/platform/ohos/ohos_vsync_provider.h"
 
 namespace viz {
 namespace {
@@ -85,6 +87,7 @@ struct SkiaOutputDeviceOhosGraphite::State {
   std::unique_ptr<ui::phone_gpu::SharedBufferLease> local_lease;
   uint64_t local_sequence = 0;
   void* local_window = nullptr;  // Referenced by local_colors after Prepare.
+  std::unique_ptr<ui::OhosVSyncProvider> local_vsync;
 
   wgpu::Device device() {
     return context->dawn_context_provider()->GetDevice();
@@ -256,9 +259,12 @@ SkiaOutputDeviceOhosGraphite::SkiaOutputDeviceOhosGraphite(
   s.context = std::move(context_state);
   s.tracker = memory_type_tracker_.get();
   s.widget = widget;
-  if (!ui::IsOhosPhoneGpuChild() &&
-      !ui::phone_gpu::PrepareSharedBufferAllocator())
-    Fail("native allocator initialization");
+  if (!ui::IsOhosPhoneGpuChild()) {
+    if (!ui::phone_gpu::PrepareSharedBufferAllocator())
+      Fail("native allocator initialization");
+    s.local_vsync = std::make_unique<ui::OhosVSyncProvider>(
+        ui::GetOhosApplicationWindowIdForWidget(widget));
+  }
   // Native anchored windows (including fullscreen controls) are composited
   // over the main output and must not publish independent HDR capabilities.
   const bool sdr_only = requires_alpha || ui::IsOhosAnchoredWindow(widget);
@@ -584,8 +590,11 @@ void SkiaOutputDeviceOhosGraphite::Present(
   s.memory = nullptr;
   base::TimeTicks timebase;
   base::TimeDelta interval;
-  if (ui::IsOhosPhoneGpuChild())
+  if (ui::IsOhosPhoneGpuChild()) {
     ui::GetOhosPhoneGpuTiming(s.widget, &timebase, &interval);
+  } else if (s.local_vsync) {
+    s.local_vsync->GetVSyncParametersIfAvailable(&timebase, &interval);
+  }
   auto presentation =
       result == ui::phone_gpu::Result::kPresented
           ? gfx::PresentationFeedback(base::TimeTicks::Now(), interval, 0)
@@ -601,7 +610,10 @@ void SkiaOutputDeviceOhosGraphite::Present(
 }
 void SkiaOutputDeviceOhosGraphite::SetPreferredFrameInterval(
     base::TimeDelta interval) {
-  if (ui::IsOhosPhoneGpuChild())
+  if (ui::IsOhosPhoneGpuChild()) {
     ui::SetOhosPhoneGpuFrameInterval(state_->widget, interval);
+  } else if (state_->local_vsync) {
+    state_->local_vsync->SetPreferredFrameInterval(interval);
+  }
 }
 }  // namespace viz

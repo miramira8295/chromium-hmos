@@ -53,7 +53,10 @@ class OhosNativeVideoDawnRepresentation final : public DawnImageRepresentation {
       scoped_refptr<SharedContextState> context,
       wgpu::SharedTextureMemory imported_memory = nullptr) {
     const bool graphite = context && context->IsGraphiteDawnVulkan();
-    if (!context || (!context->GrContextIsGL() && !graphite) || !pixmap ||
+    if (!context ||
+        (!context->GrContextIsGL() && !context->GrContextIsVulkan() &&
+         !graphite) ||
+        !pixmap ||
         !(backing->usage().Has(SHARED_IMAGE_USAGE_WEBGPU_READ) ||
           (graphite && backing->usage().Has(SHARED_IMAGE_USAGE_DISPLAY_READ))) ||
         !device.HasFeature(wgpu::FeatureName::SharedTextureMemoryAHardwareBuffer) ||
