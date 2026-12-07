@@ -248,7 +248,7 @@ index b2869f8..17adf0a 100644
      deps += [ "$angle_root/src/common/linux:angle_dma_buf" ]
    }
 diff --git a/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp b/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp
-index 0a0d99f..b1a2530 100644
+index 0a0d99f..e7732e7 100644
 --- a/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp
 +++ b/src/libANGLE/renderer/gl/egl/DisplayEGL.cpp
 @@ -29,6 +29,7 @@
@@ -337,6 +337,19 @@ index 0a0d99f..b1a2530 100644
  }
  
  egl::Error DisplayEGL::validateClientBuffer(const egl::Config *configuration,
+@@ -968,6 +986,12 @@ void DisplayEGL::generateExtensions(egl::DisplayExtensions *outExtensions) const
+             mEGL->hasExtension("EGL_EXT_gl_colorspace_scrgb_linear");
+         outExtensions->glColorspaceDisplayP3Passthrough =
+             mEGL->hasExtension("EGL_EXT_gl_colorspace_display_p3_passthrough");
++        outExtensions->glColorspaceBt2020Linear =
++            mEGL->hasExtension("EGL_EXT_gl_colorspace_bt2020_linear");
++        outExtensions->glColorspaceBt2020Pq =
++            mEGL->hasExtension("EGL_EXT_gl_colorspace_bt2020_pq");
++        outExtensions->glColorspaceBt2020Hlg =
++            mEGL->hasExtension("EGL_EXT_gl_colorspace_bt2020_hlg");
+         outExtensions->imageGlColorspace = mEGL->hasExtension("EGL_EXT_image_gl_colorspace");
+     }
+ 
 diff --git a/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp b/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp
 index 2f03098..f5993dc 100644
 --- a/src/libANGLE/renderer/gl/egl/FunctionsEGLDL.cpp
