@@ -129,14 +129,17 @@ index 2df7fa7..32d1b0c 100644
  
    std::optional<media::VideoCaptureFormat> video_capture_format_;
 diff --git a/media/capture/BUILD.gn b/media/capture/BUILD.gn
-index 6aeb6dc..766bfa2 100644
+index 6aeb6dc..4896ac0 100644
 --- a/media/capture/BUILD.gn
 +++ b/media/capture/BUILD.gn
-@@ -190,7 +190,13 @@ component("capture_lib") {
+@@ -190,7 +190,16 @@ component("capture_lib") {
        "video/ohos/video_capture_device_ohos.cc",
        "video/ohos/video_capture_device_ohos.h",
      ]
 -    libs = [ "native_buffer", "native_image", "native_window", "ohcamera" ]
++    if (!defined(libs)) {
++      libs = []
++    }
 +    libs += [
 +      "native_buffer",
 +      "native_display_manager",
