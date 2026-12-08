@@ -188,7 +188,7 @@ EncoderStatus OhosVideoEncodeAccelerator::Initialize(
   log_ = std::move(media_log);
 
   if (config.storage_type == Config::StorageType::kGpuMemoryBuffer) {
-    return {EncoderStatus::Codes::kInvalidArgument,
+    return {EncoderStatus::Codes::kEncoderUnsupportedConfig,
             "GpuMemoryBuffer input is not supported"};
   }
   if (!IsSupportedInputFormat(config.input_format)) {
@@ -524,9 +524,14 @@ void OhosVideoEncodeAccelerator::FeedInput() {
     CodecBuffer input = free_inputs_.front();
     free_inputs_.pop_front();
 
-    // Only CPU-mappable frames can be converted; shared-image/GMB frames
-    // cannot be mapped directly on CPU here.
-    if (pending.frame->HasSharedImage() || !pending.frame->IsMappable()) {
+    // Only CPU-mappable frames can be converted; shared-image/DMA/opaque
+    // frames cannot be mapped directly on CPU here.
+    const auto storage = pending.frame->storage_type();
+    if (pending.frame->HasSharedImage() ||
+        pending.frame->HasMappableSharedImage() ||
+        (storage != VideoFrame::STORAGE_UNOWNED_MEMORY &&
+         storage != VideoFrame::STORAGE_OWNED_MEMORY &&
+         storage != VideoFrame::STORAGE_SHMEM)) {
       NotifyErrorStatus({EncoderStatus::Codes::kUnsupportedFrameFormat,
                          "Only mappable VideoFrames are supported"});
       return;

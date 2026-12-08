@@ -706,8 +706,9 @@ size_t OhosAudioDecoder::ScaledCodecDelayFrames(int sample_rate) const {
   base::CheckedNumeric<int64_t> scaled = config_.codec_delay();
   scaled *= sample_rate;
   scaled /= config_.samples_per_second();
-  return scaled.IsValid() && scaled.ValueOrDie() > 0
-             ? static_cast<size_t>(scaled.ValueOrDie())
+  int64_t frames = 0;
+  return (scaled.AssignIfValid(&frames) && frames > 0)
+             ? static_cast<size_t>(frames)
              : 0;
 }
 
