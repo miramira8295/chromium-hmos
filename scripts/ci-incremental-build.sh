@@ -209,6 +209,7 @@ else
       apply_incremental_patch "${repo_root}/patches/ohos-media-capture-fixes-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-video-capture-in-process-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-media-system-permission-158.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-media-facing-mode-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-webrtc-capture-fixes-158.patch" \
         "${src}/third_party/webrtc"
     fi
