@@ -571,7 +571,7 @@ void OhosAudioInputStream::CaptureData(OH_AudioCapturer* capturer,
     for (int ch = 0; ch < params_.channels(); ++ch) {
       input_wrapper_->SetChannelData(
           ch,
-          scratch_bus_->channel_span(ch).first(static_cast<size_t>(chunk_frames)));
+          scratch_bus_->channel(ch).first(static_cast<size_t>(chunk_frames)));
     }
     const size_t chunk_samples =
         static_cast<size_t>(chunk_frames) * params_.channels();
