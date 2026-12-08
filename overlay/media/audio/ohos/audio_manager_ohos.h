@@ -5,6 +5,7 @@
 #ifndef MEDIA_AUDIO_OHOS_AUDIO_MANAGER_OHOS_H_
 #define MEDIA_AUDIO_OHOS_AUDIO_MANAGER_OHOS_H_
 
+#include <atomic>
 #include <memory>
 #include <string>
 
@@ -44,6 +45,13 @@ class MEDIA_EXPORT AudioManagerOhos final : public AudioManagerBase {
       const AudioParameters& params,
       const std::string& device_id,
       const LogCallback& log_callback) override;
+  std::string GetDefaultInputDeviceID() override;
+  std::string GetDefaultOutputDeviceID() override;
+
+  void IncrementCommunicationInputCount();
+  void DecrementCommunicationInputCount();
+  bool IsCommunicationModeEnabled() const;
+  bool IsMicBlocked() const;
 
  protected:
   bool GetAudioInputDeviceNames(AudioDeviceNames* device_names) override;
@@ -59,6 +67,8 @@ class MEDIA_EXPORT AudioManagerOhos final : public AudioManagerBase {
   void OnDevicesChanged(bool output_changed);
 
   bool monitoring_devices_ = false;
+  std::string last_preferred_output_id_;
+  std::atomic<int> communication_input_count_{0};
   base::WeakPtrFactory<AudioManagerOhos> weak_factory_{this};
 };
 

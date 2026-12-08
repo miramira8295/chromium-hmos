@@ -78,6 +78,9 @@
         "startWindowIcon": "$media:chromium_hmos_start_icon",
         "startWindowBackground": "$color:start_window_background",
         "exported": false,
+        "backgroundModes": [
+          "audioPlayback"
+        ],
         "supportWindowMode": [
           "fullscreen",
           "split",

@@ -205,6 +205,7 @@ else
       apply_incremental_patch "${repo_root}/patches/ohos-dawn-backend-fixes-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-media-zerocopy-fixes-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-media-codec-fixes-158.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-media-audio-fixes-158.patch"
     fi
     bash "${repo_root}/scripts/setup-adblock-rust.sh" || die "Rust toolchain setup failed"
   else

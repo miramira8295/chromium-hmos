@@ -26,6 +26,7 @@
 #include "media/audio/ohos/ohos_audio_input.h"
 #include "media/audio/ohos/ohos_audio_output.h"
 #include "media/audio/ohos/ohos_audio_route.h"
+#include "media/base/audio_latency.h"
 #include "media/base/channel_layout.h"
 #include "media/base/media_switches.h"
 
@@ -42,11 +43,28 @@ constexpr int kDefaultFramesPerBuffer = 480;
 struct DeviceChangeSubscription {
   base::Lock lock;
   base::RepeatingCallback<void(bool)> notify GUARDED_BY(lock);
+  std::atomic<bool> mic_blocked{false};
 };
 
 DeviceChangeSubscription& GetDeviceChangeSubscription() {
   static base::NoDestructor<DeviceChangeSubscription> subscription;
   return *subscription;
+}
+
+void OnOhosMicBlockStatusChanged(OH_AudioDeviceDescriptorArray* devices,
+                                 OH_AudioDevice_BlockStatus status,
+                                 void* /*user_data*/) {
+  auto& subscription = GetDeviceChangeSubscription();
+  subscription.mic_blocked.store(status == AUDIO_DEVICE_BLOCKED,
+                                 std::memory_order_relaxed);
+  if (devices) {
+    OH_AudioRoutingManager* manager = nullptr;
+    if (OH_AudioManager_GetAudioRoutingManager(&manager) ==
+            AUDIOCOMMON_RESULT_SUCCESS &&
+        manager) {
+      OH_AudioRoutingManager_ReleaseDevices(manager, devices);
+    }
+  }
 }
 
 int32_t OnOhosDevicesChanged(OH_AudioDevice_ChangeType,
@@ -107,9 +125,11 @@ bool AudioManagerOhos::HasAudioInputDevices() {
 
 AudioParameters AudioManagerOhos::GetInputStreamParameters(
     const std::string& device_id) {
-  return AudioParameters(AudioParameters::AUDIO_PCM_LOW_LATENCY,
+  AudioParameters params(AudioParameters::AUDIO_PCM_LOW_LATENCY,
                          ChannelLayoutConfig::Mono(), kDefaultSampleRate,
                          kDefaultFramesPerBuffer);
+  params.set_effects(AudioParameters::ECHO_CANCELLER);
+  return params;
 }
 
 const std::string_view AudioManagerOhos::GetName() {
@@ -119,6 +139,7 @@ const std::string_view AudioManagerOhos::GetName() {
 AudioOutputStream* AudioManagerOhos::MakeLinearOutputStream(
     const AudioParameters& params,
     const LogCallback& log_callback) {
+  StartDeviceMonitor();
   return new OhosAudioOutputStream(this, params);
 }
 
@@ -126,8 +147,12 @@ AudioOutputStream* AudioManagerOhos::MakeLowLatencyOutputStream(
     const AudioParameters& params,
     const std::string& device_id,
     const LogCallback& log_callback) {
-  if (AudioDeviceDescription::IsDefaultDevice(device_id)) {
-    return new OhosAudioOutputStream(this, params);
+  StartDeviceMonitor();
+  const bool is_communications =
+      device_id == AudioDeviceDescription::kCommunicationsDeviceId;
+  if (AudioDeviceDescription::IsDefaultDevice(device_id) || is_communications) {
+    return new OhosAudioOutputStream(this, params, std::nullopt,
+                                     is_communications);
   }
   auto id = ParseDeviceId(device_id);
   return id ? new OhosAudioOutputStream(this, params, id) : nullptr;
@@ -137,7 +162,9 @@ AudioInputStream* AudioManagerOhos::MakeLinearInputStream(
     const AudioParameters& params,
     const std::string& device_id,
     const LogCallback& log_callback) {
-  if (AudioDeviceDescription::IsDefaultDevice(device_id)) {
+  StartDeviceMonitor();
+  if (AudioDeviceDescription::IsDefaultDevice(device_id) ||
+      device_id == AudioDeviceDescription::kCommunicationsDeviceId) {
     return new OhosAudioInputStream(this, params);
   }
   auto id = ParseDeviceId(device_id);
@@ -149,6 +176,35 @@ AudioInputStream* AudioManagerOhos::MakeLowLatencyInputStream(
     const std::string& device_id,
     const LogCallback& log_callback) {
   return MakeLinearInputStream(params, device_id, log_callback);
+}
+
+std::string AudioManagerOhos::GetDefaultInputDeviceID() {
+  StartDeviceMonitor();
+  return GetDefaultOhosAudioDeviceId(/*input=*/true);
+}
+
+std::string AudioManagerOhos::GetDefaultOutputDeviceID() {
+  StartDeviceMonitor();
+  return GetDefaultOhosAudioDeviceId(/*input=*/false);
+}
+
+void AudioManagerOhos::IncrementCommunicationInputCount() {
+  communication_input_count_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void AudioManagerOhos::DecrementCommunicationInputCount() {
+  const int prev =
+      communication_input_count_.fetch_sub(1, std::memory_order_relaxed);
+  DCHECK_GT(prev, 0);
+}
+
+bool AudioManagerOhos::IsCommunicationModeEnabled() const {
+  return communication_input_count_.load(std::memory_order_relaxed) > 0;
+}
+
+bool AudioManagerOhos::IsMicBlocked() const {
+  return GetDeviceChangeSubscription().mic_blocked.load(
+      std::memory_order_relaxed);
 }
 
 bool AudioManagerOhos::GetAudioInputDeviceNames(
@@ -185,8 +241,17 @@ void AudioManagerOhos::StartDeviceMonitor() {
   }
   OH_AudioRoutingManager* manager = nullptr;
   if (OH_AudioManager_GetAudioRoutingManager(&manager) !=
-      AUDIOCOMMON_RESULT_SUCCESS) {
+          AUDIOCOMMON_RESULT_SUCCESS ||
+      !manager) {
     return;
+  }
+  last_preferred_output_id_ = GetDefaultOhosAudioDeviceId(/*input=*/false);
+  bool mic_block_supported = false;
+  if (OH_AudioRoutingManager_IsMicBlockDetectionSupported(
+          manager, &mic_block_supported) == AUDIOCOMMON_RESULT_SUCCESS &&
+      mic_block_supported) {
+    OH_AudioRoutingManager_SetMicBlockStatusCallback(
+        manager, &OnOhosMicBlockStatusChanged, nullptr);
   }
   auto& subscription = GetDeviceChangeSubscription();
   {
@@ -215,7 +280,16 @@ void AudioManagerOhos::OnDevicesChanged(bool output_changed) {
     monitor->ProcessDevicesChanged(base::SystemMonitor::DEVTYPE_AUDIO);
   }
   if (output_changed) {
-    NotifyAllOutputDeviceChangeListeners();
+    std::string preferred_output_id =
+        GetDefaultOhosAudioDeviceId(/*input=*/false);
+    const bool preferred_changed = last_preferred_output_id_.empty() ||
+                                   preferred_output_id.empty() ||
+                                   preferred_output_id !=
+                                       last_preferred_output_id_;
+    last_preferred_output_id_ = std::move(preferred_output_id);
+    if (preferred_changed) {
+      NotifyAllOutputDeviceChangeListeners();
+    }
   }
 }
 
@@ -223,7 +297,8 @@ void AudioManagerOhos::ShutdownOnAudioThread() {
   if (monitoring_devices_) {
     OH_AudioRoutingManager* manager = nullptr;
     if (OH_AudioManager_GetAudioRoutingManager(&manager) ==
-        AUDIOCOMMON_RESULT_SUCCESS) {
+            AUDIOCOMMON_RESULT_SUCCESS &&
+        manager) {
       OH_AudioRoutingManager_UnregisterDeviceChangeCallback(
           manager, OnOhosDevicesChanged);
     }
@@ -239,13 +314,33 @@ void AudioManagerOhos::ShutdownOnAudioThread() {
 AudioParameters AudioManagerOhos::GetPreferredOutputStreamParameters(
     const std::string& output_device_id,
     const AudioParameters& input_params) {
+  StartDeviceMonitor();
+  const int sample_rate = kDefaultSampleRate;
+  ChannelLayoutConfig channel_layout_config = ChannelLayoutConfig::Stereo();
+  AudioLatency::Type latency_type = AudioLatency::Type::kPlayback;
+  if (input_params.IsValid()) {
+    latency_type = input_params.latency_tag();
+    if (input_params.channels() > 2 &&
+        ChannelLayoutToOhos(input_params.channel_layout()) !=
+            CH_LAYOUT_UNKNOWN) {
+      channel_layout_config = input_params.channel_layout_config();
+    }
+  }
   int frames_per_buffer = GetUserBufferSize();
   if (frames_per_buffer <= 0) {
-    frames_per_buffer = kDefaultFramesPerBuffer;
+    if (latency_type == AudioLatency::Type::kPlayback) {
+      const int preferred =
+          input_params.IsValid() ? input_params.frames_per_buffer() : 0;
+      frames_per_buffer =
+          AudioLatency::GetHighLatencyBufferSize(sample_rate, preferred);
+    } else {
+      frames_per_buffer = kDefaultFramesPerBuffer;
+    }
   }
-  return AudioParameters(AudioParameters::AUDIO_PCM_LOW_LATENCY,
-                         ChannelLayoutConfig::Stereo(), kDefaultSampleRate,
-                         frames_per_buffer);
+  AudioParameters params(AudioParameters::AUDIO_PCM_LOW_LATENCY,
+                         channel_layout_config, sample_rate, frames_per_buffer);
+  params.set_latency_tag(latency_type);
+  return params;
 }
 
 std::unique_ptr<AudioManager> CreateAudioManager(
