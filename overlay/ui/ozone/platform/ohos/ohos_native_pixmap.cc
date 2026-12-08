@@ -802,8 +802,12 @@ OH_NativeBuffer_ColorSpace OhosColorSpaceFor(const gfx::ColorSpace& space) {
         return full ? OH_COLORSPACE_BT2020_HLG_FULL
                     : OH_COLORSPACE_BT2020_HLG_LIMIT;
       }
-      return full ? OH_COLORSPACE_BT2020_PQ_FULL
-                  : OH_COLORSPACE_BT2020_PQ_LIMIT;
+      if (space.GetTransferID() == gfx::ColorSpace::TransferID::PQ) {
+        return full ? OH_COLORSPACE_BT2020_PQ_FULL
+                    : OH_COLORSPACE_BT2020_PQ_LIMIT;
+      }
+      return full ? OH_COLORSPACE_DISPLAY_BT2020_SRGB
+                  : OH_COLORSPACE_BT709_LIMIT;
     case gfx::ColorSpace::MatrixID::SMPTE170M:
       return full ? OH_COLORSPACE_BT601_SMPTE_C_FULL
                   : OH_COLORSPACE_BT601_SMPTE_C_LIMIT;
@@ -830,6 +834,31 @@ std::optional<gfx::ColorSpace> OhosVideoColorSpace(
       return gfx::ColorSpace(
           Primary::BT709, Transfer::BT709, Matrix::BT709,
           space == OH_COLORSPACE_BT709_FULL ? Range::FULL : Range::LIMITED);
+    case OH_COLORSPACE_SRGB_FULL:
+    case OH_COLORSPACE_DISPLAY_SRGB:
+      return gfx::ColorSpace(Primary::BT709, Transfer::SRGB, Matrix::RGB,
+                             Range::FULL);
+    case OH_COLORSPACE_SRGB_LIMIT:
+      return gfx::ColorSpace(Primary::BT709, Transfer::SRGB, Matrix::BT709,
+                             Range::LIMITED);
+    case OH_COLORSPACE_P3_FULL:
+    case OH_COLORSPACE_DISPLAY_P3_SRGB:
+    case OH_COLORSPACE_P3_LIMIT:
+      return gfx::ColorSpace(
+          Primary::P3, Transfer::SRGB, Matrix::BT709,
+          space == OH_COLORSPACE_P3_LIMIT ? Range::LIMITED : Range::FULL);
+    case OH_COLORSPACE_P3_HLG_FULL:
+    case OH_COLORSPACE_DISPLAY_P3_HLG:
+    case OH_COLORSPACE_P3_HLG_LIMIT:
+      return gfx::ColorSpace(
+          Primary::P3, Transfer::HLG, Matrix::BT2020_NCL,
+          space == OH_COLORSPACE_P3_HLG_LIMIT ? Range::LIMITED : Range::FULL);
+    case OH_COLORSPACE_P3_PQ_FULL:
+    case OH_COLORSPACE_DISPLAY_P3_PQ:
+    case OH_COLORSPACE_P3_PQ_LIMIT:
+      return gfx::ColorSpace(
+          Primary::P3, Transfer::PQ, Matrix::BT2020_NCL,
+          space == OH_COLORSPACE_P3_PQ_LIMIT ? Range::LIMITED : Range::FULL);
     case OH_COLORSPACE_BT601_EBU_FULL:
     case OH_COLORSPACE_BT601_EBU_LIMIT:
       return gfx::ColorSpace(
@@ -841,17 +870,23 @@ std::optional<gfx::ColorSpace> OhosVideoColorSpace(
           Primary::SMPTE170M, Transfer::BT709, Matrix::SMPTE170M,
           space == OH_COLORSPACE_BT601_SMPTE_C_FULL ? Range::FULL
                                                     : Range::LIMITED);
+    case OH_COLORSPACE_DISPLAY_BT2020_SRGB:
+      return gfx::ColorSpace(Primary::BT2020, Transfer::SRGB,
+                             Matrix::BT2020_NCL, Range::FULL);
     case OH_COLORSPACE_BT2020_HLG_FULL:
+    case OH_COLORSPACE_DISPLAY_BT2020_HLG:
     case OH_COLORSPACE_BT2020_HLG_LIMIT:
       return gfx::ColorSpace(Primary::BT2020, Transfer::HLG, Matrix::BT2020_NCL,
-                             space == OH_COLORSPACE_BT2020_HLG_FULL
-                                 ? Range::FULL
-                                 : Range::LIMITED);
+                             space == OH_COLORSPACE_BT2020_HLG_LIMIT
+                                 ? Range::LIMITED
+                                 : Range::FULL);
     case OH_COLORSPACE_BT2020_PQ_FULL:
+    case OH_COLORSPACE_DISPLAY_BT2020_PQ:
     case OH_COLORSPACE_BT2020_PQ_LIMIT:
       return gfx::ColorSpace(
           Primary::BT2020, Transfer::PQ, Matrix::BT2020_NCL,
-          space == OH_COLORSPACE_BT2020_PQ_FULL ? Range::FULL : Range::LIMITED);
+          space == OH_COLORSPACE_BT2020_PQ_LIMIT ? Range::LIMITED
+                                                 : Range::FULL);
     default:
       return std::nullopt;
   }
@@ -1060,7 +1095,12 @@ scoped_refptr<gfx::NativePixmap> CreateOhosVideoNativePixmap(
   OH_NativeBuffer_ColorSpace native_space = OH_COLORSPACE_NONE;
   if (OH_NativeBuffer_GetColorSpace(buffer, &native_space) == 0) {
     if (auto decoded_space = OhosVideoColorSpace(native_space)) {
-      *color_space = *decoded_space;
+      const bool preserve_container_hdr =
+          color_space && color_space->IsHDR() && !decoded_space->IsHDR() &&
+          native_space == OH_COLORSPACE_BT709_LIMIT;
+      if (!preserve_container_hdr) {
+        *color_space = *decoded_space;
+      }
     }
   }
   format.SetPrefersExternalSampler();

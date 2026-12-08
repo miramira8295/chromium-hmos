@@ -177,6 +177,10 @@ else
       apply_incremental_patch "${repo_root}/patches/ohos-lumie-shell-action-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-audio-device-routing-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-remote-debugging-158.patch"
+      # Downstream Batch 2 codec fixes edit lines in dav1d_video_decoder.cc
+      # introduced by ohos-video-perf-158.patch; unstack first on persistent
+      # runners so the prerequisite check sees the upstream context.
+      retire_incremental_patch "${repo_root}/patches/ohos-media-codec-fixes-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-video-perf-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-dav1d-qos-158.patch" \
         "${src}/third_party/dav1d/libdav1d"
@@ -200,6 +204,7 @@ else
         "${src}/third_party/dawn"
       apply_incremental_patch "${repo_root}/patches/ohos-dawn-backend-fixes-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-media-zerocopy-fixes-158.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-media-codec-fixes-158.patch"
     fi
     bash "${repo_root}/scripts/setup-adblock-rust.sh" || die "Rust toolchain setup failed"
   else

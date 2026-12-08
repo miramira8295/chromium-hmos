@@ -25,7 +25,6 @@
 #include <utility>
 #include <vector>
 
-#include "base/command_line.h"
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
@@ -516,9 +515,9 @@ void OhosVideoDecoder::Initialize(const VideoDecoderConfig& config,
     return;
   }
   if (base::FeatureList::IsEnabled(kOhosZeroCopyVideo)) {
-    LOG(WARNING) << "OHOS video zero-copy: "
-                 << (frame_converter_ ? "profile ineligible" : "browser media")
-                 << "; buffer mode";
+    VLOG(1) << "OHOS video zero-copy: "
+            << (frame_converter_ ? "profile ineligible" : "browser media")
+            << "; buffer mode";
   }
   FinishInitialize(std::move(bound_init_cb));
 }
@@ -542,17 +541,18 @@ void OhosVideoDecoder::OnGpuInitialized(uint32_t generation,
 void OhosVideoDecoder::OnBrowserGpuInitialized(
     uint32_t generation,
     InitCB init_cb,
-    scoped_refptr<gpu::SharedImageInterface> sii) {
+    scoped_refptr<gpu::SharedImageInterface> sii,
+    gpu::GpuDriverBugWorkarounds workarounds) {
   if (generation != generation_) {
     std::move(init_cb).Run(DecoderStatus::Codes::kAborted);
     return;
   }
   browser_sii_ = std::move(sii);
+  allow_webgpu_native_video_ = !workarounds.disable_webgpu_shared_images;
   surface_enabled_ =
       browser_sii_ && !browser_sii_->IsLost() &&
       browser_sii_->GetCapabilities().supports_ohos_video_native_buffers;
-  LOG(WARNING) << "OHOS phone video: native-buffer path="
-               << surface_enabled_;
+  VLOG(1) << "OHOS phone video: native-buffer path=" << surface_enabled_;
   FinishInitialize(std::move(init_cb));
 }
 
@@ -656,12 +656,44 @@ void OhosVideoDecoder::OnCodecErrorThunk(OH_AVCodec* codec,
 void OhosVideoDecoder::OnStreamChangedThunk(OH_AVCodec* codec,
                                             OH_AVFormat* format,
                                             void* user_data) {
-  // `format` is only valid during this call; the new layout is read back
-  // through OH_VideoDecoder_GetOutputDescription() on the decoder sequence.
+  RawOutputLayoutSnapshot snapshot;
+  if (format) {
+    auto read_int = [&](const char* key) -> std::optional<int32_t> {
+      int32_t val = 0;
+      return OH_AVFormat_GetIntValue(format, key, &val) ? std::optional(val)
+                                                        : std::nullopt;
+    };
+    auto read_pos = [&](const char* key) -> std::optional<int32_t> {
+      int32_t val = 0;
+      return (OH_AVFormat_GetIntValue(format, key, &val) && val > 0)
+                 ? std::optional(val)
+                 : std::nullopt;
+    };
+    snapshot.width = read_pos(OH_MD_KEY_VIDEO_PIC_WIDTH);
+    if (!snapshot.width) {
+      snapshot.width = read_pos(OH_MD_KEY_WIDTH);
+    }
+    snapshot.height = read_pos(OH_MD_KEY_VIDEO_PIC_HEIGHT);
+    if (!snapshot.height) {
+      snapshot.height = read_pos(OH_MD_KEY_HEIGHT);
+    }
+    snapshot.stride = read_pos(OH_MD_KEY_VIDEO_STRIDE);
+    snapshot.slice_height = read_pos(OH_MD_KEY_VIDEO_SLICE_HEIGHT);
+    snapshot.crop_left = read_int(OH_MD_KEY_VIDEO_CROP_LEFT);
+    snapshot.crop_top = read_int(OH_MD_KEY_VIDEO_CROP_TOP);
+    snapshot.crop_right = read_int(OH_MD_KEY_VIDEO_CROP_RIGHT);
+    snapshot.crop_bottom = read_int(OH_MD_KEY_VIDEO_CROP_BOTTOM);
+    snapshot.range = read_int(OH_MD_KEY_RANGE_FLAG);
+    snapshot.primaries = read_int(OH_MD_KEY_COLOR_PRIMARIES);
+    snapshot.transfer = read_int(OH_MD_KEY_TRANSFER_CHARACTERISTICS);
+    snapshot.matrix = read_int(OH_MD_KEY_MATRIX_COEFFICIENTS);
+    snapshot.pixel_format = read_int(OH_MD_KEY_PIXEL_FORMAT);
+  }
   auto* relay = static_cast<CallbackRelay*>(user_data);
   relay->task_runner->PostTask(
       FROM_HERE, base::BindOnce(&OhosVideoDecoder::OnStreamChanged,
-                                relay->decoder, relay->generation.load()));
+                                relay->decoder, relay->generation.load(),
+                                snapshot));
 }
 
 // static
@@ -693,11 +725,19 @@ void OhosVideoDecoder::OnCodecError(uint32_t generation, int32_t error_code) {
   if (generation != generation_) {
     return;
   }
+  if (cdm_context_ && error_code == AV_ERR_DRM_DECRYPT_FAILED) {
+    if (!waiting_for_key_) {
+      waiting_for_key_ = true;
+      waiting_cb_.Run(WaitingReason::kNoDecryptionKey);
+    }
+    return;
+  }
   MEDIA_LOG(ERROR, media_log_) << "AVCodecKit decoder error " << error_code;
   EnterErrorState("codec reported an error");
 }
 
-void OhosVideoDecoder::OnStreamChanged(uint32_t generation) {
+void OhosVideoDecoder::OnStreamChanged(uint32_t generation,
+                                       RawOutputLayoutSnapshot snapshot) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (generation != generation_) {
     return;
@@ -707,6 +747,9 @@ void OhosVideoDecoder::OnStreamChanged(uint32_t generation) {
     gpu_task_runner_->PostTask(
         FROM_HERE, base::BindOnce(&OhosVideoFrameConverter::Reset,
                                   frame_converter_, generation_));
+  }
+  if (!UpdateOutputLayout(&snapshot)) {
+    output_layout_.reset();
   }
 }
 
@@ -739,7 +782,9 @@ void OhosVideoDecoder::OnNewOutputBuffer(uint32_t generation,
 
   TRACE_EVENT1("media", "OhosVideoDecoder::OnNewOutputBuffer", "pts_us",
                attr.pts);
-  if (attr.flags & AVCODEC_BUFFER_FLAGS_EOS) {
+  const bool is_eos = (attr.flags & AVCODEC_BUFFER_FLAGS_EOS) != 0;
+  if (is_eos && (surface_enabled_ || attr.size <= 0 ||
+                 (attr.flags & AVCODEC_BUFFER_FLAGS_CODEC_DATA))) {
     OH_VideoDecoder_FreeOutputBuffer(codec_.get(), output.index);
     if (surface_enabled_) {
       surface_eos_ = true;
@@ -769,11 +814,7 @@ void OhosVideoDecoder::OnNewOutputBuffer(uint32_t generation,
       EnterErrorState("invalid surface layout or excessive output queue");
       return;
     }
-    const gfx::Size picture_size(output_layout_->width, output_layout_->height);
-    gfx::Rect visible_rect(picture_size);
-    if (picture_size == config_.coded_size()) {
-      visible_rect = config_.visible_rect();
-    }
+    const gfx::Rect visible_rect = ComputeVisibleRect(*output_layout_);
     gfx::ColorSpace color_space = output_layout_->color_space;
     if (!color_space.IsValid()) {
       color_space = gfx::ColorSpace::CreateREC709();
@@ -787,19 +828,27 @@ void OhosVideoDecoder::OnNewOutputBuffer(uint32_t generation,
   }
 
   scoped_refptr<VideoFrame> frame;
-  if (attr.size > 0) {
+  if (attr.size > 0 && !(attr.flags & AVCODEC_BUFFER_FLAGS_CODEC_DATA)) {
     RecordOutputTimestampAndUpdateFrameRate(attr.pts);
     frame = CopyOutput(output.buffer, attr);
   }
   OH_VideoDecoder_FreeOutputBuffer(codec_.get(), output.index);
-  if (attr.size <= 0) {
+  if (attr.size <= 0 || (attr.flags & AVCODEC_BUFFER_FLAGS_CODEC_DATA)) {
+    if (is_eos) {
+      OnDrainComplete();
+    }
     return;
   }
   if (!frame) {
     EnterErrorState("could not copy a decoded picture");
     return;
   }
+  const auto weak_this = weak_factory_.GetWeakPtr();
   output_cb_.Run(std::move(frame));
+  if (is_eos && weak_this && generation == generation_ &&
+      state_ != State::kError) {
+    OnDrainComplete();
+  }
 }
 
 DecoderStatus OhosVideoDecoder::CreateCodec() {
@@ -854,7 +903,9 @@ DecoderStatus OhosVideoDecoder::CreateCodec() {
                                *estimated_fps_);
     last_reported_fps_ = *estimated_fps_;
   }
-  if (low_delay_ && SupportsOhosHardwareLowLatency(config_.codec())) {
+  SetOhosColorimetry(format.get(), config_.color_space_info());
+  if (low_delay_ && config_.profile() == H264PROFILE_BASELINE &&
+      SupportsOhosHardwareLowLatency(config_.codec())) {
     OH_AVFormat_SetIntValue(format.get(), OH_MD_KEY_VIDEO_ENABLE_LOW_LATENCY,
                             1);
   }
@@ -906,10 +957,10 @@ DecoderStatus OhosVideoDecoder::CreateCodec() {
             &OhosVideoDecoder::OnSurfacePresentationVisibilityChanged,
             weak_factory_.GetWeakPtr(), generation_));
   }
-  LOG(WARNING) << "OHOS video decoder: selected hardware " << *name
-               << " profile=" << GetProfileName(config_.profile())
-               << " output=" << (surface_enabled_ ? "surface" : "buffer")
-               << (cdm_context_ ? ", decrypting" : "");
+  VLOG(1) << "OHOS video decoder: selected hardware " << *name
+          << " profile=" << GetProfileName(config_.profile())
+          << " output=" << (surface_enabled_ ? "surface" : "buffer")
+          << (cdm_context_ ? ", decrypting" : "");
   return DecoderStatus::Codes::kOk;
 }
 
@@ -1024,8 +1075,18 @@ bool OhosVideoDecoder::FlushAndRestartCodec() {
 }
 
 void OhosVideoDecoder::PumpInput() {
+  constexpr size_t kMaxQueuedSurfaceOutputs = 8;
+  constexpr size_t kMaxBackgroundQueuedSurfaceOutputs = 4;
   while (state_ == State::kDecoding && !pending_decodes_.empty() &&
          !free_inputs_.empty()) {
+    if (surface_enabled_) {
+      const bool background = browser_sii_ && !ui::IsOhosApplicationVisible();
+      if (surface_outputs_.size() >=
+          (background ? kMaxBackgroundQueuedSurfaceOutputs
+                      : kMaxQueuedSurfaceOutputs)) {
+        return;
+      }
+    }
     if (cdm_context_ && pending_decodes_.front().buffer->decrypt_config() &&
         !cdm_context_->OhosHasUsableKey()) {
       // Without a key the codec would fail the sample; wait for the license.
@@ -1035,12 +1096,22 @@ void OhosVideoDecoder::PumpInput() {
       }
       return;
     }
+    const PendingDecode& pending_ref = pending_decodes_.front();
+    const CodecBuffer& input_ref = free_inputs_.front();
+    const QueueResult result = QueueInput(input_ref, *pending_ref.buffer);
+    if (result == QueueResult::kNoKey) {
+      if (!waiting_for_key_) {
+        waiting_for_key_ = true;
+        waiting_cb_.Run(WaitingReason::kNoDecryptionKey);
+      }
+      return;
+    }
+
     PendingDecode pending = std::move(pending_decodes_.front());
     pending_decodes_.pop_front();
-    CodecBuffer input = free_inputs_.front();
     free_inputs_.pop_front();
 
-    if (!QueueInput(input, *pending.buffer)) {
+    if (result == QueueResult::kError) {
       std::move(pending.decode_cb)
           .Run(DecoderStatus::Codes::kPlatformDecodeFailure);
       EnterErrorState("could not queue input");
@@ -1055,8 +1126,9 @@ void OhosVideoDecoder::PumpInput() {
   }
 }
 
-bool OhosVideoDecoder::QueueInput(const CodecBuffer& input,
-                                  const DecoderBuffer& buffer) {
+OhosVideoDecoder::QueueResult OhosVideoDecoder::QueueInput(
+    const CodecBuffer& input,
+    const DecoderBuffer& buffer) {
   OH_AVCodecBufferAttr attr = {};
   if (buffer.end_of_stream()) {
     attr.flags = AVCODEC_BUFFER_FLAGS_EOS;
@@ -1068,7 +1140,7 @@ bool OhosVideoDecoder::QueueInput(const CodecBuffer& input,
       MEDIA_LOG(ERROR, media_log_)
           << "Input of " << buffer.size()
           << " bytes does not fit a codec buffer of " << capacity;
-      return false;
+      return QueueResult::kError;
     }
     // SAFETY: AVCodecKit guarantees `capacity` bytes at `address` for as long
     // as the index is not pushed back.
@@ -1082,14 +1154,18 @@ bool OhosVideoDecoder::QueueInput(const CodecBuffer& input,
     if (cdm_context_ && !AttachOhosCencInfo(buffer.decrypt_config(),
                                             buffer.size(), input.buffer)) {
       MEDIA_LOG(ERROR, media_log_) << "Unsupported video encryption layout";
-      return false;
+      return QueueResult::kError;
     }
   }
   if (OH_AVBuffer_SetBufferAttr(input.buffer, &attr) != AV_ERR_OK) {
-    return false;
+    return QueueResult::kError;
   }
-  return OH_VideoDecoder_PushInputBuffer(codec_.get(), input.index) ==
-         AV_ERR_OK;
+  const OH_AVErrCode status =
+      OH_VideoDecoder_PushInputBuffer(codec_.get(), input.index);
+  if (status == AV_ERR_DRM_DECRYPT_FAILED && cdm_context_) {
+    return QueueResult::kNoKey;
+  }
+  return status == AV_ERR_OK ? QueueResult::kOk : QueueResult::kError;
 }
 
 void OhosVideoDecoder::OnCdmEvent(CdmContext::Event event) {
@@ -1102,59 +1178,150 @@ void OhosVideoDecoder::OnCdmEvent(CdmContext::Event event) {
   PumpInput();
 }
 
-bool OhosVideoDecoder::UpdateOutputLayout() {
-  ScopedOhosAVFormat format(OH_VideoDecoder_GetOutputDescription(codec_.get()));
-  if (!format) {
+bool OhosVideoDecoder::UpdateOutputLayout(
+    const RawOutputLayoutSnapshot* snapshot) {
+  ScopedOhosAVFormat format;
+  auto need_desc = [&]() -> OH_AVFormat* {
+    if (!format && codec_) {
+      format.reset(OH_VideoDecoder_GetOutputDescription(codec_.get()));
+    }
+    return format.get();
+  };
+  if (!snapshot && !need_desc()) {
     return false;
   }
+  auto read_pos = [&](const std::optional<int32_t>& snap_val, const char* key,
+                      int32_t fallback) -> int32_t {
+    if (snap_val && *snap_val > 0) {
+      return *snap_val;
+    }
+    return ReadIntOr(need_desc(), key, fallback);
+  };
   // The picture keys exclude alignment padding; WIDTH/HEIGHT may include it
   // on some decoders, so they are only the fallback.
-  const int32_t width = ReadIntOr(
-      format.get(), OH_MD_KEY_VIDEO_PIC_WIDTH,
-      ReadIntOr(format.get(), OH_MD_KEY_WIDTH, config_.coded_size().width()));
-  const int32_t height = ReadIntOr(
-      format.get(), OH_MD_KEY_VIDEO_PIC_HEIGHT,
-      ReadIntOr(format.get(), OH_MD_KEY_HEIGHT, config_.coded_size().height()));
-  const int32_t stride = ReadIntOr(format.get(), OH_MD_KEY_VIDEO_STRIDE, width);
+  int32_t width = (snapshot && snapshot->width && *snapshot->width > 0)
+                      ? *snapshot->width
+                      : ReadIntOr(need_desc(), OH_MD_KEY_VIDEO_PIC_WIDTH,
+                                  ReadIntOr(need_desc(), OH_MD_KEY_WIDTH,
+                                            config_.coded_size().width()));
+  int32_t height = (snapshot && snapshot->height && *snapshot->height > 0)
+                       ? *snapshot->height
+                       : ReadIntOr(need_desc(), OH_MD_KEY_VIDEO_PIC_HEIGHT,
+                                   ReadIntOr(need_desc(), OH_MD_KEY_HEIGHT,
+                                             config_.coded_size().height()));
+  const int32_t stride =
+      read_pos(snapshot ? snapshot->stride : std::nullopt,
+               OH_MD_KEY_VIDEO_STRIDE, width);
   const int32_t slice_height =
-      ReadIntOr(format.get(), OH_MD_KEY_VIDEO_SLICE_HEIGHT, height);
+      read_pos(snapshot ? snapshot->slice_height : std::nullopt,
+               OH_MD_KEY_VIDEO_SLICE_HEIGHT, height);
   if (width <= 0 || height <= 0 ||
       (!surface_enabled_ && (stride < width || slice_height < height))) {
-    MEDIA_LOG(ERROR, media_log_)
-        << "Unusable decoder output layout " << width << "x" << height
-        << " stride " << stride << " slice height " << slice_height;
+    if (!snapshot) {
+      MEDIA_LOG(ERROR, media_log_)
+          << "Unusable decoder output layout " << width << "x" << height
+          << " stride " << stride << " slice height " << slice_height;
+    }
     return false;
   }
-  const int32_t range = ReadIntOrMissing(format.get(), OH_MD_KEY_RANGE_FLAG);
-  const auto output_color_space =
-      VideoColorSpace(
-          ReadIntOrMissing(format.get(), OH_MD_KEY_COLOR_PRIMARIES),
-          ReadIntOrMissing(format.get(), OH_MD_KEY_TRANSFER_CHARACTERISTICS),
-          ReadIntOrMissing(format.get(), OH_MD_KEY_MATRIX_COEFFICIENTS),
-          range == 0 ? gfx::ColorSpace::RangeID::LIMITED
-                     : (range == 1 ? gfx::ColorSpace::RangeID::FULL
-                                   : gfx::ColorSpace::RangeID::INVALID))
-          .ToGfxColorSpace();
+  auto read_or_missing = [&](const std::optional<int32_t>& snap_val,
+                             const char* key) -> int32_t {
+    if (snap_val) {
+      return *snap_val;
+    }
+    return ReadIntOrMissing(need_desc(), key);
+  };
+  const int32_t crop_left = read_or_missing(
+      snapshot ? snapshot->crop_left : std::nullopt, OH_MD_KEY_VIDEO_CROP_LEFT);
+  const int32_t crop_top = read_or_missing(
+      snapshot ? snapshot->crop_top : std::nullopt, OH_MD_KEY_VIDEO_CROP_TOP);
+  const int32_t crop_right =
+      read_or_missing(snapshot ? snapshot->crop_right : std::nullopt,
+                      OH_MD_KEY_VIDEO_CROP_RIGHT);
+  const int32_t crop_bottom =
+      read_or_missing(snapshot ? snapshot->crop_bottom : std::nullopt,
+                      OH_MD_KEY_VIDEO_CROP_BOTTOM);
+  gfx::Rect crop_rect;
+  if (crop_left >= 0 && crop_top >= 0 && crop_right >= crop_left &&
+      crop_bottom >= crop_top && crop_right < width && crop_bottom < height) {
+    crop_rect = gfx::Rect(crop_left, crop_top, crop_right - crop_left + 1,
+                          crop_bottom - crop_top + 1);
+  }
+
+  const int32_t raw_range = read_or_missing(
+      snapshot ? snapshot->range : std::nullopt, OH_MD_KEY_RANGE_FLAG);
+  const int32_t raw_primaries =
+      read_or_missing(snapshot ? snapshot->primaries : std::nullopt,
+                      OH_MD_KEY_COLOR_PRIMARIES);
+  const int32_t raw_transfer =
+      read_or_missing(snapshot ? snapshot->transfer : std::nullopt,
+                      OH_MD_KEY_TRANSFER_CHARACTERISTICS);
+  const int32_t raw_matrix =
+      read_or_missing(snapshot ? snapshot->matrix : std::nullopt,
+                      OH_MD_KEY_MATRIX_COEFFICIENTS);
+
+  const VideoColorSpace& container_cs = config_.color_space_info();
+  auto merged_primaries = container_cs.primaries();
+  if (raw_primaries >= 0) {
+    const auto p = VideoColorSpace::GetPrimaryID(raw_primaries);
+    if (p != VideoColorSpace::PrimaryID::INVALID &&
+        p != VideoColorSpace::PrimaryID::UNSPECIFIED) {
+      merged_primaries = p;
+    }
+  }
+  auto merged_transfer = container_cs.transfer();
+  if (raw_transfer >= 0) {
+    const auto t = VideoColorSpace::GetTransferID(raw_transfer);
+    if (t != VideoColorSpace::TransferID::INVALID &&
+        t != VideoColorSpace::TransferID::UNSPECIFIED) {
+      merged_transfer = t;
+    }
+  }
+  auto merged_matrix = container_cs.matrix();
+  if (raw_matrix >= 0) {
+    const auto m = VideoColorSpace::GetMatrixID(raw_matrix);
+    if (m != VideoColorSpace::MatrixID::INVALID &&
+        m != VideoColorSpace::MatrixID::UNSPECIFIED) {
+      merged_matrix = m;
+    }
+  }
+  const auto merged_range =
+      raw_range == 0
+          ? gfx::ColorSpace::RangeID::LIMITED
+          : (raw_range == 1 ? gfx::ColorSpace::RangeID::FULL
+                            : container_cs.range());
+  const VideoColorSpace merged_video_cs(merged_primaries, merged_transfer,
+                                        merged_matrix, merged_range);
+  gfx::ColorSpace color_space = merged_video_cs.ToGfxColorSpace();
+  if (!color_space.IsValid()) {
+    color_space = merged_video_cs.GuessGfxColorSpace();
+  }
   output_layout_ =
-      OutputLayout{width, height, stride, slice_height,
-                   output_color_space.IsValid()
-                       ? output_color_space
-                       : config_.color_space_info().ToGfxColorSpace()};
-  // Both paths use decoder output colorimetry when complete. Surface frames
-  // can additionally obtain more specific per-buffer color metadata.
-  // -1 is a key the decoder did not report; range 1 is full, 0 limited.
-  LOG(WARNING)
-      << "OHOS video decoder output: " << GetProfileName(config_.profile())
-      << ", pixel format "
-      << ReadIntOrMissing(format.get(), OH_MD_KEY_PIXEL_FORMAT) << ", range "
-      << ReadIntOrMissing(format.get(), OH_MD_KEY_RANGE_FLAG) << ", primaries "
-      << ReadIntOrMissing(format.get(), OH_MD_KEY_COLOR_PRIMARIES)
-      << ", transfer "
-      << ReadIntOrMissing(format.get(), OH_MD_KEY_TRANSFER_CHARACTERISTICS)
-      << ", matrix "
-      << ReadIntOrMissing(format.get(), OH_MD_KEY_MATRIX_COEFFICIENTS)
-      << "; surface color space " << output_layout_->color_space.ToString();
+      OutputLayout{width, height, stride, slice_height, crop_rect, color_space};
+  VLOG(1) << "OHOS video decoder output: " << GetProfileName(config_.profile())
+          << ", size " << width << "x" << height
+          << ", crop=" << crop_rect.ToString() << ", range=" << raw_range
+          << ", primaries=" << raw_primaries << ", transfer=" << raw_transfer
+          << ", matrix=" << raw_matrix
+          << "; color space " << output_layout_->color_space.ToString();
   return true;
+}
+
+gfx::Rect OhosVideoDecoder::ComputeVisibleRect(
+    const OutputLayout& layout) const {
+  const gfx::Size picture_size(layout.width, layout.height);
+  const gfx::Rect picture_bounds(picture_size);
+  if (!layout.crop_rect.IsEmpty() &&
+      picture_bounds.Contains(layout.crop_rect)) {
+    return layout.crop_rect;
+  }
+  if (!config_.visible_rect().IsEmpty() &&
+      picture_bounds.Contains(config_.visible_rect()) &&
+      (picture_size == config_.coded_size() ||
+       picture_size == config_.visible_rect().size())) {
+    return config_.visible_rect();
+  }
+  return picture_bounds;
 }
 
 scoped_refptr<VideoFrame> OhosVideoDecoder::CopyOutput(
@@ -1245,10 +1412,7 @@ scoped_refptr<VideoFrame> OhosVideoDecoder::CopyOutput(
     return nullptr;
   }
 
-  const gfx::Size visible_size(layout.width, layout.height);
-  const gfx::Rect visible_rect = visible_size == config_.coded_size()
-                                     ? config_.visible_rect()
-                                     : gfx::Rect(visible_size);
+  const gfx::Rect visible_rect = ComputeVisibleRect(layout);
   // CPU P010 is not supported by VideoResourceUpdater's software-frame
   // upload path. Convert to planar, low-bit-aligned I010 while copying the
   // decoder output. This preserves all ten bits and the original PQ/HLG
@@ -1356,9 +1520,9 @@ scoped_refptr<VideoFrame> OhosVideoDecoder::CopyOutput(
   }
   if (!buffer_frame_logged_) {
     buffer_frame_logged_ = true;
-    LOG(WARNING) << "OHOS video decoder: first buffer frame format="
-                 << VideoPixelFormatToString(frame_format)
-                 << " color_space=" << color_space.ToString();
+    VLOG(1) << "OHOS video decoder: first buffer frame format="
+            << VideoPixelFormatToString(frame_format)
+            << " color_space=" << color_space.ToString();
   }
   // MojoVideoDecoderService DCHECKs this for every frame it ships.
   frame->metadata().power_efficient = true;
@@ -1384,31 +1548,13 @@ void OhosVideoDecoder::RenderNextSurfaceOutput() {
     // If the optional capacity query fails, reserve one of the platform's
     // three default slots rather than assuming the old four-frame capacity.
     size_t max_acquired = kMaxSurfaceFramesInFlight;
-    {
-      // Diagnostic A/B control for native-buffer paths, including in-process
-      // Pad GL. Keep
-      // the production budget until sustained playback measurements justify a
-      // change. Never consume the producer's final slot or alter hidden policy.
-      const std::string budget_override =
-          base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-              "ohos-video-surface-max-acquired");
-      unsigned requested = 0;
-      if (!budget_override.empty()) {
-        if (base::StringToUint(budget_override, &requested) && requested >= 4 &&
-            requested <= 8) {
-          max_acquired = requested;
-        } else {
-          LOG(WARNING) << "OHOS video surface: invalid diagnostic frame budget";
-        }
-      }
-    }
     surface_frame_limit_ =
         surface_queue_size_ > 1
             ? std::min(max_acquired,
                        static_cast<size_t>(surface_queue_size_ - 1))
             : 2;
-    LOG(WARNING) << "OHOS video surface queue: capacity=" << surface_queue_size_
-                 << " max_acquired=" << surface_frame_limit_;
+    VLOG(1) << "OHOS video surface queue: capacity=" << surface_queue_size_
+            << " max_acquired=" << surface_frame_limit_;
   }
   const bool background = browser_sii_ && !ui::IsOhosApplicationVisible();
   if (background) {
@@ -1437,9 +1583,9 @@ void OhosVideoDecoder::RenderNextSurfaceOutput() {
   const size_t active_limit = background ? 0 : surface_frame_limit_;
   if (!surface_background_ || *surface_background_ != background) {
     surface_background_ = background;
-    LOG(WARNING) << "OHOS video surface queue policy: background=" << background
-                 << " limit=" << active_limit
-                 << " acquired=" << surface_frames_in_flight_;
+    VLOG(1) << "OHOS video surface queue policy: background=" << background
+            << " limit=" << active_limit
+            << " acquired=" << surface_frames_in_flight_;
   }
   if (surface_frames_in_flight_ >= active_limit) {
     TRACE_EVENT2("media", "OhosVideoDecoder::SurfaceBackpressure", "in_flight",
@@ -1452,6 +1598,7 @@ void OhosVideoDecoder::RenderNextSurfaceOutput() {
               surface_outputs_.size(), "background", background);
   rendered_output_ = std::move(surface_outputs_.front());
   surface_outputs_.pop_front();
+  PumpInput();
   const auto render_started = base::TimeTicks::Now();
   const auto render_result = OH_VideoDecoder_RenderOutputBuffer(
       codec_.get(), rendered_output_->index);
@@ -1502,11 +1649,15 @@ void OhosVideoDecoder::OnSurfacePresentationResumed(uint32_t generation) {
     return;
   }
   surface_resume_pending_ = false;
-  LOG(WARNING) << "OHOS video surface queue resume: acquired="
-               << surface_frames_in_flight_
-               << " queued_output=" << surface_outputs_.size()
-               << " waiting_surface=" << rendered_output_.has_value();
+  VLOG(1) << "OHOS video surface queue resume: acquired="
+          << surface_frames_in_flight_
+          << " queued_output=" << surface_outputs_.size()
+          << " waiting_surface=" << rendered_output_.has_value();
+  auto weak_this = weak_factory_.GetWeakPtr();
   RenderNextSurfaceOutput();
+  if (weak_this && generation == generation_) {
+    PumpInput();
+  }
 }
 
 void OhosVideoDecoder::OnSurfaceFrameAvailable(uint32_t generation) {
@@ -1585,6 +1736,16 @@ bool OhosVideoDecoder::TryProcessSurfaceFrame(uint32_t generation) {
     EnterErrorState("unsupported decoder NativeBuffer");
     return false;
   }
+  const gfx::Rect buffer_bounds(pixmap->GetBufferSize());
+  if (!buffer_bounds.Contains(output.visible_rect)) {
+    output.visible_rect.Intersect(buffer_bounds);
+    if (output.visible_rect.IsEmpty()) {
+      EnterErrorState("surface visible rect outside native allocation");
+      return false;
+    }
+    output.natural_size =
+        config_.aspect_ratio().GetNaturalSize(output.visible_rect);
+  }
   auto native_format = pixmap->GetSharedImageFormat();
   native_format.ClearPrefersExternalSampler();
   if (RequiresP010(config_.profile()) &&
@@ -1624,6 +1785,14 @@ void OhosVideoDecoder::ConvertBrowserFrame(
     gfx::GpuFenceHandle fence,
     SurfaceOutput output) {
   TRACE_EVENT0("media", "OhosVideoDecoder::ConvertBrowserFrame");
+  if (!pixmap || output.visible_rect.IsEmpty() ||
+      !gfx::Rect(pixmap->GetBufferSize()).Contains(output.visible_rect)) {
+    LOG(ERROR) << "OHOS video zero-copy: browser frame visible rect "
+               << output.visible_rect.ToString() << " exceeds allocation "
+               << (pixmap ? pixmap->GetBufferSize().ToString() : "null");
+    OnSurfaceFrameConverted(generation, nullptr);
+    return;
+  }
   int endpoints[2];
   if (!browser_sii_ || browser_sii_->IsLost() ||
       socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, endpoints)) {
@@ -1787,12 +1956,12 @@ void OhosVideoDecoder::OnSurfaceFrameConverted(
     return;
   }
   if (++surface_frame_count_ == 1) {
-    LOG(WARNING) << "OHOS video zero-copy: first SharedImage frame "
-                 << frame->coded_size().ToString()
-                 << " format=" << VideoPixelFormatToString(frame->format())
-                 << " color_space=" << frame->ColorSpace().ToString()
-                 << " hdr_metadata=" << !frame->hdr_metadata().IsEmpty()
-                 << "; CPU output copies=0";
+    VLOG(1) << "OHOS video zero-copy: first SharedImage frame "
+            << frame->coded_size().ToString()
+            << " format=" << VideoPixelFormatToString(frame->format())
+            << " color_space=" << frame->ColorSpace().ToString()
+            << " hdr_metadata=" << !frame->hdr_metadata().IsEmpty()
+            << "; CPU output copies=0";
   }
   auto weak_this = weak_factory_.GetWeakPtr();
   output_cb_.Run(std::move(frame));

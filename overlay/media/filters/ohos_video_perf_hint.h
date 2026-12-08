@@ -47,9 +47,17 @@ class ScopedOhosSoftwareDecodePerfHint {
   }
 
   void MaybeRefresh() {
-    if (active_) {
-      Controller::Get().MaybeRefresh();
+    if (!active_) {
+      return;
     }
+    const base::TimeTicks now = base::TimeTicks::Now();
+    constexpr base::TimeDelta kRefreshPollInterval = base::Seconds(5);
+    if (!last_refresh_check_.is_null() &&
+        now - last_refresh_check_ < kRefreshPollInterval) {
+      return;
+    }
+    last_refresh_check_ = now;
+    Controller::Get().MaybeRefresh();
   }
 
  private:
@@ -141,10 +149,17 @@ class ScopedOhosSoftwareDecodePerfHint {
       }
       const base::TimeTicks now = base::TimeTicks::Now();
       constexpr base::TimeDelta kLongHintMinInterval = base::Seconds(185);
-      if (!last_begin_.is_null() && now - last_begin_ < kLongHintMinInterval) {
-        return;
+      constexpr base::TimeDelta kFailureBackoff = base::Seconds(30);
+      if (begin) {
+        if (!last_begin_.is_null() && now - last_begin_ < kLongHintMinInterval) {
+          return;
+        }
+        if (!last_attempt_.is_null() && now - last_attempt_ < kFailureBackoff) {
+          return;
+        }
+        last_attempt_ = now;
       }
-      if (SendLocked(begin)) {
+      if (SendLocked(begin) && begin) {
         last_begin_ = now;
         hinted_ = true;
       }
@@ -185,9 +200,11 @@ class ScopedOhosSoftwareDecodePerfHint {
     int active_count_ GUARDED_BY(lock_) = 0;
     bool hinted_ GUARDED_BY(lock_) = false;
     base::TimeTicks last_begin_ GUARDED_BY(lock_);
+    base::TimeTicks last_attempt_ GUARDED_BY(lock_);
   };
 
   bool active_ = false;
+  base::TimeTicks last_refresh_check_;
 };
 
 }  // namespace media

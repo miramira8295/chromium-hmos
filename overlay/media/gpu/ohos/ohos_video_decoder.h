@@ -23,6 +23,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "gpu/config/gpu_driver_bug_workarounds.h"
 #include "media/base/callback_registry.h"
 #include "media/base/cdm_context.h"
 #include "media/base/decoder_buffer.h"
@@ -42,7 +43,8 @@ namespace media {
 
 class VideoFrame;
 using OhosGetSharedImageInterfaceCB = base::RepeatingCallback<void(
-    base::OnceCallback<void(scoped_refptr<gpu::SharedImageInterface>)>)>;
+    base::OnceCallback<void(scoped_refptr<gpu::SharedImageInterface>,
+                            gpu::GpuDriverBugWorkarounds)>)>;
 
 // AVCodecKit hardware decoding. Eligible streams use Surface -> SharedImage by
 // default, with Buffer mode as the compatibility fallback during initialization.
@@ -107,7 +109,30 @@ class MEDIA_GPU_EXPORT OhosVideoDecoder final : public VideoDecoder {
     int32_t height;
     int32_t stride;
     int32_t slice_height;
+    gfx::Rect crop_rect;
     gfx::ColorSpace color_space;
+  };
+
+  struct RawOutputLayoutSnapshot {
+    std::optional<int32_t> width;
+    std::optional<int32_t> height;
+    std::optional<int32_t> stride;
+    std::optional<int32_t> slice_height;
+    std::optional<int32_t> crop_left;
+    std::optional<int32_t> crop_top;
+    std::optional<int32_t> crop_right;
+    std::optional<int32_t> crop_bottom;
+    std::optional<int32_t> range;
+    std::optional<int32_t> primaries;
+    std::optional<int32_t> transfer;
+    std::optional<int32_t> matrix;
+    std::optional<int32_t> pixel_format;
+  };
+
+  enum class QueueResult {
+    kOk,
+    kNoKey,
+    kError,
   };
 
   struct SurfaceOutput {
@@ -147,14 +172,15 @@ class MEDIA_GPU_EXPORT OhosVideoDecoder final : public VideoDecoder {
                                      void* user_data);
 
   void OnCodecError(uint32_t generation, int32_t error_code);
-  void OnStreamChanged(uint32_t generation);
+  void OnStreamChanged(uint32_t generation, RawOutputLayoutSnapshot snapshot);
   void OnNeedInputBuffer(uint32_t generation, CodecBuffer input);
   void OnNewOutputBuffer(uint32_t generation, CodecBuffer output);
 
   void OnGpuInitialized(uint32_t generation, InitCB init_cb, bool supported);
   void OnBrowserGpuInitialized(uint32_t generation,
                                InitCB init_cb,
-                               scoped_refptr<gpu::SharedImageInterface> sii);
+                               scoped_refptr<gpu::SharedImageInterface> sii,
+                               gpu::GpuDriverBugWorkarounds workarounds);
   void OnBrowserFrameMetadataReady(uint32_t generation,
                                    uint64_t ordinal,
                                    scoped_refptr<VideoFrame> frame);
@@ -191,8 +217,9 @@ class MEDIA_GPU_EXPORT OhosVideoDecoder final : public VideoDecoder {
   bool FlushAndRestartCodec();
   void PumpInput();
   void OnCdmEvent(CdmContext::Event event);
-  bool QueueInput(const CodecBuffer& input, const DecoderBuffer& buffer);
-  bool UpdateOutputLayout();
+  QueueResult QueueInput(const CodecBuffer& input, const DecoderBuffer& buffer);
+  bool UpdateOutputLayout(const RawOutputLayoutSnapshot* snapshot = nullptr);
+  gfx::Rect ComputeVisibleRect(const OutputLayout& layout) const;
   scoped_refptr<VideoFrame> CopyOutput(OH_AVBuffer* buffer,
                                        const OH_AVCodecBufferAttr& attr);
   void OnDrainComplete();
@@ -207,7 +234,7 @@ class MEDIA_GPU_EXPORT OhosVideoDecoder final : public VideoDecoder {
   const scoped_refptr<OhosVideoFrameConverter> frame_converter_;
 
   const OhosGetSharedImageInterfaceCB get_browser_sii_;
-  const bool allow_webgpu_native_video_;
+  bool allow_webgpu_native_video_;
   scoped_refptr<gpu::SharedImageInterface> browser_sii_;
   State state_ = State::kUninitialized;
   VideoDecoderConfig config_;

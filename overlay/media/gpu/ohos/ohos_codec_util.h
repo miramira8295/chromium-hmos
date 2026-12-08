@@ -16,6 +16,7 @@
 #include "media/base/supported_audio_decoder_config.h"
 #include "media/base/supported_video_decoder_config.h"
 #include "media/base/video_codecs.h"
+#include "media/base/video_color_space.h"
 #include "media/gpu/media_gpu_export.h"
 #include "media/video/video_encode_accelerator.h"
 
@@ -69,6 +70,11 @@ GetOhosSupportedAudioDecoderConfigs();
 // Encoder profiles the hardware can produce. H.264 only.
 MEDIA_GPU_EXPORT VideoEncodeAccelerator::SupportedProfiles
 GetOhosSupportedEncoderProfiles();
+
+// Applies known CICP colorimetry fields (primaries, transfer, matrix, range)
+// to an AVCodecKit format. Unspecified/invalid fields are left unset.
+MEDIA_GPU_EXPORT void SetOhosColorimetry(OH_AVFormat* format,
+                                         const VideoColorSpace& color_space);
 
 }  // namespace media
 
