@@ -390,8 +390,8 @@ export struct WebWindow {
       );
       this.executePendingBrowserCommand();
       this.executePendingAuxiliaryDismiss();
-      this.nativeContext.OnSurfaceCreated();
       this.notifyWindowId();
+      this.nativeContext.OnSurfaceCreated();
       this.nativeContext.OnThemeFontChanged(this.themeFontId);
       this.nativeContext.OnVisibilityChanged(this.isHostVisible());
       this.nativeContext.OnFocusChanged(this.isHostVisible());

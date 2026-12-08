@@ -320,6 +320,21 @@ void ApplyOhosDisplayBrightness(gfx::DisplayColorSpaces& spaces) {
     spaces.SetSDRMaxLuminanceNits(color.white_millinits / 1000.f);
     spaces.SetHDRMaxLuminanceRelative(
         static_cast<float>(color.peak_millinits) / color.white_millinits);
+    return;
+  }
+  auto* command = base::CommandLine::ForCurrentProcess();
+  uint32_t white_millinits = 0;
+  uint32_t peak_millinits = 0;
+  if (base::StringToUint(
+          command->GetSwitchValueASCII("ohos-hdr-white-millinits"),
+          &white_millinits) &&
+      base::StringToUint(
+          command->GetSwitchValueASCII("ohos-hdr-peak-millinits"),
+          &peak_millinits) &&
+      white_millinits > 0 && peak_millinits >= white_millinits) {
+    spaces.SetSDRMaxLuminanceNits(white_millinits / 1000.f);
+    spaces.SetHDRMaxLuminanceRelative(
+        static_cast<float>(peak_millinits) / white_millinits);
   }
 }
 bool OhosDynamicOutputLuminance() {
