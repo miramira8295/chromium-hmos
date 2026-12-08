@@ -196,6 +196,7 @@ else
       # unstack them first so its idempotence check sees the prerequisite tree.
       retire_incremental_patch "${repo_root}/patches/ohos-media-zerocopy-fixes-158.patch"
       retire_incremental_patch "${repo_root}/patches/ohos-dawn-backend-fixes-158.patch"
+      retire_incremental_patch "${repo_root}/patches/ohos-display-compositing-gpu-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-vulkan-gl-zero-copy-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-skia-fixes-158.patch" \
         "${src}/third_party/skia"
@@ -210,6 +211,7 @@ else
       apply_incremental_patch "${repo_root}/patches/ohos-video-capture-in-process-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-media-system-permission-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-media-facing-mode-158.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-display-compositing-gpu-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-webrtc-capture-fixes-158.patch" \
         "${src}/third_party/webrtc"
     fi

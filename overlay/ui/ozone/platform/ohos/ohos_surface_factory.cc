@@ -201,7 +201,8 @@ EGLConfig ChooseTenBitWindowConfig(EGLDisplay display) {
   return chosen;
 }
 
-class OhosNativeViewGLSurfaceEGL final : public gl::NativeViewGLSurfaceEGL {
+class OhosNativeViewGLSurfaceEGL final : public gl::NativeViewGLSurfaceEGL,
+                                         public OhosGlOutputColorClient {
  public:
   OhosNativeViewGLSurfaceEGL(gl::GLDisplayEGL* display,
                              gfx::AcceleratedWidget widget,
@@ -215,22 +216,30 @@ class OhosNativeViewGLSurfaceEGL final : public gl::NativeViewGLSurfaceEGL {
         hdr_panel_(!sdr_output_ && OhosDisplaySupportsHdr()),
         // Whether the window has alpha is only known at the first Resize;
         // until then, a popup is the window that draws it.
-        ten_bit_((hdr_panel_ ||
-                  (angle_vulkan_ &&
-                   !base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-sdr-output") &&
-                   GetOhosRequestedOutputColor().mode != OhosOutputMode::kSdr8)) &&
-                 !IsOhosAnchoredWindow(widget)) {
-    HoldWindow(window);
+        ten_bit_eligible_((hdr_panel_ ||
+                           (angle_vulkan_ &&
+                            !base::CommandLine::ForCurrentProcess()->HasSwitch("ohos-sdr-output") &&
+                            GetOhosRequestedOutputColor().mode != OhosOutputMode::kSdr8)) &&
+                          !IsOhosAnchoredWindow(widget)),
+        ten_bit_(ten_bit_eligible_) {
+    HoldWindow(window, /*already_referenced=*/true);
+    RegisterOhosGlOutputColorClient(static_cast<gl::GLSurface*>(this), this);
   }
 
   // The EGL surface goes first, then the window it was made on.
   ~OhosNativeViewGLSurfaceEGL() override {
+    RegisterOhosGlOutputColorClient(static_cast<gl::GLSurface*>(this), nullptr);
     if (angle_vulkan_) {
       ReportOhosWsiOutputCapabilities(widget_, false, false);
       SetOhosEglOutputColorSpaces(static_cast<const gl::GLSurface*>(this), std::nullopt);
     }
     Destroy();
     HoldWindow(0);
+  }
+
+  void InitializeOutputColor(bool requires_alpha) override {}
+  void SetReshapeOutputColor(const OhosOutputColor& color) override {
+    reshape_color_ = color;
   }
 
   // On an HDR panel the screen tells the compositor an opaque window is
@@ -341,12 +350,14 @@ class OhosNativeViewGLSurfaceEGL final : public gl::NativeViewGLSurfaceEGL {
   }
 
   bool InitializeNativeWindow() override {
-    std::optional<OhosNativeSurface> surface = GetOhosNativeSurface(widget_);
+    std::optional<OhosNativeSurface> surface =
+        AcquireOhosNativeSurfaceForPhoneGpu(widget_);
     if (!surface || !surface->window) {
       return false;
     }
     const EGLNativeWindowType window =
         reinterpret_cast<EGLNativeWindowType>(surface->window);
+    HoldWindow(window, /*already_referenced=*/true);
     if (window != window_) {
       tagged_pq_.reset();
       tagged_color_.reset();
@@ -361,10 +372,20 @@ class OhosNativeViewGLSurfaceEGL final : public gl::NativeViewGLSurfaceEGL {
               float scale_factor,
               const gfx::ColorSpace& color_space,
               bool has_alpha) override {
+    const std::optional<OhosOutputColor> reshape_color =
+        std::exchange(reshape_color_, std::nullopt);
     const WindowRefreshResult refresh = RefreshNativeWindow();
     if (refresh == WindowRefreshResult::kUnavailable) {
-      // The shell took the window away; keep the size until it is back.
+      // The shell took the window away; remember the requested size until it
+      // comes back so Recreate() uses current dimensions.
+      size_ = size;
       return true;
+    }
+    const bool ten_bit = ten_bit_eligible_ && !has_alpha && !ten_bit_unavailable_;
+    const bool config_changed = ten_bit != ten_bit_;
+    if (config_changed) {
+      ten_bit_ = ten_bit;
+      config_ = nullptr;
     }
     bool color_changed = false;
     if (angle_vulkan_) {
@@ -375,10 +396,13 @@ class OhosNativeViewGLSurfaceEGL final : public gl::NativeViewGLSurfaceEGL {
           FailEglOutput("unverified HDR EGL reshape");
           return false;
         }
-        next = hdr_color_;
-        if (OhosDynamicOutputLuminance()) {
+        next = reshape_color.value_or(hdr_color_);
+        if (next.mode != OhosOutputMode::kHdr10 &&
+            OhosDynamicOutputLuminance()) {
           if (auto brightness = GetOhosDisplayBrightness())
             next = OhosContentOutputColor(*brightness);
+          else
+            next = hdr_color_;
         }
       } else if (color_space.GetPrimaryID() ==
                  gfx::ColorSpace::PrimaryID::P3) {
@@ -407,13 +431,6 @@ class OhosNativeViewGLSurfaceEGL final : public gl::NativeViewGLSurfaceEGL {
       pq_output_ = color_space.GetTransferID() ==
                    gfx::ColorSpace::TransferID::PQ;
     }
-    const bool ten_bit = (angle_vulkan_ ? ten_bit_ : hdr_panel_) &&
-                         !has_alpha && !ten_bit_unavailable_;
-    const bool config_changed = ten_bit != ten_bit_;
-    if (config_changed) {
-      ten_bit_ = ten_bit;
-      config_ = nullptr;
-    }
     if (refresh == WindowRefreshResult::kChanged || config_changed ||
         color_changed) {
       size_ = size;
@@ -422,7 +439,6 @@ class OhosNativeViewGLSurfaceEGL final : public gl::NativeViewGLSurfaceEGL {
           FailEglOutput("EGL recreation or make-current failed");
         return false;
       }
-      HoldWindow(window_);
       return true;
     }
     if (!TagNativeWindowColorSpace())
@@ -436,9 +452,16 @@ class OhosNativeViewGLSurfaceEGL final : public gl::NativeViewGLSurfaceEGL {
     if (WindowGone()) {
       return DropFrame(std::move(callback));
     }
-    if (!RefreshAndRecreateNativeWindow()) {
+    bool recreated = false;
+    if (!RefreshAndRecreateNativeWindow(&recreated)) {
       std::move(callback).Run(gfx::PresentationFeedback::Failure());
       return gfx::SwapResult::SWAP_FAILED;
+    }
+    if (recreated) {
+      // Surface was replaced after BeginPaint; ask Viz to redraw on the new
+      // surface instead of swapping unrendered garbage.
+      std::move(callback).Run(gfx::PresentationFeedback::Failure());
+      return gfx::SwapResult::SWAP_NAK_RECREATE_BUFFERS;
     }
     const auto result = gl::NativeViewGLSurfaceEGL::SwapBuffers(
         std::move(callback), std::move(data));
@@ -456,9 +479,14 @@ class OhosNativeViewGLSurfaceEGL final : public gl::NativeViewGLSurfaceEGL {
     if (WindowGone()) {
       return DropFrame(std::move(callback));
     }
-    if (!RefreshAndRecreateNativeWindow()) {
+    bool recreated = false;
+    if (!RefreshAndRecreateNativeWindow(&recreated)) {
       std::move(callback).Run(gfx::PresentationFeedback::Failure());
       return gfx::SwapResult::SWAP_FAILED;
+    }
+    if (recreated) {
+      std::move(callback).Run(gfx::PresentationFeedback::Failure());
+      return gfx::SwapResult::SWAP_NAK_RECREATE_BUFFERS;
     }
     const auto result = gl::NativeViewGLSurfaceEGL::PostSubBuffer(
         x, y, width, height, std::move(callback), std::move(data));
@@ -485,7 +513,7 @@ class OhosNativeViewGLSurfaceEGL final : public gl::NativeViewGLSurfaceEGL {
     gfx::DisplayColorSpaces spaces(gfx::ColorSpace::CreateSRGB());
     spaces.SetOutputFormats(format, format);
     spaces.SetHDRMaxLuminanceRelative(1.f);
-    if (hdr_capable_) {
+    if (ten_bit_ && hdr_capable_) {
       spaces.SetSDRMaxLuminanceNits(hdr_color_.white_millinits / 1000.f);
       spaces.SetHDRMaxLuminanceRelative(
           static_cast<float>(hdr_color_.peak_millinits) /
@@ -494,7 +522,7 @@ class OhosNativeViewGLSurfaceEGL final : public gl::NativeViewGLSurfaceEGL {
         spaces.SetOutputColorSpaceAndFormat(gfx::ContentColorUsage::kHDR,
             alpha, gfx::ColorSpace::CreateHDR10(), format);
     }
-    if (p3_capable_) {
+    if (ten_bit_ && p3_capable_) {
       const auto p3 = gfx::ColorSpace::CreateDisplayP3D65();
       for (bool alpha : {false, true})
         spaces.SetOutputColorSpaceAndFormat(
@@ -580,7 +608,8 @@ class OhosNativeViewGLSurfaceEGL final : public gl::NativeViewGLSurfaceEGL {
   std::optional<int32_t> original_format_;
 
   WindowRefreshResult RefreshNativeWindow() {
-    std::optional<OhosNativeSurface> surface = GetOhosNativeSurface(widget_);
+    std::optional<OhosNativeSurface> surface =
+        AcquireOhosNativeSurfaceForPhoneGpu(widget_);
     if (!surface || !surface->window) {
       return WindowRefreshResult::kUnavailable;
     }
@@ -588,9 +617,11 @@ class OhosNativeViewGLSurfaceEGL final : public gl::NativeViewGLSurfaceEGL {
     const EGLNativeWindowType next_window =
         reinterpret_cast<EGLNativeWindowType>(surface->window);
     if (next_window == window_) {
+      OH_NativeWindow_NativeObjectUnreference(surface->window);
       return WindowRefreshResult::kUnchanged;
     }
 
+    HoldWindow(next_window, /*already_referenced=*/true);
     window_ = next_window;
     tagged_pq_.reset();
     tagged_color_.reset();
@@ -604,7 +635,8 @@ class OhosNativeViewGLSurfaceEGL final : public gl::NativeViewGLSurfaceEGL {
     return WindowRefreshResult::kChanged;
   }
 
-  bool RefreshAndRecreateNativeWindow() {
+  bool RefreshAndRecreateNativeWindow(bool* recreated) {
+    *recreated = false;
     const WindowRefreshResult refresh = RefreshNativeWindow();
     if (refresh == WindowRefreshResult::kUnavailable) {
       return false;
@@ -615,7 +647,7 @@ class OhosNativeViewGLSurfaceEGL final : public gl::NativeViewGLSurfaceEGL {
           FailEglOutput("EGL recreation or make-current failed");
         return false;
       }
-      HoldWindow(window_);
+      *recreated = true;
     }
     return true;
   }
@@ -635,14 +667,18 @@ class OhosNativeViewGLSurfaceEGL final : public gl::NativeViewGLSurfaceEGL {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(std::move(callback),
                                   gfx::PresentationFeedback::Failure()));
-    return gfx::SwapResult::SWAP_ACK;
+    return gfx::SwapResult::SWAP_NAK_RECREATE_BUFFERS;
   }
 
   // Keeps the window the EGL surface is made on alive while the surface is:
   // the shell's XComponent releases it when it goes, and drawing to a freed
   // window is the driver's to get wrong.
-  void HoldWindow(EGLNativeWindowType window) {
+  void HoldWindow(EGLNativeWindowType window, bool already_referenced = false) {
     if (held_window_ == window) {
+      if (already_referenced && window) {
+        OH_NativeWindow_NativeObjectUnreference(
+            reinterpret_cast<void*>(window));
+      }
       return;
     }
     if (held_window_) {
@@ -650,7 +686,7 @@ class OhosNativeViewGLSurfaceEGL final : public gl::NativeViewGLSurfaceEGL {
           reinterpret_cast<void*>(held_window_));
     }
     held_window_ = window;
-    if (held_window_) {
+    if (held_window_ && !already_referenced) {
       OH_NativeWindow_NativeObjectReference(
           reinterpret_cast<void*>(held_window_));
     }
@@ -666,10 +702,12 @@ class OhosNativeViewGLSurfaceEGL final : public gl::NativeViewGLSurfaceEGL {
   bool hdr_capable_ = false;
   OhosOutputColor output_color_;
   OhosOutputColor hdr_color_;
+  std::optional<OhosOutputColor> reshape_color_;
   std::optional<OhosOutputColor> tagged_color_;
   OhosHdrDisplayGuard hdr_guard_;
   const bool sdr_output_;
   const bool hdr_panel_;
+  const bool ten_bit_eligible_;
   bool ten_bit_;
   // The driver had no 10-bit window config, or could not make a window from
   // it; asking again on every resize would recreate the surface each time.
@@ -943,15 +981,25 @@ class OhosPhoneGpuGLSurface final : public gl::PbufferGLSurfaceEGL,
     base::TimeTicks timebase;
     base::TimeDelta interval;
     GetOhosPhoneGpuTiming(widget_, &timebase, &interval);
-    // Submission acknowledgment, not a measured display timestamp. Do not set
-    // HWCompletion/VSync flags or invent a fixed 16 ms display interval.
-    const auto feedback =
-        result == phone_gpu::Result::kPresented
-            ? gfx::PresentationFeedback(base::TimeTicks::Now(), interval, 0)
-            : gfx::PresentationFeedback::Failure();
+    gfx::PresentationFeedback feedback = gfx::PresentationFeedback::Failure();
+    if (result == phone_gpu::Result::kPresented) {
+      const base::TimeTicks now = base::TimeTicks::Now();
+      if (!timebase.is_null() && interval.is_positive()) {
+        feedback = gfx::PresentationFeedback(
+            now.SnappedToNextTick(timebase, interval), interval,
+            gfx::PresentationFeedback::kVSync |
+                gfx::PresentationFeedback::kHWClock);
+      } else {
+        feedback = gfx::PresentationFeedback(now, interval, 0);
+      }
+    }
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(std::move(callback), feedback));
-    return failed_ ? gfx::SwapResult::SWAP_FAILED : gfx::SwapResult::SWAP_ACK;
+    if (failed_)
+      return gfx::SwapResult::SWAP_FAILED;
+    return result == phone_gpu::Result::kPresented
+               ? gfx::SwapResult::SWAP_ACK
+               : gfx::SwapResult::SWAP_NAK_RECREATE_BUFFERS;
   }
   void Destroy() override {
     RegisterOhosGlOutputColorClient(static_cast<gl::GLSurface*>(this), nullptr);
@@ -1110,6 +1158,14 @@ class OhosPhoneGpuGLSurface final : public gl::PbufferGLSurfaceEGL,
     base::ScopedClosureRunner disarm(base::BindOnce(
         &base::Watchdog::Disarm, base::Unretained(import_watchdog_.get())));
     const uint64_t lease = message.packet.lease;
+    if (color_generation_ &&
+        message.packet.color == color_ &&
+        message.packet.color_generation > color_generation_) {
+      // Browser rebound the same color contract after XComponent recreation.
+      ClearImports();
+      color_generation_ = message.packet.color_generation;
+    }
+    while (glGetError() != GL_NO_ERROR) {}
     const uint32_t key = message.packet.prefix[0];
     const bool first_import = !imports_.contains(key);
     if (first_import) {
@@ -1174,6 +1230,21 @@ class OhosPhoneGpuGLSurface final : public gl::PbufferGLSurfaceEGL,
       }
     }
     if (!ok) {
+      if (first_import) {
+        auto failed_it = imports_.find(key);
+        if (failed_it != imports_.end()) {
+          if (failed_it->second.texture)
+            glDeleteTextures(1, &failed_it->second.texture);
+          if (failed_it->second.image != EGL_NO_IMAGE_KHR)
+            eglDestroyImageKHR(display, failed_it->second.image);
+          if (failed_it->second.window_buffer)
+            OH_NativeWindow_DestroyNativeWindowBuffer(
+                failed_it->second.window_buffer);
+          if (failed_it->second.native)
+            OH_NativeBuffer_Unreference(failed_it->second.native);
+          imports_.erase(failed_it);
+        }
+      }
       // No drawing into the leased allocation has occurred yet.
       CancelOhosPhoneGpuBuffer(widget_, lease);
       sharing_disabled_ = true;
@@ -1246,6 +1317,7 @@ class OhosPhoneGpuGLSurface final : public gl::PbufferGLSurfaceEGL,
         glPixelStorei(GL_PACK_SKIP_ROWS, 0);
         glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
       }
+      while (glGetError() != GL_NO_ERROR) {}
       glBindFramebufferEXT(es3 ? GL_READ_FRAMEBUFFER : GL_FRAMEBUFFER, fbo_);
       glPixelStorei(GL_PACK_ALIGNMENT, 4);
       glReadPixels(0, 0, frame.width, frame.height, GL_RGBA, GL_UNSIGNED_BYTE,
@@ -1314,11 +1386,11 @@ class GLOzoneEGLOhos : public GLOzoneEGL {
           base::MakeRefCounted<OhosPhoneGpuGLSurface>(
               display->GetAs<gl::GLDisplayEGL>(), widget));
     }
-    std::optional<OhosNativeSurface> surface = GetOhosNativeSurface(widget);
+    std::optional<OhosNativeSurface> surface =
+        AcquireOhosNativeSurfaceForPhoneGpu(widget);
     if ((!surface || !surface->window) &&
         IsOhosNativeSurfaceExpected(widget)) {
-      surface =
-          WaitForOhosNativeSurface(widget, kNativeSurfaceWaitTimeout);
+      surface = WaitAndAcquireOhosNativeSurface(widget, kNativeSurfaceWaitTimeout);
     }
     if (!surface || !surface->window) {
       if (IsOhosAnchoredWindow(widget) || IsOhosNativeSurfaceExpected(widget)) {
@@ -1517,6 +1589,10 @@ class VideoVulkanImplementation : public gpu::VulkanImplementationOhos {
 class PhoneVulkanImplementation final : public VideoVulkanImplementation {
  public:
   PhoneVulkanImplementation() : VideoVulkanImplementation(true, {}, {}) {}
+  bool InitializeVulkanInstance(bool /*using_surface*/) override {
+    return VideoVulkanImplementation::InitializeVulkanInstance(
+        /*using_surface=*/false);
+  }
   std::vector<const char*> GetRequiredDeviceExtensions() override {
     // Phone Skia presents through shared OH_NativeBuffers, never WSI swapchain.
     return {

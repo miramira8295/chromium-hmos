@@ -241,13 +241,39 @@ class NativeWindowRegistry {
       }
     }
 
-    for (auto& [component_id, record] : surfaces_) {
-      if (record.widget == gfx::kNullAcceleratedWidget &&
-          record.surface.window) {
+    auto match_targeted = [&](bool exact_only) -> std::optional<OhosNativeSurface> {
+      for (auto& [component_id, record] : surfaces_) {
+        if (record.widget != gfx::kNullAcceleratedWidget ||
+            !record.surface.window) {
+          continue;
+        }
+        std::optional<gfx::AcceleratedWidget> target =
+            ParsePwaSurfaceWidget(component_id);
+        if (!target) {
+          target = ParseBrowserSurfaceWidget(component_id);
+        }
+        if (!target) {
+          target = ParseAuxiliarySurfaceWidget(component_id);
+        }
+        if (exact_only) {
+          if (!target || *target != widget) {
+            continue;
+          }
+        } else if (target.has_value()) {
+          // Never steal a surface targeted at another closing/pending widget.
+          continue;
+        }
         record.widget = widget;
         widget_bindings_[widget] = component_id;
         return record.surface;
       }
+      return std::nullopt;
+    };
+    if (auto exact = match_targeted(/*exact_only=*/true)) {
+      return exact;
+    }
+    if (auto untargeted = match_targeted(/*exact_only=*/false)) {
+      return untargeted;
     }
 
     if (!std::ranges::contains(pending_widgets_, widget)) {
@@ -272,6 +298,7 @@ class NativeWindowRegistry {
     std::erase(pending_widgets_, widget);
     expected_native_surfaces_.erase(widget);
     bounds_callbacks_.erase(widget);
+    surface_available_.Broadcast();
   }
 
   std::optional<OhosNativeSurface> Get(gfx::AcceleratedWidget widget,
@@ -314,7 +341,8 @@ class NativeWindowRegistry {
 
   std::optional<OhosNativeSurface> WaitForSurface(
       gfx::AcceleratedWidget widget,
-      base::TimeDelta timeout) {
+      base::TimeDelta timeout,
+      bool take_reference = false) {
     base::AutoLock lock(lock_);
     if (!expected_native_surfaces_.contains(widget)) {
       return std::nullopt;
@@ -322,10 +350,18 @@ class NativeWindowRegistry {
 
     const base::TimeTicks deadline = base::TimeTicks::Now() + timeout;
     while (true) {
+      if (!expected_native_surfaces_.contains(widget)) {
+        return std::nullopt;
+      }
       auto binding = widget_bindings_.find(widget);
       if (binding != widget_bindings_.end()) {
         auto surface = surfaces_.find(binding->second);
         if (surface != surfaces_.end() && surface->second.surface.window) {
+          if (take_reference &&
+              OH_NativeWindow_NativeObjectReference(
+                  surface->second.surface.window) != 0) {
+            return std::nullopt;
+          }
           return surface->second.surface;
         }
       }
@@ -829,7 +865,11 @@ class NativeWindowRegistry {
       if (binding != widget_bindings_.end()) {
         auto surface = surfaces_.find(binding->second);
         if (surface != surfaces_.end()) {
-          state.window = surface->second.surface.window;
+          void* window = surface->second.surface.window;
+          if (window && OH_NativeWindow_NativeObjectReference(window) != 0) {
+            window = nullptr;
+          }
+          state.window = window;
           state.bounds = surface->second.surface.bounds;
           state.density = surface->second.surface.density;
         }
@@ -973,6 +1013,15 @@ std::optional<OhosNativeSurface> WaitForOhosNativeSurface(
     return WaitForOhosGpuChildSurface(widget, timeout);
   }
   return GetRegistry().WaitForSurface(widget, timeout);
+}
+
+std::optional<OhosNativeSurface> WaitAndAcquireOhosNativeSurface(
+    gfx::AcceleratedWidget widget,
+    base::TimeDelta timeout) {
+  if (IsOhosGpuChildProcess()) {
+    return WaitAndAcquireOhosGpuChildSurface(widget, timeout);
+  }
+  return GetRegistry().WaitForSurface(widget, timeout, /*take_reference=*/true);
 }
 
 std::vector<OhosGpuChildWidgetState> SnapshotOhosSurfacesForGpuChild() {
@@ -1120,6 +1169,11 @@ void SetOhosLogicalWindowCloseCallback(
 
 namespace {
 
+base::Lock& GpuContextLostCallbackLock() {
+  static base::NoDestructor<base::Lock> lock;
+  return *lock;
+}
+
 OhosGpuContextLostCallback& GpuContextLostCallback() {
   static base::NoDestructor<OhosGpuContextLostCallback> callback;
   return *callback;
@@ -1128,13 +1182,18 @@ OhosGpuContextLostCallback& GpuContextLostCallback() {
 }  // namespace
 
 void SetOhosGpuContextLostCallback(OhosGpuContextLostCallback callback) {
+  base::AutoLock lock(GpuContextLostCallbackLock());
   GpuContextLostCallback() = std::move(callback);
 }
 
 void NotifyOhosGpuContextLost(bool recovered) {
   // Called on whichever thread noticed the loss. The callback is the one
   // that knows where it has to run, and posts itself there.
-  const OhosGpuContextLostCallback& callback = GpuContextLostCallback();
+  OhosGpuContextLostCallback callback;
+  {
+    base::AutoLock lock(GpuContextLostCallbackLock());
+    callback = GpuContextLostCallback();
+  }
   if (callback.is_null()) {
     return;
   }

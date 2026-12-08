@@ -75,6 +75,9 @@ bool IsOhosGpuChildAnchored(gfx::AcceleratedWidget widget);
 std::optional<OhosNativeSurface> WaitForOhosGpuChildSurface(
     gfx::AcceleratedWidget widget,
     base::TimeDelta timeout);
+std::optional<OhosNativeSurface> WaitAndAcquireOhosGpuChildSurface(
+    gfx::AcceleratedWidget widget,
+    base::TimeDelta timeout);
 int32_t GetOhosGpuChildApplicationWindowId(gfx::AcceleratedWidget widget);
 
 // GPU process entry points, called from the child library's exports.

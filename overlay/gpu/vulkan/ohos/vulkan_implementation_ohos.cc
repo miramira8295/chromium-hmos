@@ -33,29 +33,35 @@ VulkanImplementationOhos::VulkanImplementationOhos(
 VulkanImplementationOhos::~VulkanImplementationOhos() = default;
 
 bool VulkanImplementationOhos::InitializeVulkanInstance(bool using_surface) {
-  DCHECK(using_surface);
-  std::vector<const char*> required_extensions = {
-      VK_KHR_SURFACE_EXTENSION_NAME, "VK_OHOS_surface"};
+  std::vector<const char*> required_extensions;
+  if (using_surface) {
+    required_extensions.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
+    required_extensions.push_back("VK_OHOS_surface");
+  }
   // Said at ERROR either way: when Vulkan was asked for and this fails,
   // Chromium falls back to GL quietly, and the reason is otherwise lost.
   if (!vulkan_instance_.BindUnassignedFunctionPointers(
           base::FilePath("libvulkan.so")))
     return false;
-  uint32_t count = 0;
   bool extended_colors = false;
-  if (vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr) ==
-      VK_SUCCESS) {
-    std::vector<VkExtensionProperties> extensions(count);
-    if (vkEnumerateInstanceExtensionProperties(
-            nullptr, &count, extensions.data()) == VK_SUCCESS) {
-      for (const auto& extension : extensions)
-        extended_colors |=
-            std::strcmp(extension.extensionName,
-                        VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME) == 0;
+  if (using_surface) {
+    uint32_t count = 0;
+    if (vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr) ==
+        VK_SUCCESS) {
+      std::vector<VkExtensionProperties> extensions(count);
+      if (vkEnumerateInstanceExtensionProperties(
+              nullptr, &count, extensions.data()) == VK_SUCCESS) {
+        for (const auto& extension : extensions)
+          extended_colors |=
+              std::strcmp(extension.extensionName,
+                          VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME) == 0;
+      }
+    }
+    if (extended_colors) {
+      required_extensions.push_back(
+          VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
     }
   }
-  if (extended_colors)
-    required_extensions.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
   LOG(WARNING) << "OHOS Vulkan: creating instance; requested_layers=0 "
                << "swapchain_colorspace=" << extended_colors;
   // Initialize's third argument is required LAYERS, not optional extensions.
@@ -134,6 +140,7 @@ std::unique_ptr<VulkanSurface> VulkanImplementationOhos::CreateViewSurface(
   auto vulkan_surface = std::make_unique<VulkanSurface>(
       instance, window, surface, /*acquire_next_image_timeout_ns=*/UINT64_MAX,
       create_vsync_provider_ ? create_vsync_provider_.Run(window) : nullptr);
+  vulkan_surface->SetOhosNativeWindow(window_handle.window);
   vulkan_surface->SetOhosWindowRelease(release_window.Release());
   return vulkan_surface;
 }

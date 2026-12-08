@@ -640,9 +640,12 @@ class OhosNativePixmap : public gfx::NativePixmap {
       handle.ohos_buffer_prefix.assign(packet.prefix.begin(), packet.prefix.end());
       handle.ohos_buffer_tail.assign(packet.tail.begin(),
                                      packet.tail.begin() + packet.tail_bytes);
-      for (int fd : message.fds)
+      for (int fd : message.fds) {
+        HANDLE_EINTR(fcntl(fd, F_SETFD, FD_CLOEXEC));
         handle.ohos_buffer_fds.emplace_back(fd);
+      }
       message.fds.clear();
+      handle.supports_zero_copy_webgpu_import = true;
     }
     for (const PlaneLayout& plane : planes_) {
       base::ScopedFD fd(HANDLE_EINTR(fcntl(fd_, F_DUPFD_CLOEXEC, 0)));
@@ -1256,6 +1259,7 @@ gfx::NativePixmapHandle ExportOhosVideoNativePixmap(
     int fd = -1;
     if (OH_IPCParcel_ReadFileDescriptor(parcel.get(), &fd) || fd < 0)
       return {};
+    HANDLE_EINTR(fcntl(fd, F_SETFD, FD_CLOEXEC));
     handle.ohos_buffer_fds.emplace_back(fd);
   }
   int remaining = OH_IPCParcel_GetReadableBytes(parcel.get());
