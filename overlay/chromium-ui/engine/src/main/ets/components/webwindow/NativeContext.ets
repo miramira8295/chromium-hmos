@@ -725,6 +725,8 @@ export interface BrowserCommandPayload {
   granted?: string[] | boolean;
   denied?: string[];
   location?: 'allowed' | 'denied' | 'notDetermined';
+  camera?: 'allowed' | 'denied' | 'notDetermined';
+  microphone?: 'allowed' | 'denied' | 'notDetermined';
   presentation?: 'popup' | 'sheet';
   anchorX?: number;
   anchorY?: number;

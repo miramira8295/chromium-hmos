@@ -206,6 +206,9 @@ else
       apply_incremental_patch "${repo_root}/patches/ohos-media-zerocopy-fixes-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-media-codec-fixes-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-media-audio-fixes-158.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-media-capture-fixes-158.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-webrtc-capture-fixes-158.patch" \
+        "${src}/third_party/webrtc"
     fi
     bash "${repo_root}/scripts/setup-adblock-rust.sh" || die "Rust toolchain setup failed"
   else

@@ -341,6 +341,7 @@ struct RuntimeBridgeState {
   bool app_focus_applied GUARDED_BY(lock) = false;
   std::map<gfx::AcceleratedWidget, bool> window_visibility GUARDED_BY(lock);
   std::map<gfx::AcceleratedWidget, bool> window_focus GUARDED_BY(lock);
+  std::set<gfx::AcceleratedWidget> observed_browser_widgets GUARDED_BY(lock);
   // Whether the page in each window was fullscreen at the last poll, so a
   // change is reported once. See IsPageFullscreen().
   std::map<gfx::AcceleratedWidget, bool> page_fullscreen GUARDED_BY(lock);
@@ -4084,10 +4085,42 @@ void UpdateBrowserStateOnUiThread(uint64_t generation,
   // pageFullscreenChanged, once per change. Read with the rest of the state
   // rather than observed, so it cannot miss a change the page made while
   // the shell was not listening, and costs one bool per window per poll.
+  std::set<gfx::AcceleratedWidget> live_widgets;
+  for (const auto& [widget, _] : snapshots) {
+    live_widgets.insert(widget);
+  }
   std::vector<std::pair<gfx::AcceleratedWidget, bool>> fullscreen_changed;
+  std::optional<bool> camera_foreground_changed;
   {
     RuntimeBridgeState& state = GetState();
     base::AutoLock lock(state.lock);
+    const bool was_camera_foreground = state.IsCameraForeground();
+    for (gfx::AcceleratedWidget widget : live_widgets) {
+      state.observed_browser_widgets.insert(widget);
+    }
+    for (auto it = state.observed_browser_widgets.begin();
+         it != state.observed_browser_widgets.end();) {
+      if (!live_widgets.contains(*it)) {
+        const gfx::AcceleratedWidget closed_widget = *it;
+        it = state.observed_browser_widgets.erase(it);
+        state.window_visibility.erase(closed_widget);
+        state.window_focus.erase(closed_widget);
+        state.page_fullscreen.erase(closed_widget);
+        state.last_browser_state_json.erase(closed_widget);
+        state.viewport_bottom_inset.erase(closed_widget);
+        state.controls_shown_for.erase(closed_widget);
+        state.controls_shown_for_entry.erase(closed_widget);
+      } else {
+        ++it;
+      }
+    }
+    const bool is_camera_foreground = state.IsCameraForeground();
+    if (was_camera_foreground != is_camera_foreground) {
+      if (!is_camera_foreground) {
+        ui::SetOhosApplicationVisible(false);
+      }
+      camera_foreground_changed = is_camera_foreground;
+    }
     for (const auto& [widget, fullscreen] : page_fullscreen) {
       auto [previous, inserted] =
           state.page_fullscreen.try_emplace(widget, false);
@@ -4096,6 +4129,10 @@ void UpdateBrowserStateOnUiThread(uint64_t generation,
         fullscreen_changed.emplace_back(widget, fullscreen);
       }
     }
+  }
+  if (camera_foreground_changed.has_value()) {
+    content::MediaCaptureDevices::SetApplicationForegroundForOhos(
+        *camera_foreground_changed);
   }
   for (const auto& [widget, fullscreen] : fullscreen_changed) {
     LOG(WARNING) << "OHOS page fullscreen: " << fullscreen;
@@ -4619,26 +4656,35 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
     return;
   }
 
-#if BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
   if (*name == "systemPermissionState") {
-    // The shell reports the app's own location permission: at startup, and
-    // again whenever a request it ran changes it.
-    const std::string* location = command.FindString("location");
-    if (location) {
-      ::system_permission_settings::SystemPermission state =
-          ::system_permission_settings::SystemPermission::kNotDetermined;
-      if (*location == "allowed") {
-        state = ::system_permission_settings::SystemPermission::kAllowed;
-      } else if (*location == "denied") {
-        state = ::system_permission_settings::SystemPermission::kDenied;
+    auto parse_permission_state = [](const std::string& value) {
+      if (value == "allowed") {
+        return ::system_permission_settings::SystemPermission::kAllowed;
       }
+      if (value == "denied") {
+        return ::system_permission_settings::SystemPermission::kDenied;
+      }
+      return ::system_permission_settings::SystemPermission::kNotDetermined;
+    };
+#if BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
+    if (const std::string* location = command.FindString("location")) {
       ::system_permission_settings::SetOhosSystemPermission(
-          ContentSettingsType::GEOLOCATION, state);
+          ContentSettingsType::GEOLOCATION, parse_permission_state(*location));
       SystemGeolocationSourceOhos::NotifyPermissionChanged();
+    }
+#endif
+    if (const std::string* camera = command.FindString("camera")) {
+      ::system_permission_settings::SetOhosSystemPermission(
+          ContentSettingsType::MEDIASTREAM_CAMERA,
+          parse_permission_state(*camera));
+    }
+    if (const std::string* microphone = command.FindString("microphone")) {
+      ::system_permission_settings::SetOhosSystemPermission(
+          ContentSettingsType::MEDIASTREAM_MIC,
+          parse_permission_state(*microphone));
     }
     return;
   }
-#endif
 
   if (*name == "permissionResult") {
     const base::ListValue* granted_values = command.FindList("granted");
@@ -6115,6 +6161,7 @@ void NotifyAuraShellBrowserStopped() {
   state.activation_epoch.clear();
   state.window_visibility.clear();
   state.window_focus.clear();
+  state.observed_browser_widgets.clear();
   state.app_focus_applied = false;
   state.default_browser_state_callback.Reset();
   state.is_default_browser.reset();
