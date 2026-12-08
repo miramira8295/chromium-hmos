@@ -93,12 +93,17 @@ std::string DisplayName(const Camera_Device& camera,
   return base_name;
 }
 
-std::vector<VideoCaptureDeviceInfo> EnumerateDevices() {
+std::vector<VideoCaptureDeviceInfo> EnumerateDevices(
+    Camera_Manager* existing_manager) {
   std::vector<VideoCaptureDeviceInfo> devices;
-  Camera_Manager* manager = nullptr;
-  if (OH_Camera_GetCameraManager(&manager) != CAMERA_OK || !manager) {
-    LOG(ERROR) << "OHOS camera: failed to create camera manager";
-    return devices;
+  Camera_Manager* manager = existing_manager;
+  bool owns_manager = false;
+  if (!manager) {
+    if (OH_Camera_GetCameraManager(&manager) != CAMERA_OK || !manager) {
+      LOG(ERROR) << "OHOS camera: failed to create camera manager";
+      return devices;
+    }
+    owns_manager = true;
   }
 
   Camera_Device* cameras = nullptr;
@@ -108,7 +113,9 @@ std::vector<VideoCaptureDeviceInfo> EnumerateDevices() {
   if (enumerate_result != CAMERA_OK || !cameras) {
     LOG(ERROR) << "OHOS camera: failed to enumerate devices: "
                << enumerate_result;
-    OH_Camera_DeleteCameraManager(manager);
+    if (owns_manager) {
+      OH_Camera_DeleteCameraManager(manager);
+    }
     return devices;
   }
 
@@ -191,7 +198,9 @@ std::vector<VideoCaptureDeviceInfo> EnumerateDevices() {
   }
 
   OH_CameraManager_DeleteSupportedCameras(manager, cameras, camera_count);
-  OH_Camera_DeleteCameraManager(manager);
+  if (owns_manager) {
+    OH_Camera_DeleteCameraManager(manager);
+  }
 
   std::stable_sort(devices.begin(), devices.end(),
                    [](const VideoCaptureDeviceInfo& left,
@@ -231,7 +240,8 @@ VideoCaptureDeviceFactoryOhos::~VideoCaptureDeviceFactoryOhos() {
 VideoCaptureErrorOrDevice VideoCaptureDeviceFactoryOhos::CreateDevice(
     const VideoCaptureDeviceDescriptor& device_descriptor) {
   DCHECK(thread_checker_.CalledOnValidThread());
-  const std::vector<VideoCaptureDeviceInfo> devices = EnumerateDevices();
+  const std::vector<VideoCaptureDeviceInfo> devices =
+      EnumerateDevices(hotplug_manager_);
   const auto device = std::find_if(
       devices.begin(), devices.end(),
       [&device_descriptor](const VideoCaptureDeviceInfo& info) {
@@ -248,7 +258,7 @@ VideoCaptureErrorOrDevice VideoCaptureDeviceFactoryOhos::CreateDevice(
 void VideoCaptureDeviceFactoryOhos::GetDevicesInfo(
     GetDevicesInfoCallback callback) {
   DCHECK(thread_checker_.CalledOnValidThread());
-  std::move(callback).Run(EnumerateDevices());
+  std::move(callback).Run(EnumerateDevices(hotplug_manager_));
 }
 
 }  // namespace media

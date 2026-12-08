@@ -12,7 +12,6 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <linux/dma-buf.h>
-#include <native_buffer/graphic_error_code.h>
 #include <native_buffer/native_buffer.h>
 #include <native_window/external_window.h>
 #include <sys/ioctl.h>
@@ -1110,81 +1109,13 @@ scoped_refptr<gfx::NativePixmap> CreateOhosVideoNativePixmap(
       release_on_failure.Release());
 }
 
-bool IsEligibleOverlayVideoBuffer(OH_NativeBuffer* buffer, bool pristine) {
-  if (!buffer)
-    return false;
-  OH_NativeBuffer_Config config = {};
-  OH_NativeBuffer_GetConfig(buffer, &config);
-  if (config.format != NATIVEBUFFER_PIXEL_FMT_YCBCR_420_SP &&
-      config.format != NATIVEBUFFER_PIXEL_FMT_YCBCR_P010) {
-    return false;
-  }
-  OH_NativeBuffer_ColorSpace space = OH_COLORSPACE_NONE;
-  if (OH_NativeBuffer_GetColorSpace(buffer, &space) != 0)
-    return false;
-  bool is_pq = false;
-  switch (space) {
-    case OH_COLORSPACE_BT2020_PQ_FULL:
-    case OH_COLORSPACE_DISPLAY_BT2020_PQ:
-    case OH_COLORSPACE_BT2020_PQ_LIMIT:
-      is_pq = true;
-      break;
-    case OH_COLORSPACE_SRGB_FULL:
-    case OH_COLORSPACE_DISPLAY_SRGB:
-    case OH_COLORSPACE_BT709_FULL:
-    case OH_COLORSPACE_BT709_LIMIT:
-      is_pq = false;
-      break;
-    default:
-      return false;
-  }
-  if (is_pq && config.format != NATIVEBUFFER_PIXEL_FMT_YCBCR_P010)
-    return false;
-  uint8_t* type_bytes = nullptr;
-  int32_t type_size = 0;
-  const int type_rc = OH_NativeBuffer_GetMetadataValue(
-      buffer, OH_HDR_METADATA_TYPE, &type_size, &type_bytes);
-  std::unique_ptr<uint8_t[]> type_owner(type_bytes);
-  auto check_static = [&](int expected) -> bool {
-    uint8_t* bytes = nullptr;
-    int32_t size = 0;
-    const int rc = OH_NativeBuffer_GetMetadataValue(
-        buffer, OH_HDR_STATIC_METADATA, &size, &bytes);
-    std::unique_ptr<uint8_t[]> owner(bytes);
-    if (rc == NATIVE_ERROR_UNSUPPORTED && !bytes && size == 0)
-      return expected == 1 || expected == 2;
-    if (rc || !bytes || size <= 0 || static_cast<size_t>(size) > 4096)
-      return false;
-    return expected == 0 || expected == 2;
-  };
-  if (type_rc == NATIVE_ERROR_UNSUPPORTED && !type_bytes && type_size == 0) {
-    if (is_pq || !pristine)
-      return false;
-    return check_static(1);
-  }
-  if (type_rc || !type_bytes ||
-      static_cast<size_t>(type_size) != sizeof(OH_NativeBuffer_MetadataType)) {
-    return false;
-  }
-  OH_NativeBuffer_MetadataType type;
-  memcpy(&type, type_bytes, sizeof(type));
-  if (!is_pq) {
-    if (type != OH_VIDEO_NONE)
-      return false;
-    return check_static(1);
-  }
-  if (type != OH_VIDEO_HDR_HDR10)
-    return false;
-  return check_static(2);
-}
-
 uint64_t RegisterOhosVideoOverlay(scoped_refptr<gfx::NativePixmap> pixmap,
                                   bool pristine) {
   const auto* api = GetOhosOverlayApi();
   if (!api || !pixmap)
     return 0;
   auto* native = static_cast<OH_NativeBuffer*>(GetOhosNativeBuffer(*pixmap));
-  if (!IsEligibleOverlayVideoBuffer(native, pristine))
+  if (!native)
     return 0;
   const uint64_t token = base::RandUint64();
   auto lease =

@@ -999,12 +999,17 @@ std::set<std::string>& PermissionsAlreadyRequested() {
   return *requested;
 }
 
-// Keyed by the request id the shell echoes back, so a caller that asked for a
-// specific permission is answered when that request finishes rather than when
-// any of them does.
-std::map<int, base::OnceClosure>& PendingPermissionRequests() {
-  static base::NoDestructor<std::map<int, base::OnceClosure>> pending;
+// Keyed by the request id the shell echoes back, so every caller waiting on a
+// specific permission is answered once that request finishes.
+std::map<int, std::vector<base::OnceClosure>>& PendingPermissionRequests() {
+  static base::NoDestructor<std::map<int, std::vector<base::OnceClosure>>>
+      pending;
   return *pending;
+}
+
+std::map<std::string, int>& InFlightPermissionRequests() {
+  static base::NoDestructor<std::map<std::string, int>> in_flight;
+  return *in_flight;
 }
 
 int& NextPermissionRequestId() {
@@ -1014,16 +1019,19 @@ int& NextPermissionRequestId() {
 
 // Ask the shell for the permissions this content setting needs. Each is asked
 // for at most once per run; re-prompting for one the user declined is nagging.
-//
-// Whether the process already holds one is left to the shell. The NDK can read
-// that (OH_AT_CheckSelfPermission) but lives in libability_runtime, which this
-// target does not link, and the check buys nothing:
-// requestPermissionsFromUser returns a granted permission immediately without
-// showing anything, and does not re-prompt for a denied one either.
+// If another caller already started the OS prompt for one of these permissions,
+// queue `done` behind that in-flight request so we never answer early while
+// the HarmonyOS prompt is still on screen.
 void RequestOhosPermissionsFor(ContentSettingsType content_type,
                                base::OnceClosure done = base::OnceClosure()) {
   base::ListValue wanted;
+  std::optional<int> in_flight_request_id;
   for (const char* permission : OhosPermissionsFor(content_type)) {
+    if (auto it = InFlightPermissionRequests().find(permission);
+        it != InFlightPermissionRequests().end()) {
+      in_flight_request_id = it->second;
+      continue;
+    }
     if (!PermissionsAlreadyRequested().insert(permission).second) {
       continue;
     }
@@ -1031,13 +1039,23 @@ void RequestOhosPermissionsFor(ContentSettingsType content_type,
   }
   if (wanted.empty()) {
     if (done) {
-      std::move(done).Run();
+      if (in_flight_request_id) {
+        PendingPermissionRequests()[*in_flight_request_id].push_back(
+            std::move(done));
+      } else {
+        std::move(done).Run();
+      }
     }
     return;
   }
   const int request_id = ++NextPermissionRequestId();
+  for (const base::Value& entry : wanted) {
+    if (const std::string* permission = entry.GetIfString()) {
+      InFlightPermissionRequests()[*permission] = request_id;
+    }
+  }
   if (done) {
-    PendingPermissionRequests()[request_id] = std::move(done);
+    PendingPermissionRequests()[request_id].push_back(std::move(done));
   }
   base::DictValue event;
   event.Set("event", "permissionsRequested");
@@ -1192,6 +1210,12 @@ class OhosWebPermissionWatcher : public content_settings::Observer,
       const ContentSettingsPattern& secondary_pattern,
       ContentSettingsTypeSet content_type_set) override {
     for (ContentSettingsType content_type : kOhosBackedPermissions) {
+      // Camera and mic are registered with system_permission_settings so the
+      // media permission flow awaits RequestOhosPermissionsFor() directly.
+      if (content_type == ContentSettingsType::MEDIASTREAM_CAMERA ||
+          content_type == ContentSettingsType::MEDIASTREAM_MIC) {
+        continue;
+      }
       if (content_type_set.Contains(content_type) &&
           AnySiteAllows(content_type)) {
         RequestOhosPermissionsFor(content_type);
@@ -4715,11 +4739,18 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
       }
     }
     if (const std::optional<int> request_id = command.FindInt("requestId")) {
+      std::erase_if(InFlightPermissionRequests(), [id = *request_id](const auto& item) {
+        return item.second == id;
+      });
       auto pending = PendingPermissionRequests().find(*request_id);
       if (pending != PendingPermissionRequests().end()) {
-        base::OnceClosure done = std::move(pending->second);
+        std::vector<base::OnceClosure> callbacks = std::move(pending->second);
         PendingPermissionRequests().erase(pending);
-        std::move(done).Run();
+        for (auto& done : callbacks) {
+          if (done) {
+            std::move(done).Run();
+          }
+        }
       }
     }
     // Nothing to retry on a denial: the permission stays on the asked-once

@@ -456,6 +456,8 @@ extern "C" int OhosOverlayRegisterVideo(uint64_t token,
   if (!token || !native || !release ||
       (flags & ~OHOS_OVERLAY_SDR_TAGS_PRISTINE))
     return 0;
+  if (!IsEligibleVideoBuffer(native, flags))
+    return 0;
   std::lock_guard<std::mutex> lock(mutex);
   if (hosts.empty() || videos.size() >= 64 || videos.count(token))
     return 0;

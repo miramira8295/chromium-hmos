@@ -454,11 +454,14 @@ VideoEncodeAccelerator::SupportedProfiles GetOhosSupportedEncoderProfiles() {
 
   OH_AVRange frame_rate = {};
   uint32_t max_framerate = VideoEncodeAccelerator::kDefaultFramerate;
-  if ((OH_AVCapability_GetVideoFrameRateRangeForSize(
-           capability, sizes->max.width(), sizes->max.height(), &frame_rate) ==
+  // Query the overall encoder frame-rate range first: querying sizes->max
+  // (4K/8K) returns 15 fps on some devices, which would clamp smaller sizes
+  // like 360p/720p/1080p out of 30/60 fps hardware encoding.
+  if ((OH_AVCapability_GetVideoFrameRateRange(capability, &frame_rate) ==
            AV_ERR_OK &&
        frame_rate.maxVal > 0) ||
-      (OH_AVCapability_GetVideoFrameRateRange(capability, &frame_rate) ==
+      (OH_AVCapability_GetVideoFrameRateRangeForSize(
+           capability, sizes->max.width(), sizes->max.height(), &frame_rate) ==
            AV_ERR_OK &&
        frame_rate.maxVal > 0)) {
     max_framerate = static_cast<uint32_t>(frame_rate.maxVal);
