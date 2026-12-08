@@ -11,12 +11,16 @@
 #include <native_buffer/native_buffer.h>
 
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <limits>
+#include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,18 +29,23 @@
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
+#include "base/files/file_descriptor_watcher_posix.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/read_only_shared_memory_region.h"
+#include "base/message_loop/message_pump_type.h"
+#include "base/no_destructor.h"
 #include "base/numerics/checked_math.h"
 #include "base/posix/eintr_wrapper.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/thread_pool.h"
+#include "base/threading/thread.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "base/trace_event/trace_event.h"
 #include "gpu/command_buffer/client/client_shared_image.h"
 #include "gpu/command_buffer/client/shared_image_interface.h"
@@ -115,6 +124,218 @@ void EnsureOhosMediaThreadQoS() {
     set_qos(5);  // QOS_USER_INTERACTIVE
   }
 }
+
+class OhosVideoLeaseMonitor {
+ public:
+  static OhosVideoLeaseMonitor& Get() {
+    static base::NoDestructor<OhosVideoLeaseMonitor> instance;
+    return *instance;
+  }
+
+  void Watch(base::ScopedFD receiver,
+             scoped_refptr<gfx::NativePixmap> lease,
+             uint64_t overlay_token,
+             bool graphite,
+             scoped_refptr<VideoFrame> frame,
+             base::OnceCallback<void(scoped_refptr<VideoFrame>)> ready) {
+    thread_.task_runner()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&OhosVideoLeaseMonitor::StartWatch,
+                       base::Unretained(this), std::move(receiver),
+                       std::move(lease), overlay_token, graphite,
+                       std::move(frame), std::move(ready)));
+  }
+
+ private:
+  friend class base::NoDestructor<OhosVideoLeaseMonitor>;
+
+  struct Entry {
+    base::ScopedFD receiver;
+    scoped_refptr<gfx::NativePixmap> lease;
+    uint64_t overlay_token = 0;
+    bool waiting_metadata = false;
+    ui::OhosVideoGraphiteMetadata metadata{};
+    size_t metadata_bytes = 0;
+    scoped_refptr<VideoFrame> frame;
+    base::OnceCallback<void(scoped_refptr<VideoFrame>)> ready;
+    base::OneShotTimer metadata_timer;
+    std::unique_ptr<base::FileDescriptorWatcher::Controller> watcher;
+  };
+
+  OhosVideoLeaseMonitor() : thread_("OhosVideoLeaseMonitor") {
+    thread_.StartWithOptions(
+        base::Thread::Options(base::MessagePumpType::IO, 0));
+  }
+  ~OhosVideoLeaseMonitor() = default;
+
+  void StartWatch(base::ScopedFD receiver,
+                  scoped_refptr<gfx::NativePixmap> lease,
+                  uint64_t overlay_token,
+                  bool graphite,
+                  scoped_refptr<VideoFrame> frame,
+                  base::OnceCallback<void(scoped_refptr<VideoFrame>)> ready) {
+    if (!receiver.is_valid()) {
+      if (graphite && ready) {
+        LOG(ERROR) << "OHOS Graphite video: import metadata missing/invalid";
+        std::move(ready).Run(nullptr);
+      }
+      if (overlay_token) {
+        ui::UnregisterOhosVideoOverlay(overlay_token);
+      }
+      return;
+    }
+    const int flags = fcntl(receiver.get(), F_GETFL, 0);
+    if (flags >= 0 && !(flags & O_NONBLOCK)) {
+      fcntl(receiver.get(), F_SETFL, flags | O_NONBLOCK);
+    }
+    const uint64_t id = next_id_++;
+    auto entry = std::make_unique<Entry>();
+    entry->receiver = std::move(receiver);
+    entry->lease = std::move(lease);
+    entry->overlay_token = overlay_token;
+    entry->waiting_metadata = graphite;
+    entry->frame = std::move(frame);
+    entry->ready = std::move(ready);
+    if (graphite) {
+      entry->metadata_timer.Start(
+          FROM_HERE, base::Seconds(5),
+          base::BindOnce(&OhosVideoLeaseMonitor::OnMetadataTimeout,
+                         base::Unretained(this), id));
+    }
+    const int fd = entry->receiver.get();
+    auto* entry_ptr = entry.get();
+    entries_.emplace(id, std::move(entry));
+    entry_ptr->watcher = base::FileDescriptorWatcher::WatchReadable(
+        fd, base::BindRepeating(&OhosVideoLeaseMonitor::OnReadable,
+                                base::Unretained(this), id));
+    if (!entry_ptr->watcher) {
+      PLOG(WARNING) << "OHOS video lease watcher setup failed; releasing lease";
+      FinishEntry(id);
+      return;
+    }
+    // Drain immediately in case metadata or EOF is already queued.
+    OnReadable(id);
+  }
+
+  void OnMetadataTimeout(uint64_t id) {
+    auto it = entries_.find(id);
+    if (it == entries_.end()) {
+      return;
+    }
+    auto& entry = it->second;
+    if (!entry->waiting_metadata) {
+      return;
+    }
+    entry->waiting_metadata = false;
+    entry->frame.reset();
+    LOG(ERROR) << "OHOS Graphite video: import metadata missing/invalid";
+    if (entry->ready) {
+      std::move(entry->ready).Run(nullptr);
+    }
+  }
+
+  void OnReadable(uint64_t id) {
+    auto it = entries_.find(id);
+    if (it == entries_.end()) {
+      return;
+    }
+    auto& entry = it->second;
+    for (;;) {
+      if (entry->waiting_metadata) {
+        auto bytes = base::as_writable_bytes(base::span(entry->metadata.words))
+                         .subspan(entry->metadata_bytes);
+        const ssize_t count = HANDLE_EINTR(
+            recv(entry->receiver.get(), bytes.data(), bytes.size(),
+                 MSG_DONTWAIT));
+        if (count > 0) {
+          entry->metadata_bytes += static_cast<size_t>(count);
+          if (entry->metadata_bytes == sizeof(entry->metadata.words)) {
+            entry->metadata_timer.Stop();
+            entry->waiting_metadata = false;
+            const auto size =
+                entry->lease ? entry->lease->GetBufferSize() : gfx::Size();
+            const bool valid =
+                size.width() > 0 && size.height() > 0 &&
+                entry->metadata.IsValid(static_cast<uint32_t>(size.width()),
+                                        static_cast<uint32_t>(size.height()));
+            if (valid && entry->frame) {
+              const auto& word = entry->metadata.words;
+              entry->frame->metadata().ycbcr_info = gpu::VulkanYCbCrInfo(
+                  word[4],
+                  static_cast<uint64_t>(word[5]) |
+                      (static_cast<uint64_t>(word[6]) << 32),
+                  word[7], word[8], word[9], word[10], word[11]);
+              TRACE_EVENT_INSTANT("media",
+                                  "OhosGraphiteVideoMetadataReceived");
+            } else {
+              LOG(ERROR)
+                  << "OHOS Graphite video: import metadata missing/invalid";
+              entry->frame.reset();
+            }
+            if (entry->ready) {
+              std::move(entry->ready).Run(std::move(entry->frame));
+            }
+          }
+          continue;
+        }
+        if (count == 0) {
+          FinishEntry(id);
+          return;
+        }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+          return;
+        }
+        PLOG(WARNING) << "OHOS video lease socket failed; releasing lease";
+        FinishEntry(id);
+        return;
+      }
+
+      char discarded[64];
+      const ssize_t count = HANDLE_EINTR(recv(
+          entry->receiver.get(), discarded, sizeof(discarded), MSG_DONTWAIT));
+      if (count > 0) {
+        continue;
+      }
+      if (count == 0) {
+        FinishEntry(id);
+        return;
+      }
+      if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        return;
+      }
+      PLOG(WARNING) << "OHOS video lease socket failed; releasing lease";
+      FinishEntry(id);
+      return;
+    }
+  }
+
+  void FinishEntry(uint64_t id) {
+    auto it = entries_.find(id);
+    if (it == entries_.end()) {
+      return;
+    }
+    auto entry = std::move(it->second);
+    entries_.erase(it);
+    entry->metadata_timer.Stop();
+    if (entry->waiting_metadata) {
+      entry->waiting_metadata = false;
+      entry->frame.reset();
+      LOG(ERROR) << "OHOS Graphite video: import metadata missing/invalid";
+      if (entry->ready) {
+        std::move(entry->ready).Run(nullptr);
+      }
+    }
+    // Disarm watcher before closing receiver fd.
+    entry->watcher.reset();
+    if (entry->overlay_token) {
+      ui::UnregisterOhosVideoOverlay(entry->overlay_token);
+    }
+  }
+
+  base::Thread thread_;
+  uint64_t next_id_ = 1;
+  std::map<uint64_t, std::unique_ptr<Entry>> entries_;
+};
 
 }  // namespace
 
@@ -482,6 +703,11 @@ void OhosVideoDecoder::OnStreamChanged(uint32_t generation) {
     return;
   }
   output_layout_.reset();
+  if (frame_converter_) {
+    gpu_task_runner_->PostTask(
+        FROM_HERE, base::BindOnce(&OhosVideoFrameConverter::Reset,
+                                  frame_converter_, generation_));
+  }
 }
 
 void OhosVideoDecoder::OnNeedInputBuffer(uint32_t generation,
@@ -1072,11 +1298,39 @@ scoped_refptr<VideoFrame> OhosVideoDecoder::CopyOutput(
             frame->stride(VideoFrame::kV) / 2, layout.width, layout.height)) {
       return nullptr;
     }
+    const int y_stride_samples = frame->stride(VideoFrame::kY) / 2;
+    auto* y_dst =
+        reinterpret_cast<uint16_t*>(frame->writable_data(VideoFrame::kY));
+    if (layout.width & 1) {
+      for (int row = 0; row < layout.height; ++row) {
+        UNSAFE_TODO(y_dst[row * y_stride_samples + layout.width]) =
+            UNSAFE_TODO(y_dst[row * y_stride_samples + layout.width - 1]);
+      }
+    }
+    if (layout.height & 1) {
+      UNSAFE_TODO(memcpy(
+          y_dst + layout.height * y_stride_samples,
+          y_dst + (layout.height - 1) * y_stride_samples,
+          static_cast<size_t>(coded_size.width()) * sizeof(uint16_t)));
+    }
   } else {
-    libyuv::CopyPlane(data.data(), layout.stride,
-                     frame->writable_data(VideoFrame::Plane::kY),
-                     static_cast<int>(frame->stride(VideoFrame::Plane::kY)),
-                     y_row_bytes.ValueOrDie(), layout.height);
+    uint8_t* y_dst = frame->writable_data(VideoFrame::Plane::kY);
+    const int y_dst_stride =
+        static_cast<int>(frame->stride(VideoFrame::Plane::kY));
+    libyuv::CopyPlane(data.data(), layout.stride, y_dst, y_dst_stride,
+                      y_row_bytes.ValueOrDie(), layout.height);
+    if (layout.width & 1) {
+      for (int row = 0; row < layout.height; ++row) {
+        UNSAFE_TODO(y_dst[row * y_dst_stride + layout.width]) =
+            UNSAFE_TODO(y_dst[row * y_dst_stride + layout.width - 1]);
+      }
+    }
+    if (layout.height & 1) {
+      UNSAFE_TODO(memcpy(
+          y_dst + layout.height * y_dst_stride,
+          y_dst + (layout.height - 1) * y_dst_stride,
+          static_cast<size_t>(coded_size.width())));
+    }
     libyuv::CopyPlane(uv_plane.data(), layout.stride,
                      frame->writable_data(VideoFrame::Plane::kUV),
                      static_cast<int>(frame->stride(VideoFrame::Plane::kUV)),
@@ -1485,61 +1739,15 @@ void OhosVideoDecoder::WaitBrowserFrameLease(
         task_runner_, base::BindOnce(&OhosVideoDecoder::OnSurfaceFrameConverted,
                                     weak_factory_.GetWeakPtr(), generation));
   }
-  // Non-Graphite keeps its existing immediate delivery. The worker still owns
+  // Non-Graphite keeps its existing immediate delivery. The monitor still owns
   // a separate decoder lease; neither callback delivery nor reset releases it.
-  if (!graphite)
+  if (!graphite) {
     std::move(ready).Run(std::move(frame));
-  base::ThreadPool::PostTask(
-      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-      base::BindOnce(
-          [](base::ScopedFD receiver, scoped_refptr<gfx::NativePixmap> lease,
-             uint64_t overlay_token, bool graphite,
-             scoped_refptr<VideoFrame> frame,
-             base::OnceCallback<void(scoped_refptr<VideoFrame>)> ready) {
-            if (graphite) {
-              ui::OhosVideoGraphiteMetadata metadata;
-              const auto size = lease->GetBufferSize();
-              const bool valid = ui::ReceiveOhosVideoGraphiteMetadata(
-                                     receiver.get(), &metadata) &&
-                                 metadata.IsValid(size.width(), size.height());
-              if (valid && frame) {
-                const auto& word = metadata.words;
-                frame->metadata().ycbcr_info = gpu::VulkanYCbCrInfo(
-                    word[4], static_cast<uint64_t>(word[5]) |
-                                 (static_cast<uint64_t>(word[6]) << 32),
-                    word[7], word[8], word[9], word[10], word[11]);
-                TRACE_EVENT_INSTANT("media", "OhosGraphiteVideoMetadataReceived");
-              } else {
-                LOG(ERROR) << "OHOS Graphite video: import metadata missing/invalid";
-                frame.reset();
-              }
-              std::move(ready).Run(std::move(frame));
-            }
-            // Data arrival is NOT decoder release. EOF is authoritative, after
-            // all imported NativePixmap references and GPU retirement fences.
-            pollfd pfd{receiver.get(), POLLIN | POLLHUP, 0};
-            for (;;) {
-              const int result = HANDLE_EINTR(poll(&pfd, 1, -1));
-              PCHECK(result == 1);
-              if (pfd.revents & POLLHUP)
-                break;
-              // Drain a late bounded metadata reply after a timeout. Never
-              // return the lease merely because its metadata was unavailable.
-              if (pfd.revents & POLLIN) {
-                char discarded[64];
-                const ssize_t count = HANDLE_EINTR(recv(
-                    receiver.get(), discarded, sizeof(discarded), MSG_DONTWAIT));
-                if (count == 0)
-                  break;
-                PCHECK(count > 0 || errno == EAGAIN);
-              } else {
-                CHECK(false) << "OHOS video lease socket failed";
-              }
-            }
-            ui::UnregisterOhosVideoOverlay(overlay_token);
-          },
-          std::move(receiver), std::move(pixmap), overlay_token, graphite,
-          std::move(frame), std::move(ready)));
+    ready.Reset();
+  }
+  OhosVideoLeaseMonitor::Get().Watch(std::move(receiver), std::move(pixmap),
+                                     overlay_token, graphite, std::move(frame),
+                                     std::move(ready));
 }
 
 void OhosVideoDecoder::OnBrowserFrameMetadataReady(

@@ -151,9 +151,16 @@ std::unique_ptr<gpu::VulkanImage> ImportOhosOffscreenVulkan(
   create.mipLevels = create.arrayLayers = 1;
   create.samples = VK_SAMPLE_COUNT_1_BIT;
   create.tiling = VK_IMAGE_TILING_OPTIMAL;
-  create.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                 VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT |
-                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  create.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+  if (format_properties.formatFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) {
+    create.usage |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+  }
+  if (format_properties.formatFeatures & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) {
+    create.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  }
+  if (format_properties.formatFeatures & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) {
+    create.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  }
   create.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   create.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   VkImage image = VK_NULL_HANDLE;
@@ -291,6 +298,19 @@ std::unique_ptr<gpu::VulkanImage> ImportOhosVideoVulkan(
                  << "," << components.b << "," << components.a
                  << " features=" << native_format.formatFeatures;
   }
+  // Reject arbitrary component swizzles that VulkanYCbCrInfo cannot represent.
+  const auto& components = native_format.samplerYcbcrConversionComponents;
+  if ((components.r != VK_COMPONENT_SWIZZLE_IDENTITY &&
+       components.r != VK_COMPONENT_SWIZZLE_R) ||
+      (components.g != VK_COMPONENT_SWIZZLE_IDENTITY &&
+       components.g != VK_COMPONENT_SWIZZLE_G) ||
+      (components.b != VK_COMPONENT_SWIZZLE_IDENTITY &&
+       components.b != VK_COMPONENT_SWIZZLE_B) ||
+      (components.a != VK_COMPONENT_SWIZZLE_IDENTITY &&
+       components.a != VK_COMPONENT_SWIZZLE_A)) {
+    LOG(ERROR) << "OHOS video Vulkan: unsupported component swizzle";
+    return nullptr;
+  }
   // Check the native allocation's actual precision before handing it to Skia.
   if (native_format.format != VK_FORMAT_UNDEFINED &&
       native_format.format != expected_format) {
@@ -322,8 +342,10 @@ std::unique_ptr<gpu::VulkanImage> ImportOhosVideoVulkan(
   create.tiling = VK_IMAGE_TILING_OPTIMAL;
   create.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
   if (create.format != VK_FORMAT_UNDEFINED) {
-    create.usage |=
-        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (native_format.formatFeatures & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT)
+      create.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if (native_format.formatFeatures & VK_FORMAT_FEATURE_TRANSFER_DST_BIT)
+      create.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
   }
   create.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   create.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -374,6 +396,10 @@ std::unique_ptr<gpu::VulkanImage> ImportOhosVideoVulkan(
       properties.allocationSize, *type, create.usage, 0);
   imported->set_queue_family_index(VK_QUEUE_FAMILY_FOREIGN_EXT);
   auto model = native_format.suggestedYcbcrModel;
+  if (model < VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_709 ||
+      model > VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_2020) {
+    model = VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_709;
+  }
   if (color_space.GetMatrixID() == gfx::ColorSpace::MatrixID::BT2020_NCL)
     model = VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_2020;
   else if (color_space.GetMatrixID() == gfx::ColorSpace::MatrixID::BT709)

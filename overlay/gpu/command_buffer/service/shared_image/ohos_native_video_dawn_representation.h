@@ -229,8 +229,11 @@ class OhosNativeVideoDawnRepresentation final : public DawnImageRepresentation {
       Fail();
       return;
     }
+    const bool producer_completed =
+        access.fenceCount > 0 && completed.is_null();
     backing_->EndAccess(false, OzoneImageBacking::AccessStream::kWebGPU,
-                         std::move(completed));
+                        std::move(completed), producer_completed,
+                        /*content_modified=*/false);
     ohos_native_video::Retire(pixmap_, context_, std::move(retirement));
     TRACE_EVENT_INSTANT("gpu", "OhosNativeVideoReadSuspend");
   }

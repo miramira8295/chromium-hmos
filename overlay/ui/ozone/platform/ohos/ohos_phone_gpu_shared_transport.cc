@@ -164,7 +164,11 @@ bool SendSharedMessage(int socket, const SharedMessage& m) {
     c->cmsg_len = CMSG_LEN(m.fds.size() * sizeof(int));
     memcpy(CMSG_DATA(c), m.fds.data(), m.fds.size() * sizeof(int));
   }
-  return sendmsg(socket, &msg, MSG_NOSIGNAL | MSG_DONTWAIT) == sizeof(m.packet);
+  ssize_t sent;
+  do {
+    sent = sendmsg(socket, &msg, MSG_NOSIGNAL | MSG_DONTWAIT);
+  } while (sent < 0 && errno == EINTR);
+  return sent == sizeof(m.packet);
 }
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wsign-compare"
@@ -179,7 +183,12 @@ bool ReceiveSharedMessage(int socket, SharedMessage* m, int timeout_ms) {
   msg.msg_iovlen = 1;
   msg.msg_control = control;
   msg.msg_controllen = sizeof(control);
-  ssize_t count = recvmsg(socket, &msg, MSG_CMSG_CLOEXEC | MSG_DONTWAIT);
+  ssize_t count;
+  do {
+    count = recvmsg(socket, &msg, MSG_CMSG_CLOEXEC | MSG_DONTWAIT);
+  } while (count < 0 && errno == EINTR);
+  if (count < 0)
+    return false;
   for (auto* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
     if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS ||
         c->cmsg_len < CMSG_LEN(0))

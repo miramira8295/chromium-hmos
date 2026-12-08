@@ -712,8 +712,13 @@ void NativeSurfaceDestroyed(OH_NativeXComponent* component, void* window) {
   }
   ui::SetOhosVerifiedOverlayOutput(
       ui::GetOhosAcceleratedWidgetForNativeSurface(*component_id), false);
-  if (const auto* api = ui::GetOhosOverlayApi())
-    api->detach(component_id->c_str());
+  if (const auto* api = ui::GetOhosOverlayApi()) {
+    if (IsAuxiliaryComponentId(*component_id)) {
+      api->detach(component_id->c_str());
+    } else {
+      api->disconnect(component_id->c_str());
+    }
+  }
   ohos_accessibility::UnregisterProvider(*component_id, window);
   if (IsAuxiliaryComponentId(*component_id)) {
     ReleaseBrowserEventFunction(*component_id);
