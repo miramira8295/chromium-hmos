@@ -8,7 +8,7 @@ index 086f79d..4a395b3 100644
    }
 -  if (const int height = chrome::ohos::GetAuraShellTopControlsHeight();
 +  if (const int height = chrome::ohos::GetAuraShellTopControlsHeight(
-+          window_ ? window_->GetNativeWindow() : nullptr);
++          window_->GetNativeWindow());
        height > 0) {
      return height;
    }
@@ -18,7 +18,7 @@ index 086f79d..4a395b3 100644
    }
 -  return chrome::ohos::GetAuraShellTopControlsMinHeight();
 +  return chrome::ohos::GetAuraShellTopControlsMinHeight(
-+      window_ ? window_->GetNativeWindow() : nullptr);
++      window_->GetNativeWindow());
  #else
    return content::WebContentsDelegate::GetTopControlsMinHeight();
  #endif
@@ -28,7 +28,7 @@ index 086f79d..4a395b3 100644
    // give the page their room once they have slid away, as Android does.
 -  if (chrome::ohos::GetAuraShellTopControlsHeight() > 0) {
 +  if (chrome::ohos::GetAuraShellTopControlsHeight(
-+          window_ ? window_->GetNativeWindow() : nullptr) > 0) {
++          window_->GetNativeWindow()) > 0) {
      return !chrome::ohos::AreAuraShellBrowserControlsHidden(contents);
    }
  #endif

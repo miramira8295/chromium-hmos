@@ -306,31 +306,30 @@ OhosChromeMainRunner::OhosChromeMainRunner() = default;
 OhosChromeMainRunner::~OhosChromeMainRunner() = default;
 
 bool OhosChromeMainRunner::EnsureStarted(const AuraStartupConfig& config) {
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (started_) {
-      if (startup_config_.jitless != config.jitless ||
-          startup_config_.jit_compatibility != config.jit_compatibility ||
-          startup_config_.vulkan_output_mode != config.vulkan_output_mode ||
-          startup_config_.vulkan_hdr_white_nits !=
-              config.vulkan_hdr_white_nits ||
-          startup_config_.vulkan_hdr_peak_nits != config.vulkan_hdr_peak_nits ||
-          startup_config_.experimental_phone_fork !=
-              config.experimental_phone_fork ||
-          (config.experimental_phone_fork &&
-           startup_config_.gpu_process != config.gpu_process)) {
-        AURA_LOG_E("AuraShell process mode switch requires a cold app restart");
-        return false;
-      }
-      return true;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (started_) {
+    if (startup_config_.jitless != config.jitless ||
+        startup_config_.jit_compatibility != config.jit_compatibility ||
+        startup_config_.vulkan_output_mode != config.vulkan_output_mode ||
+        startup_config_.vulkan_hdr_white_nits !=
+            config.vulkan_hdr_white_nits ||
+        startup_config_.vulkan_hdr_peak_nits != config.vulkan_hdr_peak_nits ||
+        startup_config_.experimental_phone_fork !=
+            config.experimental_phone_fork ||
+        (config.experimental_phone_fork &&
+         startup_config_.gpu_process != config.gpu_process)) {
+      AURA_LOG_E("AuraShell process mode switch requires a cold app restart");
+      return false;
     }
+    return true;
+  }
 
-    chrome::ohos::UpdateAuraShellUiFamily(config.ui_family);
-    chrome::ohos::UpdateAuraShellBrowserChrome(config.browser_chrome);
-    chrome::ohos::SetAuraShellUiMenuLabel(config.shell_ui_menu_label);
-    chrome::ohos::SetAuraShellProductName(config.product_name);
-    chrome::ohos::UpdateAuraShellColorScheme(config.color_scheme);
-    chrome::ohos::UpdateAuraShellPrintOutputDirectory(config.print_output_dir);
+  chrome::ohos::UpdateAuraShellUiFamily(config.ui_family);
+  chrome::ohos::UpdateAuraShellBrowserChrome(config.browser_chrome);
+  chrome::ohos::SetAuraShellUiMenuLabel(config.shell_ui_menu_label);
+  chrome::ohos::SetAuraShellProductName(config.product_name);
+  chrome::ohos::UpdateAuraShellColorScheme(config.color_scheme);
+  chrome::ohos::UpdateAuraShellPrintOutputDirectory(config.print_output_dir);
 
   // Only reset the color failure latch on a genuinely new browser session.
   if (!config.user_data_dir.empty()) {

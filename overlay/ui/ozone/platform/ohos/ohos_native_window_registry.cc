@@ -231,6 +231,37 @@ class NativeWindowRegistry {
     surfaces_.erase(it);
   }
 
+  std::optional<OhosNativeSurface> BindMatchingLocked(
+      gfx::AcceleratedWidget widget,
+      bool exact_only) EXCLUSIVE_LOCKS_REQUIRED(lock_) {
+    for (auto& [component_id, record] : surfaces_) {
+      if (record.widget != gfx::kNullAcceleratedWidget ||
+          !record.surface.window) {
+        continue;
+      }
+      std::optional<gfx::AcceleratedWidget> target =
+          ParsePwaSurfaceWidget(component_id);
+      if (!target) {
+        target = ParseBrowserSurfaceWidget(component_id);
+      }
+      if (!target) {
+        target = ParseAuxiliarySurfaceWidget(component_id);
+      }
+      if (exact_only) {
+        if (!target || *target != widget) {
+          continue;
+        }
+      } else if (target.has_value()) {
+        // Never steal a surface targeted at another closing/pending widget.
+        continue;
+      }
+      record.widget = widget;
+      widget_bindings_[widget] = component_id;
+      return record.surface;
+    }
+    return std::nullopt;
+  }
+
   std::optional<OhosNativeSurface> Bind(gfx::AcceleratedWidget widget) {
     base::AutoLock lock(lock_);
     auto binding = widget_bindings_.find(widget);
@@ -241,38 +272,10 @@ class NativeWindowRegistry {
       }
     }
 
-    auto match_targeted = [&](bool exact_only) -> std::optional<OhosNativeSurface> {
-      for (auto& [component_id, record] : surfaces_) {
-        if (record.widget != gfx::kNullAcceleratedWidget ||
-            !record.surface.window) {
-          continue;
-        }
-        std::optional<gfx::AcceleratedWidget> target =
-            ParsePwaSurfaceWidget(component_id);
-        if (!target) {
-          target = ParseBrowserSurfaceWidget(component_id);
-        }
-        if (!target) {
-          target = ParseAuxiliarySurfaceWidget(component_id);
-        }
-        if (exact_only) {
-          if (!target || *target != widget) {
-            continue;
-          }
-        } else if (target.has_value()) {
-          // Never steal a surface targeted at another closing/pending widget.
-          continue;
-        }
-        record.widget = widget;
-        widget_bindings_[widget] = component_id;
-        return record.surface;
-      }
-      return std::nullopt;
-    };
-    if (auto exact = match_targeted(/*exact_only=*/true)) {
+    if (auto exact = BindMatchingLocked(widget, /*exact_only=*/true)) {
       return exact;
     }
-    if (auto untargeted = match_targeted(/*exact_only=*/false)) {
+    if (auto untargeted = BindMatchingLocked(widget, /*exact_only=*/false)) {
       return untargeted;
     }
 
