@@ -1043,6 +1043,13 @@ void RequestOhosPermissionsFor(ContentSettingsType content_type,
         PendingPermissionRequests()[*in_flight_request_id].push_back(
             std::move(done));
       } else {
+        if (::system_permission_settings::GetOhosSystemPermission(
+                content_type) ==
+            ::system_permission_settings::SystemPermission::kNotDetermined) {
+          ::system_permission_settings::SetOhosSystemPermission(
+              content_type,
+              ::system_permission_settings::SystemPermission::kDenied);
+        }
         std::move(done).Run();
       }
     }
@@ -4739,6 +4746,21 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
       }
     }
     if (const std::optional<int> request_id = command.FindInt("requestId")) {
+      for (const auto& [perm_name, in_flight_id] :
+           InFlightPermissionRequests()) {
+        if (in_flight_id != *request_id) {
+          continue;
+        }
+        if (std::optional<ContentSettingsType> type =
+                ContentTypeForOhosPermission(perm_name);
+            type &&
+            ::system_permission_settings::GetOhosSystemPermission(*type) ==
+                ::system_permission_settings::SystemPermission::
+                    kNotDetermined) {
+          ::system_permission_settings::SetOhosSystemPermission(
+              *type, ::system_permission_settings::SystemPermission::kDenied);
+        }
+      }
       std::erase_if(InFlightPermissionRequests(), [id = *request_id](const auto& item) {
         return item.second == id;
       });
