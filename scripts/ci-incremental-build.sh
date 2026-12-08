@@ -213,6 +213,7 @@ else
       apply_incremental_patch "${repo_root}/patches/ohos-media-facing-mode-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-display-compositing-gpu-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-display-vsync-color-158.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-display-shell-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-webrtc-capture-fixes-158.patch" \
         "${src}/third_party/webrtc"
     fi

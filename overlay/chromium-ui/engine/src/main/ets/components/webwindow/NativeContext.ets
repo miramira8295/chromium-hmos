@@ -987,6 +987,8 @@ export class NativeContext {
     this.bluetoothBridge = null;
     this.usbBridge?.destroy();
     this.usbBridge = null;
+    this.systemServiceBridge?.dispose();
+    this.systemServiceBridge = null;
     this.callVoid('Shutdown', () => {
       this.nativeContext!.Shutdown(this.xComponentId);
     });

@@ -117,6 +117,9 @@ export struct WebWindow {
   private icuDataFd: number = -1;
   private icuDataOffset: number = 0;
   private icuDataLength: number = 0;
+  private hasHostWindowOrigin: boolean = false;
+  private hostWindowLeftPx: number = 0;
+  private hostWindowTopPx: number = 0;
   private hasWindowOrigin: boolean = false;
   private windowOriginX: number = 0;
   private windowOriginY: number = 0;
@@ -794,7 +797,8 @@ export struct WebWindow {
       // ability exists for -- the main one, or a PWA in its own ability --
       // ends it. The shell learns that the second window went away from its
       // window state, as it learnt that it came.
-      if (this.xComponentId.startsWith('aura_win_')) {
+      if (this.xComponentId.startsWith('aura_win_') ||
+        (this.xComponentId.startsWith('aura_pwa_') && !this.manageWindowDecor)) {
         console.info(`WebWindow: ${this.xComponentId} closed; the ability stays`);
         return;
       }
@@ -923,6 +927,11 @@ export struct WebWindow {
       return;
     }
 
+    if (event === window.WindowEventType.WINDOW_ACTIVE && !this.hostWindowVisible) {
+      this.hostWindowVisible = true;
+      this.nativeContext.OnVisibilityChanged(this.isHostVisible());
+    }
+
     if (event === window.WindowEventType.WINDOW_ACTIVE ||
       event === window.WindowEventType.WINDOW_SHOWN) {
       this.notifyWindowId();
@@ -960,6 +969,9 @@ export struct WebWindow {
   // layout pass reports an area, the whole window stands in, as before.
   private surfaceRectInWindow(windowLeft: number, windowTop: number,
     windowWidth: number, windowHeight: number): WindowRect {
+    this.hasHostWindowOrigin = true;
+    this.hostWindowLeftPx = windowLeft;
+    this.hostWindowTopPx = windowTop;
     if (!this.hasComponentArea) {
       return { x: windowLeft, y: windowTop, width: windowWidth, height: windowHeight };
     }
@@ -1709,6 +1721,13 @@ export struct WebWindow {
       const componentId: string = state.componentId ?? '';
       if (state.widget > 0 && (componentId.startsWith('aura_aux_') ||
         componentId.startsWith('aura_win_') || componentId.startsWith('aura_pwa_'))) {
+        if (componentId.startsWith('aura_aux_') && state.anchored === true &&
+          this.hasHostWindowOrigin) {
+          // Chromium places anchored popups in screen coordinates; ArkUI positions
+          // AuxiliaryWindowLayer relative to the host ability window.
+          state.x -= this.hostWindowLeftPx;
+          state.y -= this.hostWindowTopPx;
+        }
         this.onAuxiliaryWindowState(state);
       }
     } catch (error) {

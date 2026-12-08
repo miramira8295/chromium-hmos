@@ -348,14 +348,16 @@ struct RuntimeBridgeState {
   // How much of the bottom of each window's page the shell covers with its
   // own floating bar, in DIP. See ApplyViewportInsets().
   std::map<gfx::AcceleratedWidget, int> viewport_bottom_inset GUARDED_BY(lock);
-  // The shell's top bar height and minimum (collapsed) height, in DIP; see
-  // GetAuraShellTopControlsHeight() and GetAuraShellTopControlsMinHeight().
-  int top_controls_height GUARDED_BY(lock) = 0;
-  int top_controls_min_height GUARDED_BY(lock) = 0;
-  // The shell's bottom bar that hides with the top one, in DIP, counted into
-  // the top controls; see GetAuraShellTopControlsHeight(). Not part of
-  // viewport_bottom_inset, which is what stays covered however it scrolls.
-  int bottom_controls_height GUARDED_BY(lock) = 0;
+  struct BrowserControlsMetrics {
+    int top_height = 0;
+    int top_min_height = 0;
+    int bottom_height = 0;
+    float last_shown_ratio = -1.0f;
+  };
+  // Per-window shell bar metrics, in DIP, keyed by browser widget so one
+  // window's shell chrome never bleeds into secondary/incognito/PWA windows.
+  std::map<gfx::AcceleratedWidget, BrowserControlsMetrics> browser_controls
+      GUARDED_BY(lock);
   // The last page each window's controls were shown for, by the navigation
   // entry's unique id: a new page starts with both bars showing.
   std::map<gfx::AcceleratedWidget, int> controls_shown_for_entry
@@ -366,8 +368,27 @@ struct RuntimeBridgeState {
   // over with the renderer's default constraints.
   std::map<gfx::AcceleratedWidget, uintptr_t> controls_shown_for
       GUARDED_BY(lock);
-  float last_shown_ratio GUARDED_BY(lock) = -1.0f;
   bool pending_shutdown GUARDED_BY(lock) = false;
+
+  BrowserControlsMetrics GetControlsLocked(gfx::AcceleratedWidget widget) const
+      EXCLUSIVE_LOCKS_REQUIRED(lock) {
+    if (auto it = browser_controls.find(widget); it != browser_controls.end()) {
+      return it->second;
+    }
+    if (widget == gfx::kNullAcceleratedWidget) {
+      if (browser_controls.size() == 1) {
+        return browser_controls.begin()->second;
+      }
+      return {};
+    }
+    if (ui::IsOhosPrimaryLogicalWindow(widget)) {
+      if (auto it = browser_controls.find(gfx::kNullAcceleratedWidget);
+          it != browser_controls.end()) {
+        return it->second;
+      }
+    }
+    return {};
+  }
 
   bool IsCameraForeground() const EXCLUSIVE_LOCKS_REQUIRED(lock) {
     return app_visible &&
@@ -1927,7 +1948,7 @@ ExtensionPopupAnchor ExtensionPopupAnchorFor(BrowserWindowInterface* browser,
     // A dock that hides with the page is not in the inset; it is showing
     // when an extension button on it is tapped, so open above it.
     if (!IsWebAppBrowser(browser)) {
-      bottom_inset += state.bottom_controls_height;
+      bottom_inset += state.GetControlsLocked(widget).bottom_height;
     }
   }
   return {gfx::Rect(window.CenterPoint().x(), window.bottom() - bottom_inset,
@@ -4025,7 +4046,6 @@ void UpdateBrowserStateOnUiThread(uint64_t generation,
   GetStateUpdateScheduler().last_run = base::TimeTicks::Now();
   std::string ui_family;
   std::map<gfx::AcceleratedWidget, int> bottom_insets;
-  int top_controls_height = 0;
   {
     RuntimeBridgeState& state = GetState();
     base::AutoLock lock(state.lock);
@@ -4034,7 +4054,6 @@ void UpdateBrowserStateOnUiThread(uint64_t generation,
     }
     ui_family = state.ui_family;
     bottom_insets = state.viewport_bottom_inset;
-    top_controls_height = state.top_controls_height;
   }
 
   const bool mobile = IsMobileUiFamily(ui_family);
@@ -4047,8 +4066,7 @@ void UpdateBrowserStateOnUiThread(uint64_t generation,
   if (GlobalBrowserCollection* browsers =
           GlobalBrowserCollection::GetInstance()) {
     browsers->ForEach(
-        [&snapshots, &page_fullscreen, &ui_family, &bottom_insets,
-         top_controls_height](
+        [&snapshots, &page_fullscreen, &ui_family, &bottom_insets](
             BrowserWindowInterface* browser) {
           const gfx::AcceleratedWidget widget = GetBrowserWidget(browser);
           if (widget != gfx::kNullAcceleratedWidget) {
@@ -4064,7 +4082,15 @@ void UpdateBrowserStateOnUiThread(uint64_t generation,
               // A tab moved into an app can retain its old page transform.
               ApplyTopControlsOffset(tabs->GetActiveWebContents(), 0.0f);
             }
-            if (top_controls_height > 0 && tabs && !IsWebAppBrowser(browser)) {
+            int widget_top_controls_height = 0;
+            {
+              RuntimeBridgeState& state = GetState();
+              base::AutoLock lock(state.lock);
+              widget_top_controls_height =
+                  state.GetControlsLocked(widget).top_height;
+            }
+            if (widget_top_controls_height > 0 && tabs &&
+                !IsWebAppBrowser(browser)) {
               content::WebContents* active = tabs->GetActiveWebContents();
               content::RenderWidgetHostView* view =
                   active ? active->GetRenderWidgetHostView() : nullptr;
@@ -4289,7 +4315,7 @@ void PollBrowserStateOnUiThread(uint64_t generation) {
     RuntimeBridgeState& state = GetState();
     base::AutoLock lock(state.lock);
     if (!state.ui_task_runner || state.browser_generation != generation ||
-        !state.app_visible) {
+        !state.IsCameraForeground()) {
       StatePollGeneration() = 0;
       return;
     }
@@ -4316,7 +4342,7 @@ void EnsureStatePoll(uint64_t generation) {
   {
     RuntimeBridgeState& state = GetState();
     base::AutoLock lock(state.lock);
-    if (!state.app_visible) {
+    if (!state.IsCameraForeground()) {
       return;
     }
   }
@@ -5197,12 +5223,13 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
     {
       RuntimeBridgeState& state = GetState();
       base::AutoLock lock(state.lock);
-      state.top_controls_height = top;
-      state.top_controls_min_height = min_top;
-      state.bottom_controls_height = bottom;
+      auto& controls = state.browser_controls[widget];
+      controls.top_height = top;
+      controls.top_min_height = min_top;
+      controls.bottom_height = bottom;
+      controls.last_shown_ratio = -1.0f;
       state.controls_shown_for[widget] = reinterpret_cast<uintptr_t>(
           active ? active->GetRenderWidgetHostView() : nullptr);
-      state.last_shown_ratio = -1.0f;
       bottom_inset = state.viewport_bottom_inset[widget];
     }
     LOG(WARNING) << "OHOS browser controls: top=" << top << " min=" << min_top
@@ -5740,19 +5767,24 @@ content::WebContents* GetAuraShellAccessibilityContents(
 // the gesture bar. Counted into the top controls, the renderer grows the
 // page by both; the page offset and the ratio the shell sees are worked out
 // for the top bar alone, below.
-int GetAuraShellTopControlsHeight() {
+int GetAuraShellTopControlsHeight(gfx::NativeWindow window) {
+  const gfx::AcceleratedWidget widget =
+      window && window->GetHost() ? window->GetHost()->GetAcceleratedWidget()
+                                  : gfx::kNullAcceleratedWidget;
   RuntimeBridgeState& state = GetState();
   base::AutoLock lock(state.lock);
-  return DipToPixels(state.top_controls_height +
-                     (state.top_controls_height > 0
-                          ? state.bottom_controls_height
-                          : 0));
+  const auto controls = state.GetControlsLocked(widget);
+  return DipToPixels(controls.top_height +
+                     (controls.top_height > 0 ? controls.bottom_height : 0));
 }
 
-int GetAuraShellTopControlsMinHeight() {
+int GetAuraShellTopControlsMinHeight(gfx::NativeWindow window) {
+  const gfx::AcceleratedWidget widget =
+      window && window->GetHost() ? window->GetHost()->GetAcceleratedWidget()
+                                  : gfx::kNullAcceleratedWidget;
   RuntimeBridgeState& state = GetState();
   base::AutoLock lock(state.lock);
-  return DipToPixels(state.top_controls_min_height);
+  return DipToPixels(state.GetControlsLocked(widget).top_min_height);
 }
 
 namespace {
@@ -5774,13 +5806,18 @@ void ApplyTopControlsOffset(content::WebContents* contents, float ratio) {
   if (!window) {
     return;
   }
+  BrowserWindowInterface* browser = FindBrowserForWebContents(contents);
+  const gfx::AcceleratedWidget widget =
+      browser ? GetBrowserWidget(browser)
+              : (window->GetHost() ? window->GetHost()->GetAcceleratedWidget()
+                                   : gfx::kNullAcceleratedWidget);
   int top_dip = 0;
   {
     RuntimeBridgeState& state = GetState();
     base::AutoLock lock(state.lock);
-    top_dip = state.top_controls_height;
+    top_dip = state.GetControlsLocked(widget).top_height;
   }
-  if (IsWebAppBrowser(FindBrowserForWebContents(contents))) {
+  if (IsWebAppBrowser(browser)) {
     top_dip = 0;
   }
   const int height = DipToPixels(top_dip);
@@ -5971,10 +6008,11 @@ gfx::Insets ModalDialogInsetsForWidget(gfx::AcceleratedWidget widget) {
   }
   // The dock is not in the inset: it hides with the page, and is held
   // showing while a dialog is up (OnAuraShellWebContentsBlocked).
+  const auto controls = state.GetControlsLocked(widget);
   if (!web_app) {
-    bottom += state.bottom_controls_height;
+    bottom += controls.bottom_height;
   }
-  return gfx::Insets::TLBR(web_app ? 0 : std::max(0, state.top_controls_height),
+  return gfx::Insets::TLBR(web_app ? 0 : std::max(0, controls.top_height),
                            0, std::max(0, bottom), 0);
 }
 
@@ -5992,13 +6030,15 @@ gfx::Insets GetAuraShellModalDialogInsetsForWindow(gfx::NativeWindow window) {
 
 void OnAuraShellWebContentsBlocked(content::WebContents* contents,
                                    bool blocked) {
-  if (!contents || IsWebAppBrowser(FindBrowserForWebContents(contents))) {
+  BrowserWindowInterface* browser = FindBrowserForWebContents(contents);
+  if (!contents || IsWebAppBrowser(browser)) {
     return;
   }
+  const gfx::AcceleratedWidget widget = GetBrowserWidget(browser);
   {
     RuntimeBridgeState& state = GetState();
     base::AutoLock lock(state.lock);
-    if (state.top_controls_height <= 0) {
+    if (state.GetControlsLocked(widget).top_height <= 0) {
       return;
     }
   }
@@ -6012,10 +6052,12 @@ void OnAuraShellWebContentsBlocked(content::WebContents* contents,
 
 void OnAuraShellTopControlsShownRatio(content::WebContents* contents,
                                       float renderer_ratio) {
-  if (IsWebAppBrowser(FindBrowserForWebContents(contents))) {
+  BrowserWindowInterface* browser = FindBrowserForWebContents(contents);
+  if (IsWebAppBrowser(browser)) {
     ApplyTopControlsOffset(contents, 0.0f);
     return;
   }
+  const gfx::AcceleratedWidget widget = GetBrowserWidget(browser);
   // The renderer's ratio is of the top bar and the dock together (see
   // GetAuraShellTopControlsHeight()), from minTop over their sum up to 1.
   // The shell's is of its top bar alone, from minTop over the top bar up to
@@ -6026,13 +6068,14 @@ void OnAuraShellTopControlsShownRatio(content::WebContents* contents,
   {
     RuntimeBridgeState& state = GetState();
     base::AutoLock lock(state.lock);
-    const float top = state.top_controls_height;
-    const float total = top + state.bottom_controls_height;
+    const auto controls = state.GetControlsLocked(widget);
+    const float top = controls.top_height;
+    const float total = top + controls.bottom_height;
     // All the way down to the minimum, in the renderer's terms.
     hidden = top > 0 &&
-             renderer_ratio <= state.top_controls_min_height / total + 0.001f;
-    if (state.bottom_controls_height > 0 && top > 0) {
-      const float min = state.top_controls_min_height;
+             renderer_ratio <= controls.top_min_height / total + 0.001f;
+    if (controls.bottom_height > 0 && top > 0) {
+      const float min = controls.top_min_height;
       const float renderer_min = min / total;
       const float normalised =
           renderer_min < 1.0f
@@ -6049,15 +6092,16 @@ void OnAuraShellTopControlsShownRatio(content::WebContents* contents,
   {
     RuntimeBridgeState& state = GetState();
     base::AutoLock lock(state.lock);
-    if (state.top_controls_height <= 0 || ratio == state.last_shown_ratio) {
+    auto it = state.browser_controls.find(widget);
+    if (it == state.browser_controls.end() || it->second.top_height <= 0 ||
+        ratio == it->second.last_shown_ratio) {
       return;
     }
-    if (state.last_shown_ratio < 0.0f) {
+    if (it->second.last_shown_ratio < 0.0f) {
       LOG(WARNING) << "OHOS browser controls: first shown ratio " << ratio;
     }
-    state.last_shown_ratio = ratio;
+    it->second.last_shown_ratio = ratio;
   }
-  BrowserWindowInterface* browser = FindBrowserForWebContents(contents);
   if (!browser || browser->GetTabStripModel()->GetActiveWebContents() !=
                       contents) {
     return;
@@ -6614,10 +6658,25 @@ std::optional<AuraShellWindowMetadata> GetAuraShellWindowMetadata(
 }
 
 // "shell", "native", or empty for the old rule. Read far more often than it
-// is written, and written once before the browser starts.
-std::string& BrowserChromeMode() {
+// is written.
+base::Lock& ChromeSettingsLock() {
+  static base::NoDestructor<base::Lock> lock;
+  return *lock;
+}
+
+std::string& BrowserChromeModeStorage() {
   static base::NoDestructor<std::string> mode;
   return *mode;
+}
+
+std::string GetBrowserChromeMode() {
+  base::AutoLock lock(ChromeSettingsLock());
+  return BrowserChromeModeStorage();
+}
+
+void SetBrowserChromeMode(const std::string& mode) {
+  base::AutoLock lock(ChromeSettingsLock());
+  BrowserChromeModeStorage() = mode;
 }
 
 // Keyboard shortcuts whose UI the shell owns. Chromium still resolves the key
@@ -6709,7 +6768,7 @@ bool DispatchAuraShellLinkHovered(content::WebContents* contents,
 }
 
 void UpdateAuraShellBrowserChrome(const std::string& browser_chrome) {
-  BrowserChromeMode() = browser_chrome;
+  SetBrowserChromeMode(browser_chrome);
 }
 
 // The settings switch, which is a different thing from the screen changing
@@ -6721,10 +6780,13 @@ void SetAuraShellBrowserChrome(const std::string& mode) {
   if (mode != "shell" && mode != "native") {
     return;
   }
-  if (BrowserChromeMode() == mode) {
-    return;
+  {
+    base::AutoLock lock(ChromeSettingsLock());
+    if (BrowserChromeModeStorage() == mode) {
+      return;
+    }
+    BrowserChromeModeStorage() = mode;
   }
-  BrowserChromeMode() = mode;
   // Reuses the path that already hides and restores the frame when the screen
   // changes: BrowserView and ToolbarView remember what they hid, so coming
   // back is not lossy and the tabs are untouched.
@@ -6768,7 +6830,7 @@ bool ShellDrawsSurface(std::string_view name) {
 }
 
 bool IsAuraShellChromeHiddenByShell() {
-  const std::string& mode = BrowserChromeMode();
+  const std::string mode = GetBrowserChromeMode();
   if (mode == "shell") {
     return true;
   }
@@ -7102,40 +7164,48 @@ void UpdateAuraShellFreeWindowMode(bool enabled) {
 }
 
 // File-local: the header exposes the two accessors, not the storage.
-static std::u16string& UiMenuLabel() {
+static std::u16string& UiMenuLabelStorage() {
   static base::NoDestructor<std::u16string> label;
   return *label;
 }
 
-static std::u16string& ProductName() {
+static std::u16string& ProductNameStorage() {
   static base::NoDestructor<std::u16string> name;
   return *name;
 }
 
 void SetAuraShellProductName(const std::string& name) {
-  ProductName() = base::UTF8ToUTF16(name);
+  base::AutoLock lock(ChromeSettingsLock());
+  ProductNameStorage() = base::UTF8ToUTF16(name);
 }
 
 std::u16string WithAuraShellProductName(std::u16string text) {
-  if (!ProductName().empty()) {
-    base::ReplaceSubstringsAfterOffset(&text, 0, u"Chromium", ProductName());
+  std::u16string product;
+  {
+    base::AutoLock lock(ChromeSettingsLock());
+    product = ProductNameStorage();
+  }
+  if (!product.empty()) {
+    base::ReplaceSubstringsAfterOffset(&text, 0, u"Chromium", product);
   }
   return text;
 }
 
 void SetAuraShellUiMenuLabel(const std::string& label) {
-  UiMenuLabel() = base::UTF8ToUTF16(label);
+  base::AutoLock lock(ChromeSettingsLock());
+  UiMenuLabelStorage() = base::UTF8ToUTF16(label);
 }
 
 std::u16string AuraShellUiMenuLabel() {
-  return UiMenuLabel();
+  base::AutoLock lock(ChromeSettingsLock());
+  return UiMenuLabelStorage();
 }
 
 bool IsAuraShellNativeChromeChosen() {
   // Only the explicit setting counts. Unset means a phone, where the native
   // UI is simply what there is and the shell has no setting to come back
   // to, so offering the way back would lead nowhere.
-  return BrowserChromeMode() == "native";
+  return GetBrowserChromeMode() == "native";
 }
 
 void RequestAuraShellBrowserChrome(const std::string& mode) {
@@ -7170,6 +7240,9 @@ void SetAuraShellBrowserVisible(gfx::AcceleratedWidget widget, bool visible) {
       }
     } else {
       state.window_visibility[widget] = visible;
+      state.app_visible = std::ranges::any_of(
+          state.window_visibility,
+          [](const auto& item) { return item.second; });
       if (!visible) {
         state.window_focus[widget] = false;
       }

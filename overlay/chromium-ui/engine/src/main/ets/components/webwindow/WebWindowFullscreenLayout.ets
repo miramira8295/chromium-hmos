@@ -40,6 +40,7 @@ export class WebWindowFullscreenLayout {
       }
       if (this.pending === tail && this.surfaces.size === 0) {
         WebWindowFullscreenLayout.windows.delete(id);
+        WebWindowFullscreenLayout.ids.delete(win);
       }
     });
   }
@@ -54,10 +55,13 @@ export class WebWindowFullscreenLayout {
       }
       this.surfaces.add(surface);
     } else if (this.surfaces.has(surface)) {
-      if (this.surfaces.size === 1 && win.getWindowProperties().isLayoutFullScreen !== this.previousLayout) {
-        await win.setWindowLayoutFullScreen(this.previousLayout);
+      try {
+        if (this.surfaces.size === 1 && win.getWindowProperties().isLayoutFullScreen !== this.previousLayout) {
+          await win.setWindowLayoutFullScreen(this.previousLayout);
+        }
+      } finally {
+        this.surfaces.delete(surface);
       }
-      this.surfaces.delete(surface);
     }
   }
 }
