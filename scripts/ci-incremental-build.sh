@@ -188,6 +188,10 @@ else
         "${src}/third_party/ffmpeg"
       apply_incremental_patch "${repo_root}/patches/ohos-angle-fixes-158.patch" \
         "${src}/third_party/angle"
+      # Downstream 158 patches layer over ohos-vulkan-gl-zero-copy-158.patch;
+      # unstack them first so its idempotence check sees the prerequisite tree.
+      retire_incremental_patch "${repo_root}/patches/ohos-media-zerocopy-fixes-158.patch"
+      retire_incremental_patch "${repo_root}/patches/ohos-dawn-backend-fixes-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-vulkan-gl-zero-copy-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-skia-fixes-158.patch" \
         "${src}/third_party/skia"
