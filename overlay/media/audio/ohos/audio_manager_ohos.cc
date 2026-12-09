@@ -180,12 +180,26 @@ AudioInputStream* AudioManagerOhos::MakeLowLatencyInputStream(
 
 std::string AudioManagerOhos::GetDefaultInputDeviceID() {
   StartDeviceMonitor();
-  return GetDefaultOhosAudioDeviceId(/*input=*/true);
+  if (!IsOhosEnhancedRoutingSupported(/*input=*/true)) {
+    return std::string();
+  }
+  const std::string id = GetDefaultOhosAudioDeviceId(/*input=*/true);
+  const auto parsed = ParseDeviceId(id);
+  return (parsed && IsOhosAudioDeviceAvailable(/*input=*/true, *parsed))
+             ? id
+             : std::string();
 }
 
 std::string AudioManagerOhos::GetDefaultOutputDeviceID() {
   StartDeviceMonitor();
-  return GetDefaultOhosAudioDeviceId(/*input=*/false);
+  if (!IsOhosEnhancedRoutingSupported(/*input=*/false)) {
+    return std::string();
+  }
+  const std::string id = GetDefaultOhosAudioDeviceId(/*input=*/false);
+  const auto parsed = ParseDeviceId(id);
+  return (parsed && IsOhosAudioDeviceAvailable(/*input=*/false, *parsed))
+             ? id
+             : std::string();
 }
 
 void AudioManagerOhos::IncrementCommunicationInputCount() {

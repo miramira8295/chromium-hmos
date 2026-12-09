@@ -203,8 +203,12 @@ class AvailableDevices {
 
 }  // namespace
 
+bool IsOhosEnhancedRoutingSupported(bool input) {
+  return RoutingApi().ForDirection(input) != nullptr;
+}
+
 bool GetSelectableOhosAudioDevices(bool input, AudioDeviceNames* names) {
-  if (!names || !RoutingApi().ForDirection(input)) {
+  if (!names || !IsOhosEnhancedRoutingSupported(input)) {
     return false;
   }
   AvailableDevices available;

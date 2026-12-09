@@ -216,8 +216,7 @@ bool OhosAudioInputStream::InitializeCapturer() {
           builder, &OhosAudioInputStream::OnInterruptEvent, context_raw)) &&
       IsSuccess(OH_AudioStreamBuilder_SetCapturerErrorCallback(
           builder, &OhosAudioInputStream::OnError, context_raw)) &&
-      IsSuccess(OH_AudioStreamBuilder_GenerateCapturer(builder, &capturer_)) &&
-      (!device_id_ || SelectOhosAudioInput(*device_id_, capturer_));
+      IsSuccess(OH_AudioStreamBuilder_GenerateCapturer(builder, &capturer_));
 
   const OH_AudioStream_Result destroy_result =
       OH_AudioStreamBuilder_Destroy(builder);
@@ -227,6 +226,12 @@ bool OhosAudioInputStream::InitializeCapturer() {
 
   if (!configured) {
     LOG(ERROR) << "OHAudio failed to configure an input stream";
+    ReleaseCapturer();
+    return false;
+  }
+
+  if (device_id_ && !SelectOhosAudioInput(*device_id_, capturer_)) {
+    LOG(ERROR) << "OHAudio failed to select input device " << *device_id_;
     ReleaseCapturer();
     return false;
   }

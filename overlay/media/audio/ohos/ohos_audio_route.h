@@ -75,6 +75,7 @@ void ApplyOhosAudioThreadQoS();
 
 // Appends endpoints that can be selected for an individual stream. The caller
 // supplies Chromium's default entry, which always follows system routing.
+bool IsOhosEnhancedRoutingSupported(bool input);
 bool GetSelectableOhosAudioDevices(bool input, AudioDeviceNames* names);
 std::string GetDefaultOhosAudioDeviceId(bool input);
 bool IsOhosAudioDeviceAvailable(bool input, uint32_t id);

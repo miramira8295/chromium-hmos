@@ -131,8 +131,7 @@ bool OhosAudioOutputStream::Open() {
           builder, &OhosAudioOutputStream::OnInterruptEvent, context_raw)) &&
       IsSuccess(OH_AudioStreamBuilder_SetRendererErrorCallback(
           builder, &OhosAudioOutputStream::OnError, context_raw)) &&
-      IsSuccess(OH_AudioStreamBuilder_GenerateRenderer(builder, &renderer_)) &&
-      (!device_id_ || SelectOhosAudioOutput(*device_id_, renderer_));
+      IsSuccess(OH_AudioStreamBuilder_GenerateRenderer(builder, &renderer_));
 
   const OH_AudioStream_Result destroy_result =
       OH_AudioStreamBuilder_Destroy(builder);
@@ -142,6 +141,17 @@ bool OhosAudioOutputStream::Open() {
 
   if (!configured) {
     LOG(ERROR) << "OHAudio failed to configure an output stream";
+    if (renderer_) {
+      OH_AudioRenderer_Release(renderer_);
+      renderer_ = nullptr;
+    }
+    DetachAndRetainOhosCallbackContext(callback_context_,
+                                       audio_manager_->GetTaskRunner());
+    return false;
+  }
+
+  if (device_id_ && !SelectOhosAudioOutput(*device_id_, renderer_)) {
+    LOG(ERROR) << "OHAudio failed to select output device " << *device_id_;
     if (renderer_) {
       OH_AudioRenderer_Release(renderer_);
       renderer_ = nullptr;
