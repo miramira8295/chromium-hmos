@@ -15,7 +15,6 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
-#include "base/threading/thread_restrictions.h"
 
 namespace memory_instrumentation {
 namespace {
@@ -40,12 +39,9 @@ bool ParseKbValue(std::string_view rest, uint64_t* value_kb) {
 
 uint32_t ReadPeakRssKb(base::ProcessHandle handle) {
   std::string data;
-  {
-    base::ScopedAllowBlocking allow_blocking;
-    if (!base::ReadFileToString(GetProcPidDir(handle).Append("status"),
-                                &data)) {
-      return 0;
-    }
+  if (!base::ReadFileToStringNonBlocking(
+          GetProcPidDir(handle).Append("status"), &data)) {
+    return 0;
   }
   for (std::string_view line : base::SplitStringPiece(
            data, "\n", base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
@@ -65,12 +61,9 @@ void ReadSmapsRollup(base::ProcessHandle handle,
   *pss_kb = 0;
   *swap_pss_kb = 0;
   std::string data;
-  {
-    base::ScopedAllowBlocking allow_blocking;
-    if (!base::ReadFileToString(GetProcPidDir(handle).Append("smaps_rollup"),
-                                &data)) {
-      return;
-    }
+  if (!base::ReadFileToStringNonBlocking(
+          GetProcPidDir(handle).Append("smaps_rollup"), &data)) {
+    return;
   }
   for (std::string_view line : base::SplitStringPiece(
            data, "\n", base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
@@ -86,11 +79,9 @@ void ReadSmapsRollup(base::ProcessHandle handle,
 
 uint32_t CountMappings(base::ProcessHandle handle) {
   std::string data;
-  {
-    base::ScopedAllowBlocking allow_blocking;
-    if (!base::ReadFileToString(GetProcPidDir(handle).Append("maps"), &data)) {
-      return 0;
-    }
+  if (!base::ReadFileToStringNonBlocking(GetProcPidDir(handle).Append("maps"),
+                                          &data)) {
+    return 0;
   }
   uint32_t count = 0;
   for (char c : data) {
@@ -206,11 +197,9 @@ bool OSMetrics::FillOSMemoryDump(base::ProcessHandle handle,
 std::vector<mojom::VmRegionPtr> OSMetrics::GetProcessMemoryMaps(
     base::ProcessHandle handle) {
   std::string data;
-  {
-    base::ScopedAllowBlocking allow_blocking;
-    if (!base::ReadFileToString(GetProcPidDir(handle).Append("smaps"), &data)) {
-      return {};
-    }
+  if (!base::ReadFileToStringNonBlocking(
+          GetProcPidDir(handle).Append("smaps"), &data)) {
+    return {};
   }
   std::vector<VmRegionPtr> maps;
   VmRegionPtr current;
