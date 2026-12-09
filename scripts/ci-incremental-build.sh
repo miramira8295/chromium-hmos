@@ -216,6 +216,11 @@ else
       apply_incremental_patch "${repo_root}/patches/ohos-display-shell-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-webrtc-capture-fixes-158.patch" \
         "${src}/third_party/webrtc"
+      apply_incremental_patch "${repo_root}/patches/ohos-runtime-memory-158.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-runtime-v8-158.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-runtime-v8-subrepo-158.patch" \
+        "${src}/v8"
+      apply_incremental_patch "${repo_root}/patches/ohos-runtime-process-158.patch"
     fi
     bash "${repo_root}/scripts/setup-adblock-rust.sh" || die "Rust toolchain setup failed"
   else

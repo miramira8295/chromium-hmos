@@ -50,23 +50,29 @@ def prepare_profile(src):
     version = '.'.join(re.search(rf'#define {key}\s+(\d+)', header).group(1) for key in
                        ['V8_MAJOR_VERSION', 'V8_MINOR_VERSION', 'V8_BUILD_NUMBER', 'V8_PATCH_LEVEL'])
     base = f'{BUCKET}/{version}'
-    meta = json.loads(fetch(f'{base}/meta.json'))
-    validate_meta(meta, revision, version)
     target = v8 / PROFILE
     # Keep a separate receipt: upstream's meta.json describes ALL four profiles
     # and must not imply they were downloaded when only x64 was requested here.
     receipt = target.with_name('ohos-builtins-profile.json')
     cached = json.loads(receipt.read_text()) if receipt.exists() else {}
     data = target.read_bytes() if target.exists() else b''
-    if (cached.get('revision') != revision or cached.get('version') != version or
+    valid_bytes = data.startswith(b'block_hint,') and b'builtin_hash,' in data
+    changed = False
+    if (not valid_bytes or cached.get('revision') != revision or
+            cached.get('version') != version or
             cached.get('sha256') != hashlib.sha256(data).hexdigest()):
+        meta = json.loads(fetch(f'{base}/meta.json'))
+        validate_meta(meta, revision, version)
         data = fetch(f'{base}/x64.profile')
-    if not data.startswith(b'block_hint,') or b'builtin_hash,' not in data:
-        raise ValueError('Invalid builtins PGO profile contents')
+        if not data.startswith(b'block_hint,') or b'builtin_hash,' not in data:
+            raise ValueError('Invalid builtins PGO profile contents')
+        changed = True
     result = {'revision': revision, 'version': version, 'profile': PROFILE,
-              'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)}
+              'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data),
+              'changed': changed}
     write_changed(target, data)
-    write_changed(receipt, (json.dumps(result, indent=2) + '\n').encode())
+    write_changed(receipt, (json.dumps(
+        {k: v for k, v in result.items() if k != 'changed'}, indent=2) + '\n').encode())
     return result
 
 
@@ -76,15 +82,18 @@ def main():
     enabled = re.search(r'(?m)^v8_enable_builtins_optimization\s*=\s*(true|false)\s*$', config).group(1) == 'true'
     context_snapshot = re.search(r'(?m)^use_v8_context_snapshot\s*=\s*(true|false)\s*$', config).group(1) == 'true'
     report = {'enabled': enabled}
+    profile_changed = False
     if enabled:
-        report.update(prepare_profile(src))
+        profile_report = prepare_profile(src)
+        profile_changed = bool(profile_report.pop('changed', False))
+        report.update(profile_report)
     args = src / out / 'args.gn'
     original = args.read_text()
     updated = setting(original, 'v8_enable_builtins_optimization', str(enabled).lower())
     updated = setting(updated, 'v8_builtins_profiling_log_file', json.dumps(PROFILE if enabled else 'default'))
     updated = setting(updated, 'use_v8_context_snapshot', str(context_snapshot).lower())
     write_changed(args, updated.encode())
-    if enabled or updated != original:
+    if updated != original or profile_changed or not (src / out / 'build.ninja').exists():
         subprocess.run([str(src / 'buildtools/linux64/gn'), 'gen', out], cwd=src, check=True)
     # Counts include any other pending work in this checkout, not just PGO.
     plan = subprocess.check_output([str(src / 'third_party/ninja/ninja'), '-C', out, '-n', 'gn_all'], cwd=src, text=True)

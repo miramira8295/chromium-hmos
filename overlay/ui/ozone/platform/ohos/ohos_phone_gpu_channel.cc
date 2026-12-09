@@ -22,6 +22,7 @@
 #include "base/synchronization/lock.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/task/thread_pool.h"
+#include "ui/ozone/platform/ohos/ohos_gpu_child_channel.h"
 #include "ui/ozone/platform/ohos/ohos_native_window_registry.h"
 #include "ui/ozone/platform/ohos/ohos_output_color_config.h"
 #include "ui/ozone/platform/ohos/ohos_overlay_api.h"
@@ -342,6 +343,7 @@ void ReceiveFrames(std::shared_ptr<Connection> connection) {
               reply.result =
                   static_cast<uint32_t>(phone_gpu::Result::kPresented);
               if (!connection->presented.exchange(true)) {
+                NotifyOhosPhoneGpuFirstFramePresented();
                 LOG(WARNING) << "OHOS phone GPU: first frame presented using "
                                 "shared NativeBuffer";
               }
@@ -467,6 +469,7 @@ void ReceiveFrames(std::shared_ptr<Connection> connection) {
     }
     if (reply.result == phone_gpu::Result::kPresented &&
         !connection->presented.exchange(true)) {
+      NotifyOhosPhoneGpuFirstFramePresented();
       LOG(WARNING) << "OHOS phone GPU: first frame presented widget="
                    << frame.widget << " size=" << frame.width << "x"
                    << frame.height;

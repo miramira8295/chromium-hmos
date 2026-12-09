@@ -46,9 +46,9 @@ class BuiltinsPgoTest(unittest.TestCase):
             self.assertEqual(result['revision'], REVISION)
         profile = self.src / 'v8' / pgo.PROFILE
         before = profile.stat().st_mtime_ns
-        with patch.object(pgo.subprocess, 'check_output', return_value=REVISION), patch.object(pgo, 'fetch', return_value=json.dumps(META).encode()) as fetch:
+        with patch.object(pgo.subprocess, 'check_output', return_value=REVISION), patch.object(pgo, 'fetch') as fetch:
             pgo.prepare_profile(self.src)
-            self.assertEqual(fetch.call_count, 1)
+            self.assertEqual(fetch.call_count, 0)
         self.assertEqual(profile.stat().st_mtime_ns, before)
         self.assertFalse(profile.with_name('meta.json').exists())
         profile.write_bytes(b'corrupt')

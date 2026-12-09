@@ -802,6 +802,16 @@ void ForwardOhosSurfacesToGpuChild() {
   ForwardOhosSurfacesLocked(side);
 }
 
+void NotifyOhosPhoneGpuFirstFramePresented() {
+  const uint64_t generation = History().generation.load();
+  if (generation == 0) {
+    return;
+  }
+  base::ThreadPool::PostTask(
+      FROM_HERE, {base::MayBlock()},
+      base::BindOnce(&ClearGpuChildDoubtIfSettled, generation));
+}
+
 namespace {
 
 bool ForwardGpuChildLogToHilog(int severity,
@@ -1212,7 +1222,8 @@ bool WaitForOhosGpuChildBootstrap(std::string* encoded_params,
     side.changed.TimedWait(remaining);
   }
   *encoded_params = side.encoded_params;
-  *fds = side.fds;
+  *fds = std::move(side.fds);
+  side.fds.clear();
   return true;
 }
 

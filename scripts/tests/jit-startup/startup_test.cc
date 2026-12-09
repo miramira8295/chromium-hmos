@@ -37,23 +37,24 @@ struct MemoryScenario {
     errno = EACCES;
     return true;
   }
+  size_t expected_probe_size = kOhosJitProbeRangeSize;
   long PageSize() { return 4096; }
   void* Map(size_t size) {
-    assert(size == kOhosJitProbeRangeSize);
+    assert(size == expected_probe_size);
     return Fail() ? MAP_FAILED : &page;
   }
   int Protect(void* address, size_t size, int protection) {
     assert(address == &page);
-    assert(size == (protections.empty() ? kOhosJitProbeRangeSize : 4096));
+    assert(size == (protections.empty() ? expected_probe_size : 4096));
     protections.push_back(protection);
     return Fail() ? -1 : 0;
   }
   int Discard(void* address, size_t size) {
-    assert(address == &page && size == kOhosJitProbeRangeSize);
+    assert(address == &page && size == expected_probe_size);
     return Fail() ? -1 : 0;
   }
   int Unmap(void* address, size_t size) {
-    assert(address == &page && size == kOhosJitProbeRangeSize);
+    assert(address == &page && size == expected_probe_size);
     ++unmapped;
     return Fail() ? -1 : 0;
   }
@@ -136,14 +137,25 @@ int main() {
   assert(JitlessRequested("--trace-gc --jitless"));
   assert(JitlessRequested("--jitless=true,--expose-gc"));
   assert(JitlessRequested("--jitless=1\t--wasm-jitless"));
+  assert(JitlessRequested("-jitless"));
   assert(JitlessRequested("--no-jitless --jitless"));
+  assert(JitlessRequested("--no_jitless -jitless"));
+  assert(JitlessRequested("--jitless -- --no-jitless"));
   assert(!JitlessRequested("--wasm-jitless --trace-gc"));
   assert(!JitlessRequested("--jitless=false"));
   assert(!JitlessRequested("--jitless --nojitless"));
   assert(!JitlessRequested("--jitless --no-jitless"));
+  assert(!JitlessRequested("--jitless -no_jitless"));
   assert(!JitlessRequested("--jitless --jitless=0"));
   assert(!JitlessRequested("--jitless-other"));
   assert(!JitlessRequested(" \t\n"));
+  // Verify single-page resume probe also works cleanly.
+  {
+    MemoryScenario page_only;
+    page_only.expected_probe_size = 4096;
+    auto p = ProbeOhosJitMemoryWith(MemoryOperations{page_only}, /*single_page=*/true);
+    assert(p.available && page_only.unmapped == 1);
+  }
   std::cout << "PASS: full CodeRange lifecycle/cleanup, JIT opt-out, capability, probe failures, "
                "bounded retry and explicit V8 flags\n";
 }

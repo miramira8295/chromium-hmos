@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -72,16 +73,21 @@ struct GpuChannelManagerDelegate {
 ''',
         })
 
+    @unittest.skipUnless(sys.platform.startswith('linux'),
+                         'CloseInheritedFds uses Linux SYS_getdents64')
     def test_fork_cleanup_keeps_trace_numbers_without_leaking_app_channels(self):
         source = (ROOT / 'overlay/base/process/fork_server_ohos.cc').read_text()
-        functions = '\n'.join(function(source, name) for name in (
-            'bool IsLoaderRelroFd(', 'bool IsSystemTraceMarkerFd(', 'bool CloseInheritedFds('))
-        # macOS has no /proc. Redirect only the directory lookup to a fixture
-        # containing real symlinks; all close/readlink/fcntl/fork/mmap are real.
-        functions = functions.replace('opendir("/proc/self/fd")', 'opendir(fd_directory.c_str())')
+        raw_header_start = source.index('struct RawDirent64Header {')
+        raw_header_end = source.index('static_assert(sizeof(RawDirent64Header) == 19);', raw_header_start) + len('static_assert(sizeof(RawDirent64Header) == 19);')
+        functions = source[raw_header_start:raw_header_end] + '\n' + '\n'.join(function(source, name) for name in (
+            'bool ParseNonNegativeFd(', 'bool IsLoaderRelroFd(', 'bool IsSystemTraceMarkerFd(', 'bool CloseInheritedFds('))
+        # Redirect only the directory lookup to a fixture containing real
+        # symlinks; all close/readlinkat/fcntl/fork/mmap/getdents64 are real.
+        functions = functions.replace('open("/proc/self/fd",', 'open(fd_directory.c_str(),')
         compile_run(r'''
 #include <cassert>
 #include <climits>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -89,7 +95,9 @@ struct GpuChannelManagerDelegate {
 #include <fcntl.h>
 #include <string>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>

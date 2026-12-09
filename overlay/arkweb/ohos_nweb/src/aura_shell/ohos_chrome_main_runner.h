@@ -5,6 +5,7 @@
 #define OHOS_NWEB_SRC_AURA_SHELL_OHOS_CHROME_MAIN_RUNNER_H_
 
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -51,7 +52,9 @@ class OhosChromeMainRunner {
 
   mutable std::mutex mutex_;
   bool started_ = false;
-  bool jit_visible_ = false;
+  bool starting_ = false;
+  std::set<std::string> visible_components_;
+  bool jit_had_hidden_ = false;
   AuraStartupConfig startup_config_;
   std::vector<std::string> arguments_;
   std::thread chrome_thread_;
