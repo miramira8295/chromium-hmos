@@ -474,9 +474,15 @@ bool OhosChromeMainRunner::EnsureStarted(const AuraStartupConfig& config) {
   }
 
   if (fork_server_needed) {
-    // Start the fork server BEFORE PrepareSharedBufferAllocator() and WITHOUT
-    // holding mutex_ so the forked server inherits neither gralloc/Binder state
-    // nor a locked mutex.
+    // Prepare the shared-buffer gralloc/allocator BEFORE StartOhosForkServer()
+    // so forked GPU children inherit the initialized mapper state instead of
+    // stalling in Binder (-13), and run BOTH without holding mutex_.
+    if (needs_shared_buffer) {
+      const bool prepared = ui::phone_gpu::PrepareSharedBufferAllocator();
+      AURA_LOG_I(
+          "AuraShell phone GPU shared-buffer allocator prepared=%{public}d",
+          prepared);
+    }
     if (!base::internal::StartOhosForkServer(render_library)) {
       AURA_LOG_E(
           "AuraShell failed to start early phone fork server errno=%{public}d",
@@ -484,12 +490,6 @@ bool OhosChromeMainRunner::EnsureStarted(const AuraStartupConfig& config) {
       std::lock_guard<std::mutex> lock(mutex_);
       starting_ = false;
       return false;
-    }
-    if (needs_shared_buffer) {
-      const bool prepared = ui::phone_gpu::PrepareSharedBufferAllocator();
-      AURA_LOG_I(
-          "AuraShell phone GPU shared-buffer allocator prepared=%{public}d",
-          prepared);
     }
     AURA_LOG_I("AuraShell experimental phone fork server ready before ChromeMain; "
                "same UID, no renderer sandbox");
