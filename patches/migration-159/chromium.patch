@@ -32071,51 +32071,13 @@ index 2854acc63625a941aa4975acd148864c89684bd8..d322f6923bf7aa4dbe295c28d7e245a3
      kOsAny
    };
 diff --git a/gpu/config/gpu_driver_bug_list.json b/gpu/config/gpu_driver_bug_list.json
-index b3b09f1a13ccb84967379f068482de537b400478..9d859d078baf40f91609a37684083d7ccaf74f3e 100644
+index b3b09f1a13ccb84967379f068482de537b400478..f7434ae984cae0fb7c208564f0064ddcf0c8c40e 100644
 --- a/gpu/config/gpu_driver_bug_list.json
 +++ b/gpu/config/gpu_driver_bug_list.json
-@@ -3585,6 +3585,1199 @@
+@@ -3585,6 +3585,1115 @@
        "features": [
          "d3d12_persistent_upload_buffer_map"
        ]
-+    },
-+    {
-+      "id": 900,
-+      "description": "[HarmonyOS, from Android rule 1] Imagination driver doesn't like uploading lots of buffer data constantly",
-+      "cr_bugs": [
-+        178093
-+      ],
-+      "os": {
-+        "type": "ohos"
-+      },
-+      "gl_vendor": "Imagination.*",
-+      "gl_type": "gles",
-+      "gl_version": {
-+        "op": "<",
-+        "value": "3.0"
-+      },
-+      "features": [
-+        "use_client_side_arrays_for_stream_buffers"
-+      ]
-+    },
-+    {
-+      "id": 901,
-+      "description": "[HarmonyOS, from Android rule 2] ARM driver doesn't like uploading lots of buffer data constantly",
-+      "cr_bugs": [
-+        178093
-+      ],
-+      "os": {
-+        "type": "ohos"
-+      },
-+      "gl_vendor": "ARM.*",
-+      "gl_type": "gles",
-+      "gl_version": {
-+        "op": "<",
-+        "value": "3.0"
-+      },
-+      "features": [
-+        "use_client_side_arrays_for_stream_buffers"
-+      ]
 +    },
 +    {
 +      "id": 902,
@@ -32144,21 +32106,6 @@ index b3b09f1a13ccb84967379f068482de537b400478..9d859d078baf40f91609a37684083d7c
 +      "gl_vendor": "Imagination.*",
 +      "features": [
 +        "unbind_fbo_on_context_switch"
-+      ]
-+    },
-+    {
-+      "id": 904,
-+      "cr_bugs": [
-+        231082
-+      ],
-+      "description": "[HarmonyOS, from Android rule 24] Mali-4xx drivers throw an error when a buffer object's size is set to 0",
-+      "os": {
-+        "type": "ohos"
-+      },
-+      "gl_vendor": "ARM.*",
-+      "gl_renderer": ".*Mali-4.*",
-+      "features": [
-+        "use_non_zero_size_for_client_side_stream_buffers"
 +      ]
 +    },
 +    {
@@ -32220,22 +32167,6 @@ index b3b09f1a13ccb84967379f068482de537b400478..9d859d078baf40f91609a37684083d7c
 +      ]
 +    },
 +    {
-+      "id": 910,
-+      "cr_bugs": [
-+        150500,
-+        414816
-+      ],
-+      "description": "[HarmonyOS, from Android rule 91] ETC1 non-power-of-two sized textures crash older IMG drivers",
-+      "os": {
-+        "type": "ohos"
-+      },
-+      "gl_vendor": ".*Imagination.*",
-+      "gl_renderer": ".*PowerVR SGX 5.*",
-+      "features": [
-+        "etc1_power_of_two_only"
-+      ]
-+    },
-+    {
 +      "id": 911,
 +      "description": "[HarmonyOS, from Android rule 93] The GL implementation on the Android emulator has problems with PBOs.",
 +      "cr_bugs": [
@@ -32272,21 +32203,6 @@ index b3b09f1a13ccb84967379f068482de537b400478..9d859d078baf40f91609a37684083d7c
 +      "gl_vendor": "Imagination.*",
 +      "features": [
 +        "gl_clear_broken"
-+      ]
-+    },
-+    {
-+      "id": 914,
-+      "description": "[HarmonyOS, from Android rule 98] PowerVR SGX 540 drivers throw GL_OUT_OF_MEMORY error when a buffer object's size is set to 0",
-+      "cr_bugs": [
-+        451501
-+      ],
-+      "os": {
-+        "type": "ohos"
-+      },
-+      "gl_vendor": "Imagination.*",
-+      "gl_renderer": "PowerVR SGX 540",
-+      "features": [
-+        "use_non_zero_size_for_client_side_stream_buffers"
 +      ]
 +    },
 +    {
