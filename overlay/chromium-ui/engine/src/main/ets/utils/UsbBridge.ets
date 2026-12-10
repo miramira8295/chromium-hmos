@@ -227,7 +227,7 @@ export class UsbBridge {
 
   private static isUsbSupported(): boolean {
     try {
-      return canIUse('SystemCapability.USB.USBManager') && usb !== undefined;
+      return canIUse('SystemCapability.USB.USBManager');
     } catch {
       return false;
     }
@@ -235,7 +235,7 @@ export class UsbBridge {
 
   private static isSerialSupported(): boolean {
     try {
-      return canIUse('SystemCapability.USB.USBManager.Serial') && serial !== undefined;
+      return canIUse('SystemCapability.USB.USBManager.Serial');
     } catch {
       return false;
     }

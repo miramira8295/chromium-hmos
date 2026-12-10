@@ -400,7 +400,7 @@ class SharedBluetoothRuntime {
       if (created) {
         this.cleanupClosedDevice(address);
       }
-      throw error;
+      throw (error instanceof Error ? error : new Error(String(error)));
     }
     this.sendReply(componentId, { id: id, ok: true });
   }
@@ -583,7 +583,7 @@ class SharedBluetoothRuntime {
               this.characteristicCallbacks.delete(address);
             }
           }
-          throw error;
+          throw (error instanceof Error ? error : new Error(String(error)));
         }
       } else {
         try {
