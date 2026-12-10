@@ -233,6 +233,136 @@ class IncrementalPatchTest(unittest.TestCase):
                 else:
                     self.assertGreater(fixture.stat().st_mtime_ns, fixed_time)
 
+    def test_158_stacked_patches_preserve_mtime_and_skip_retire(self):
+        retire = "retire_incremental_patch() {" + BUILD_SCRIPT.split(
+            "retire_incremental_patch() {", 1
+        )[1].split("# Compiling and packaging", 1)[0]
+        guard = BUILD_SCRIPT.split("# --- 158 stacked-patch guard ---", 1)[1].split(
+            "# --- end 158 stacked-patch guard ---", 1
+        )[0]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            adapter, chromium = root / "adapter", root / "chromium"
+            out = "out/ohos_arm64"
+            subrepos = [
+                chromium,
+                chromium / "third_party/dav1d/libdav1d",
+                chromium / "third_party/libvpx/source/libvpx",
+                chromium / "third_party/ffmpeg",
+                chromium / "third_party/angle",
+                chromium / "third_party/skia",
+                chromium / "third_party/dawn",
+            ]
+            adapter.mkdir()
+            self.run_command("git", "init", "-q", cwd=adapter)
+            for repo in subrepos:
+                repo.mkdir(parents=True, exist_ok=True)
+                self.run_command("git", "init", "-q", cwd=repo)
+                self.run_command("git", "config", "core.autocrlf", "false", cwd=repo)
+            (chromium / out).mkdir(parents=True, exist_ok=True)
+            (adapter / "scripts").mkdir()
+            shutil.copy2(PROJECT / "scripts/refresh-incremental-patch.py", adapter / "scripts")
+            import difflib
+            def make_patch(path, before, after):
+                return f"diff --git a/{path} b/{path}\n" + "".join(
+                    difflib.unified_diff(before.splitlines(True), after.splitlines(True),
+                                         fromfile=f"a/{path}", tofile=f"b/{path}")
+                )
+
+            patches_dir = adapter / "patches"
+            patches_dir.mkdir()
+            patch_repos = {
+                "ohos-dav1d-qos-158.patch": chromium / "third_party/dav1d/libdav1d",
+                "ohos-libvpx-qos-158.patch": chromium / "third_party/libvpx/source/libvpx",
+                "ohos-ffmpeg-qos-158.patch": chromium / "third_party/ffmpeg",
+                "ohos-ffmpeg-thinlto-158.patch": chromium / "third_party/ffmpeg",
+                "ohos-angle-fixes-158.patch": chromium / "third_party/angle",
+                "ohos-skia-fixes-158.patch": chromium / "third_party/skia",
+                "ohos-dawn-fixes-158.patch": chromium / "third_party/dawn",
+            }
+            for idx, name in enumerate([
+                "ohos-media-codec-fixes-158.patch",
+                "ohos-video-perf-158.patch",
+                "ohos-dav1d-qos-158.patch",
+                "ohos-libvpx-qos-158.patch",
+                "ohos-ffmpeg-qos-158.patch",
+                "ohos-ffmpeg-thinlto-158.patch",
+                "ohos-angle-fixes-158.patch",
+                "ohos-media-zerocopy-fixes-158.patch",
+                "ohos-dawn-backend-fixes-158.patch",
+                "ohos-display-compositing-gpu-158.patch",
+                "ohos-vulkan-gl-zero-copy-158.patch",
+                "ohos-skia-fixes-158.patch",
+                "ohos-skia-backend-fixes-158.patch",
+                "ohos-dawn-fixes-158.patch",
+                "ohos-media-audio-fixes-158.patch",
+                "ohos-media-capture-fixes-158.patch",
+                "ohos-video-capture-in-process-158.patch",
+                "ohos-media-system-permission-158.patch",
+                "ohos-media-facing-mode-158.patch",
+            ]):
+                repo = patch_repos.get(name, chromium)
+                f = f"nop_{idx}.txt"
+                (repo / f).write_text("before\n", encoding="utf-8")
+                self.run_command("git", "add", f, cwd=repo)
+                (repo / f).write_text("after\n", encoding="utf-8")
+                (patches_dir / name).write_text(make_patch(f, "before\n", "after\n"), encoding="utf-8")
+
+            target = chromium / "mojom_header.h"
+            # Downstream replaces the line added by upstream so upstream cannot
+            # reverse-check until downstream is retired or stamped.
+            base = "line1\nline2\nline4\n"
+            up_v1 = "line1\nup_v1\nline4\n"
+            up_v2 = "line1\nup_v2\nline4\n"
+            down_v1 = "line1\ndown_from_up_v1\nline4\n"
+            down_v2 = "line1\ndown_from_up_v2\nline4\n"
+            target.write_text(down_v1, encoding="utf-8")
+            self.run_command("git", "add", "mojom_header.h", cwd=chromium)
+            fixed_time = 1700000000000000000
+            os.utime(target, ns=(fixed_time, fixed_time))
+
+            script = "\n".join([
+                "set -euo pipefail",
+                'readonly repo_root="$(pwd)/adapter"',
+                'readonly src="$(pwd)/chromium"',
+                f'readonly out="{out}"',
+                'say() { printf "%s\\n" "$*"; }',
+                'die() { printf "%s\\n" "$*" >&2; exit 1; }',
+                HELPER, retire, guard,
+            ])
+            (root / "exercise158.sh").write_text(script, encoding="utf-8", newline="\n")
+
+            (patches_dir / "ohos-vulkan-gl-zero-copy-158.patch").write_text(
+                make_patch("mojom_header.h", base, up_v1), encoding="utf-8")
+            (patches_dir / "ohos-display-compositing-gpu-158.patch").write_text(
+                make_patch("mojom_header.h", up_v1, down_v1), encoding="utf-8")
+            self.run_command("git", "add", "patches", cwd=adapter)
+            self.run_command("git", "-c", "user.name=T", "-c", "user.email=t@e", "commit", "-qm", "v1", cwd=adapter)
+
+            # 1st run (no stamp yet): unstacks once to verify prerequisite, then restores unchanged mtime.
+            out1 = self.run_command(BASH, "exercise158.sh", cwd=root)
+            self.assertIn("retired incremental patch ohos-display-compositing-gpu-158.patch", out1)
+            self.assertEqual(target.read_text(encoding="utf-8"), down_v1)
+            self.assertEqual(target.stat().st_mtime_ns, fixed_time)
+
+            # 2nd run (stamp present): skips retiring downstream completely and leaves mtime untouched.
+            out2 = self.run_command(BASH, "exercise158.sh", cwd=root)
+            self.assertNotIn("retired incremental patch ohos-display-compositing-gpu-158.patch", out2)
+            self.assertEqual(target.read_text(encoding="utf-8"), down_v1)
+            self.assertEqual(target.stat().st_mtime_ns, fixed_time)
+
+            # 3rd run (upstream modified): retires downstream, refreshes upstream, reapplies downstream.
+            (patches_dir / "ohos-vulkan-gl-zero-copy-158.patch").write_text(
+                make_patch("mojom_header.h", base, up_v2), encoding="utf-8")
+            (patches_dir / "ohos-display-compositing-gpu-158.patch").write_text(
+                make_patch("mojom_header.h", up_v2, down_v2), encoding="utf-8")
+            self.run_command("git", "add", "patches", cwd=adapter)
+            self.run_command("git", "-c", "user.name=T", "-c", "user.email=t@e", "commit", "-qm", "v2", cwd=adapter)
+            out3 = self.run_command(BASH, "exercise158.sh", cwd=root)
+            self.assertIn("retired incremental patch ohos-display-compositing-gpu-158.patch", out3)
+            self.assertEqual(target.read_text(encoding="utf-8"), down_v2)
+            self.assertGreater(target.stat().st_mtime_ns, fixed_time)
+
 
 if __name__ == "__main__":
     unittest.main()

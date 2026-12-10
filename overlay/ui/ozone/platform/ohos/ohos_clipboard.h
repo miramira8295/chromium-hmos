@@ -14,6 +14,7 @@
 #include "ui/ozone/public/platform_clipboard.h"
 
 struct OH_Pasteboard;
+struct OH_PasteboardObserver;
 
 namespace ui {
 

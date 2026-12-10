@@ -177,11 +177,60 @@ else
       apply_incremental_patch "${repo_root}/patches/ohos-lumie-shell-action-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-audio-device-routing-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-remote-debugging-158.patch"
-      # Downstream Batch 2 codec fixes edit lines in dav1d_video_decoder.cc
-      # introduced by ohos-video-perf-158.patch; unstack first on persistent
-      # runners so the prerequisite check sees the upstream context.
-      retire_incremental_patch "${repo_root}/patches/ohos-media-codec-fixes-158.patch"
-      apply_incremental_patch "${repo_root}/patches/ohos-video-perf-158.patch"
+      # --- 158 stacked-patch guard ---
+      # Downstream Batch 2 codec/GPU patches edit lines introduced by
+      # ohos-video-perf-158.patch and ohos-vulkan-gl-zero-copy-158.patch.
+      # Skip unstacking when the prerequisite patch is already present or
+      # unchanged (matching its recorded sha256 stamp), and preserve mtimes of
+      # unchanged files so unmodified .mojom/.h headers do not retrigger full
+      # downstream rebuilds.
+      stacked_158_stamps="${src}/${out}/.patch-stamps"
+      stacked_158_backup="$(mktemp -d)"
+      trap 'rm -rf "${stacked_158_backup:-}"' EXIT
+      patch_file_sha256() {
+        if command -v sha256sum >/dev/null 2>&1; then
+          sha256sum "$1" | awk '{print $1}'
+        elif command -v shasum >/dev/null 2>&1; then
+          shasum -a 256 "$1" | awk '{print $1}'
+        else
+          python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"
+        fi
+      }
+      patch_stamp_matches() {
+        local stamp="${stacked_158_stamps}/${1##*/}.sha256"
+        [[ -f "$stamp" ]] && [[ "$(cat "$stamp" 2>/dev/null)" == "$(patch_file_sha256 "$1")" ]]
+      }
+      write_patch_stamp() {
+        mkdir -p "$stacked_158_stamps"
+        patch_file_sha256 "$1" >"${stacked_158_stamps}/${1##*/}.sha256"
+      }
+      backup_patch_files() {
+        local p f
+        for p in "$@"; do
+          [[ -f "$p" ]] || continue
+          while read -r f; do
+            if [[ -f "${src}/${f}" && ! -f "${stacked_158_backup}/${f}" ]]; then
+              mkdir -p "${stacked_158_backup}/$(dirname "$f")"
+              cp -p "${src}/${f}" "${stacked_158_backup}/${f}"
+            fi
+          done < <(awk '/^diff --git / {sub(/^b\//, "", $4); print $4}' "$p")
+        done
+      }
+      backup_patch_files \
+        "${repo_root}/patches/ohos-media-codec-fixes-158.patch" \
+        "${repo_root}/patches/ohos-media-zerocopy-fixes-158.patch" \
+        "${repo_root}/patches/ohos-dawn-backend-fixes-158.patch" \
+        "${repo_root}/patches/ohos-display-compositing-gpu-158.patch"
+      if git -C "$src" apply -C0 --reverse --check \
+            "${repo_root}/patches/ohos-video-perf-158.patch" 2>/dev/null || \
+         { patch_stamp_matches "${repo_root}/patches/ohos-video-perf-158.patch" && \
+           git -C "$src" apply -C0 --reverse --check \
+             "${repo_root}/patches/ohos-media-codec-fixes-158.patch" 2>/dev/null; }; then
+        say "incremental patch ohos-video-perf-158.patch already applied"
+      else
+        retire_incremental_patch "${repo_root}/patches/ohos-media-codec-fixes-158.patch"
+        apply_incremental_patch "${repo_root}/patches/ohos-video-perf-158.patch"
+      fi
       apply_incremental_patch "${repo_root}/patches/ohos-dav1d-qos-158.patch" \
         "${src}/third_party/dav1d/libdav1d"
       apply_incremental_patch "${repo_root}/patches/ohos-libvpx-qos-158.patch" \
@@ -192,12 +241,22 @@ else
         "${src}/third_party/ffmpeg"
       apply_incremental_patch "${repo_root}/patches/ohos-angle-fixes-158.patch" \
         "${src}/third_party/angle"
-      # Downstream 158 patches layer over ohos-vulkan-gl-zero-copy-158.patch;
-      # unstack them first so its idempotence check sees the prerequisite tree.
-      retire_incremental_patch "${repo_root}/patches/ohos-media-zerocopy-fixes-158.patch"
-      retire_incremental_patch "${repo_root}/patches/ohos-dawn-backend-fixes-158.patch"
-      retire_incremental_patch "${repo_root}/patches/ohos-display-compositing-gpu-158.patch"
-      apply_incremental_patch "${repo_root}/patches/ohos-vulkan-gl-zero-copy-158.patch"
+      if git -C "$src" apply -C0 --reverse --check \
+            "${repo_root}/patches/ohos-vulkan-gl-zero-copy-158.patch" 2>/dev/null || \
+         { patch_stamp_matches "${repo_root}/patches/ohos-vulkan-gl-zero-copy-158.patch" && \
+           { git -C "$src" apply -C0 --reverse --check \
+               "${repo_root}/patches/ohos-media-zerocopy-fixes-158.patch" 2>/dev/null || \
+             git -C "$src" apply -C0 --reverse --check \
+               "${repo_root}/patches/ohos-dawn-backend-fixes-158.patch" 2>/dev/null || \
+             git -C "$src" apply -C0 --reverse --check \
+               "${repo_root}/patches/ohos-display-compositing-gpu-158.patch" 2>/dev/null; }; }; then
+        say "incremental patch ohos-vulkan-gl-zero-copy-158.patch already applied"
+      else
+        retire_incremental_patch "${repo_root}/patches/ohos-media-zerocopy-fixes-158.patch"
+        retire_incremental_patch "${repo_root}/patches/ohos-dawn-backend-fixes-158.patch"
+        retire_incremental_patch "${repo_root}/patches/ohos-display-compositing-gpu-158.patch"
+        apply_incremental_patch "${repo_root}/patches/ohos-vulkan-gl-zero-copy-158.patch"
+      fi
       apply_incremental_patch "${repo_root}/patches/ohos-skia-fixes-158.patch" \
         "${src}/third_party/skia"
       apply_incremental_patch "${repo_root}/patches/ohos-skia-backend-fixes-158.patch"
@@ -212,6 +271,17 @@ else
       apply_incremental_patch "${repo_root}/patches/ohos-media-system-permission-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-media-facing-mode-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-display-compositing-gpu-158.patch"
+      write_patch_stamp "${repo_root}/patches/ohos-video-perf-158.patch"
+      write_patch_stamp "${repo_root}/patches/ohos-vulkan-gl-zero-copy-158.patch"
+      while IFS= read -r -d '' saved_file; do
+        rel_file="${saved_file#"${stacked_158_backup}/"}"
+        if cmp -s "${saved_file}" "${src}/${rel_file}"; then
+          touch -r "${saved_file}" "${src}/${rel_file}"
+        fi
+      done < <(find "${stacked_158_backup}" -type f -print0)
+      rm -rf "$stacked_158_backup"
+      trap - EXIT
+      # --- end 158 stacked-patch guard ---
       apply_incremental_patch "${repo_root}/patches/ohos-display-vsync-color-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-display-shell-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-webrtc-capture-fixes-158.patch" \

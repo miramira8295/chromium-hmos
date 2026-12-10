@@ -64,18 +64,18 @@ std::pair<std::string, uint64_t> ReadSystemFontFamilySnapshot() {
 // static
 const AtomicString& FontCache::SystemFontFamily() {
   thread_local uint64_t cached_generation = 0;
-  thread_local AtomicString cached_family;
+  thread_local base::NoDestructor<AtomicString> cached_family;
   SystemFontFamilyState& state = SharedSystemFontFamilyState();
   const uint64_t current = state.generation.load(std::memory_order_acquire);
-  if (cached_generation != current || cached_family.empty()) {
+  if (cached_generation != current || cached_family->empty()) {
     auto [family, snapshot_gen] = ReadSystemFontFamilySnapshot();
-    cached_family = AtomicString::FromUTF8(family);
-    if (cached_family.empty()) {
-      cached_family = font_family_names::kSans;
+    *cached_family = ToAtomicString(SkString(family.data(), family.size()));
+    if (cached_family->empty()) {
+      *cached_family = font_family_names::kSans;
     }
     cached_generation = snapshot_gen;
   }
-  return cached_family;
+  return *cached_family;
 }
 
 // static
