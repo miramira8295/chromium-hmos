@@ -1013,6 +1013,11 @@ std::optional<ContentSettingsType> ContentTypeForOhosPermission(
   return std::nullopt;
 }
 
+std::set<std::string>& PermissionsAlreadyRequested() {
+  static base::NoDestructor<std::set<std::string>> requested;
+  return *requested;
+}
+
 void ClearRequestedPermissionsIfReset(ContentSettingsType type,
                                       ::system_permission_settings::SystemPermission state) {
   // HarmonyOS API 20+ reports "Ask every time" / reclaimed one-time grants as
@@ -1031,11 +1036,6 @@ constexpr ContentSettingsType kOhosBackedPermissions[] = {
     ContentSettingsType::MEDIASTREAM_MIC,
     ContentSettingsType::SENSORS,
 };
-
-std::set<std::string>& PermissionsAlreadyRequested() {
-  static base::NoDestructor<std::set<std::string>> requested;
-  return *requested;
-}
 
 // Keyed by the request id the shell echoes back, so every caller waiting on a
 // specific permission is answered once that request finishes.
