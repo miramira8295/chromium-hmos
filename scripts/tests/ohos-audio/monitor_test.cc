@@ -1,10 +1,12 @@
 // Test the production monitor and callback with a deterministic audio task
 // queue.
+#include <atomic>
 #include <cassert>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -126,7 +128,29 @@ OH_AudioCommon_Result OH_AudioRoutingManager_UnregisterDeviceChangeCallback(
   return AUDIOCOMMON_RESULT_SUCCESS;
 }
 
+using MicBlockCallback = void (*)(OH_AudioDeviceDescriptorArray*,
+                                  OH_AudioDevice_BlockStatus, void*);
+MicBlockCallback mic_callback = nullptr;
+OH_AudioCommon_Result OH_AudioRoutingManager_IsMicBlockDetectionSupported(
+    OH_AudioRoutingManager* owner, bool* supported) {
+  assert(owner == &manager);
+  *supported = true;
+  return AUDIOCOMMON_RESULT_SUCCESS;
+}
+OH_AudioCommon_Result OH_AudioRoutingManager_SetMicBlockStatusCallback(
+    OH_AudioRoutingManager* owner, MicBlockCallback callback, void* user_data) {
+  assert(owner == &manager && !user_data);
+  mic_callback = callback;
+  return AUDIOCOMMON_RESULT_SUCCESS;
+}
+
 namespace media {
+std::string preferred_output_id = "1";
+std::string GetDefaultOhosAudioDeviceId(bool input) {
+  assert(!input);
+  return preferred_output_id;
+}
+
 struct AudioManagerBase {
   int output_changes = 0;
   void NotifyAllOutputDeviceChangeListeners() { ++output_changes; }
@@ -135,6 +159,7 @@ struct AudioManagerBase {
 };
 struct AudioManagerOhos : AudioManagerBase {
   bool monitoring_devices_ = false;
+  std::string last_preferred_output_id_;
   base::WeakPtrFactory<AudioManagerOhos> weak_factory_{this};
   void StartDeviceMonitor();
   void OnDevicesChanged(bool);
@@ -164,6 +189,12 @@ int main() {
   audio.StartDeviceMonitor();
   audio.StartDeviceMonitor();
   assert(registrations == 1 && listener);
+  assert(mic_callback);
+  mic_callback(nullptr, AUDIO_DEVICE_BLOCKED, nullptr);
+  assert(media::GetDeviceChangeSubscription().mic_blocked.load());
+  mic_callback(nullptr, AUDIO_DEVICE_UNBLOCKED, nullptr);
+  assert(!media::GetDeviceChangeSubscription().mic_blocked.load());
+  media::preferred_output_id = "9";
   DeviceChanged in_flight = listener;
   listener(AUDIO_DEVICE_CHANGE_TYPE_CONNECT,
            new OH_AudioDeviceDescriptorArray{1, outputs});
@@ -174,6 +205,11 @@ int main() {
            new OH_AudioDeviceDescriptorArray{1, inputs});
   base::runner.Drain();
   assert(audio.output_changes == 1 && system->notifications == 2);
+  // A connection notification can leave the preferred output unchanged.
+  listener(AUDIO_DEVICE_CHANGE_TYPE_CONNECT,
+           new OH_AudioDeviceDescriptorArray{1, outputs});
+  base::runner.Drain();
+  assert(audio.output_changes == 1 && system->notifications == 3);
   listener(AUDIO_DEVICE_CHANGE_TYPE_DISCONNECT,
            new OH_AudioDeviceDescriptorArray{});
   audio.ShutdownOnAudioThread();
@@ -181,8 +217,8 @@ int main() {
   in_flight(AUDIO_DEVICE_CHANGE_TYPE_CONNECT,
             new OH_AudioDeviceDescriptorArray{});
   base::runner.Drain();
-  assert(releases == 4 && audio.output_changes == 1 &&
-         system->notifications == 2);
+  assert(releases == 5 && audio.output_changes == 1 &&
+         system->notifications == 3);
   media::AudioManagerOhos next_manager;
   next_manager.StartDeviceMonitor();
   assert(listener && registrations == 2);

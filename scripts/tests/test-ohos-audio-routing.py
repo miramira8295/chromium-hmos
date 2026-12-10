@@ -25,6 +25,11 @@ class AudioRoutingTest(unittest.TestCase):
                          'native_audio_device_enhance_manager', 'native_audiocapturer', 'native_audiorenderer',
                          'native_audiostream_base']:
                 header(f'ohaudio/{name}.h', '#include "fake_ohaudio.h"\n')
+            header('multimedia/native_audio_channel_layout.h', '#include "fake_ohaudio.h"\n')
+            for path in ['base/functional/bind.h', 'base/location.h', 'base/memory/raw_ptr.h',
+                         'base/synchronization/lock.h', 'base/task/single_thread_task_runner.h',
+                         'base/thread_annotations.h', 'base/time/time.h', 'media/base/channel_layout.h']:
+                header(path, '#include "route_test_types.h"\n')
             header('base/compiler_specific.h', '#define UNSAFE_BUFFERS(...) __VA_ARGS__\n')
             header('base/containers/span.h', '#include <span>\nnamespace base { using std::span; }\n')
             header('base/strings/string_number_conversions.h',

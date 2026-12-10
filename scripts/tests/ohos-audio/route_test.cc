@@ -39,14 +39,33 @@ OH_AudioCommon_Result OH_AudioRoutingManager_GetAvailableDevices(
     OH_AudioDevice_Usage usage,
     OH_AudioDeviceDescriptorArray** out) {
   assert(manager == &routing);
-  assert(usage == AUDIO_DEVICE_USAGE_CALL_INPUT ||
-         usage == AUDIO_DEVICE_USAGE_MEDIA_OUTPUT);
-  auto& devices =
-      usage == AUDIO_DEVICE_USAGE_CALL_INPUT ? microphones : outputs;
+  const bool input = usage == AUDIO_DEVICE_USAGE_CALL_INPUT ||
+                     usage == AUDIO_DEVICE_USAGE_MEDIA_INPUT;
+  assert(input || usage == AUDIO_DEVICE_USAGE_MEDIA_OUTPUT ||
+         usage == AUDIO_DEVICE_USAGE_CALL_OUTPUT);
+  auto& devices = input ? microphones : outputs;
   *out = new OH_AudioDeviceDescriptorArray{
       static_cast<uint32_t>(devices.size()),
       malformed_array ? nullptr : devices.data()};
   ++outstanding_arrays;
+  return AUDIOCOMMON_RESULT_SUCCESS;
+}
+OH_AudioCommon_Result OH_AudioRoutingManager_GetPreferredInputDevice(
+    OH_AudioRoutingManager* manager, OH_AudioStream_SourceType source,
+    OH_AudioDeviceDescriptorArray** out) {
+  assert(source == AUDIOSTREAM_SOURCE_TYPE_MIC ||
+         source == AUDIOSTREAM_SOURCE_TYPE_VOICE_COMMUNICATION);
+  return OH_AudioRoutingManager_GetAvailableDevices(manager, AUDIO_DEVICE_USAGE_CALL_INPUT, out);
+}
+OH_AudioCommon_Result OH_AudioRoutingManager_GetPreferredOutputDevice(
+    OH_AudioRoutingManager* manager, OH_AudioStream_Usage usage,
+    OH_AudioDeviceDescriptorArray** out) {
+  assert(usage == AUDIOSTREAM_USAGE_MUSIC);
+  return OH_AudioRoutingManager_GetAvailableDevices(manager, AUDIO_DEVICE_USAGE_MEDIA_OUTPUT, out);
+}
+OH_AudioCommon_Result OH_AudioDeviceDescriptor_GetDeviceType(
+    OH_AudioDeviceDescriptor* device, OH_AudioDevice_Type* out) {
+  *out = device->type;
   return AUDIOCOMMON_RESULT_SUCCESS;
 }
 OH_AudioCommon_Result OH_AudioRoutingManager_ReleaseDevices(
@@ -124,6 +143,10 @@ OH_AudioDeviceEnhanceManager_SelectOutputDeviceForAudioRenderer(
 int main() {
   using namespace media;
   AudioDeviceNames visible;
+  assert(GetDefaultOhosAudioDeviceId(true) == "17");
+  assert(GetDefaultOhosAudioDeviceId(false) == "9");
+  assert(ChannelLayoutToOhos(CHANNEL_LAYOUT_5_1) == CH_LAYOUT_5POINT1);
+  assert(ChannelLayoutToOhos(CHANNEL_LAYOUT_NONE) == CH_LAYOUT_UNKNOWN);
 #ifdef TEST_LOCAL_LIBRARY
   const char* symbol = "OH_AudioManager_GetAudioDeviceEnhanceManager";
   void* library = dlopen("libohaudio.so", RTLD_NOW | RTLD_LOCAL);
