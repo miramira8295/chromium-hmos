@@ -105,7 +105,6 @@ type ConnectionCallback = (state: ble.BLEConnectionChangeState) => void;
 type CharacteristicCallback = (characteristic: ble.BLECharacteristic) => void;
 
 const ACCESS_BLUETOOTH = 'ohos.permission.ACCESS_BLUETOOTH' as Permissions;
-const BLUETOOTH_SYSCAP = 'SystemCapability.Communication.Bluetooth.Core';
 
 function decodeUtf8Bytes(bytes: Uint8Array): string {
   let out = '';
@@ -298,7 +297,7 @@ class SharedBluetoothRuntime {
 
   private hasBluetoothCapability(): boolean {
     try {
-      return canIUse(BLUETOOTH_SYSCAP);
+      return canIUse('SystemCapability.Communication.Bluetooth.Core');
     } catch (_error) {
       return false;
     }

@@ -127,7 +127,7 @@ std::vector<std::vector<uint8_t>> ExtractPsshKeyIds(
     if (std::ranges::equal(type, base::byte_span_from_cstring("pssh")) &&
         version == 1 && box.size() >= kHeaderSize + 4) {
       const uint32_t count =
-          base::U32FromBigEndian(box.subspan(kHeaderSize, 4).first<4u>());
+          base::U32FromBigEndian(box.subspan<kHeaderSize, 4u>());
       size_t offset = kHeaderSize + 4;
       for (uint32_t i = 0; i < count && offset + 16 <= box.size(); ++i) {
         const auto kid = box.subspan(offset, 16u);

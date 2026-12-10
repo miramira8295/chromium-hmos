@@ -299,3 +299,19 @@ index 67e53e9..07eb89f 100644
  };
  
  }  // namespace device
+diff --git a/services/device/serial/serial_port_manager_impl.h b/services/device/serial/serial_port_manager_impl.h
+index 6f96768..eccbd48 100644
+--- a/services/device/serial/serial_port_manager_impl.h
++++ b/services/device/serial/serial_port_manager_impl.h
+@@ -77,6 +77,11 @@ class SerialPortManagerImpl : public mojom::SerialPortManager,
+   void OnPortRemoved(const mojom::SerialPortInfo& port) override;
+   void OnPortConnectedStateChanged(const mojom::SerialPortInfo& port) override;
+ 
++  void FinishGetDevicesAfterEnumerator(
++      bool allow_bluetooth_system_prompt,
++      GetDevicesCallback callback,
++      std::vector<mojom::SerialPortInfoPtr> devices);
++
+   void OpenBluetoothSerialPortOnUI(
+       const std::string& address,
+       const BluetoothUUID& service_class_id,
