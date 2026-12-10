@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Display &amp; Compositing Probe</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 16px; background: #101418; color: #eef2f6; }
+  .card { background: #1a2129; border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+  button, select { font-size: 16px; padding: 8px 12px; margin: 4px; border-radius: 8px; }
+  canvas { width: 100%; height: 120px; border-radius: 8px; background: #000; display: block; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; margin: 6px 0 0; }
+</style>
+</head>
+<body>
+<div style="margin:0 0 8px;padding:6px 10px;background:#1b2430;border:1px solid #2f3d4f;border-radius:6px;font:13px/1.4 sans-serif;"><a href="/" style="color:#58a6ff;text-decoration:none;font-weight:bold;">&larr; Regression Hub</a></div>
+
+<div class="card">
+  <h3>Audio &amp; Video Diagnostics</h3>
+  <video id="vidProbe" src="test_av.mp4" controls playsinline style="width:100%;max-height:140px;"></video>
+  <audio id="audProbe" src="test_tone.wav"></audio>
+  <div>
+    <button id="playVidDirect">Play Video Unmuted</button>
+    <button id="playVidMutedThenUnmute">Muted -&gt; Unmute</button>
+    <button id="playWav">Play WAV</button>
+    <button id="playWebAudio">Play WebAudio</button>
+  </div>
+  <pre id="audioStats">audio idle</pre>
+</div>
+<div class="card">
+  <h3>Controls: VSync / Fullscreen / Anchored Popup</h3>
+  <button id="toggleAnim">Start rAF (120Hz)</button>
+  <button id="toggleFs">Enter Fullscreen</button>
+  <select id="selProbe">
+    <option value="opt1">Option 1 (Default)</option>
+    <option value="opt2">Option 2 (Wide / Scroll)</option>
+    <option value="opt3">Option 3 (Anchored Popup)</option>
+    <option value="opt4">Option 4 (Focus Test)</option>
+    <option value="opt5">Option 5 (Bottom Row)</option>
+  </select>
+  <div id="rafStats">rAF idle</div>
+</div>
+<div class="card">
+  <h3>Compositing Canvas (WebGL2 / P3 gradient)</h3>
+  <canvas id="glCanvas"></canvas>
+  <pre id="glInfo"></pre>
+</div>
+<div class="card">
+  <h3>Display / Viewport / HDR Metrics</h3>
+  <pre id="metrics">measuring...</pre>
+</div>
+<script>
+const metricsEl = document.getElementById('metrics');
+const rafStatsEl = document.getElementById('rafStats');
+const glInfoEl = document.getElementById('glInfo');
+const canvas = document.getElementById('glCanvas');
+
+function snapshotMetrics() {
+  const vv = window.visualViewport;
+  const info = {
+    dpr: window.devicePixelRatio,
+    inner: [window.innerWidth, window.innerHeight],
+    outer: [window.outerWidth, window.outerHeight],
+    visualViewport: vv ? [Math.round(vv.width * 100) / 100, Math.round(vv.height * 100) / 100] : null,
+    screen: [screen.width, screen.height, screen.availWidth, screen.availHeight],
+    orientation: screen.orientation ? `${screen.orientation.type}@${screen.orientation.angle}` : 'n/a',
+    hdr: matchMedia('(dynamic-range: high)').matches,
+    p3: matchMedia('(color-gamut: p3)').matches,
+    fullscreen: !!document.fullscreenElement
+  };
+  metricsEl.textContent = JSON.stringify(info, null, 2);
+  console.log('DISPLAY_PROBE_METRICS ' + JSON.stringify(info));
+}
+window.addEventListener('resize', snapshotMetrics);
+document.addEventListener('fullscreenchange', snapshotMetrics);
+snapshotMetrics();
+
+// WebGL2 init + simple animated quad
+const gl = canvas.getContext('webgl2', { alpha: false });
+if (gl) {
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  glInfoEl.textContent = `WebGL2 renderer: ${renderer}`;
+  console.log('DISPLAY_PROBE_GL ' + renderer);
+} else {
+  glInfoEl.textContent = 'WebGL2 unavailable';
+}
+
+async function postDisplayReport(extra) {
+  try {
+    const payload = {
+      suite: 'display_compositing',
+      metrics: JSON.parse(metricsEl.textContent || '{}'),
+      gl: glInfoEl.textContent,
+      extra: extra || null
+    };
+    await fetch('/report?suite=display_compositing', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload, null, 2)
+    });
+  } catch (_) {}
+}
+
+postDisplayReport({ phase: 'init' });
+
+let rafId = 0;
+let frames = 0;
+let lastSec = performance.now();
+function tick(now) {
+  frames++;
+  if (gl) {
+    const t = (now * 0.001) % 1;
+    gl.viewport(0, 0, canvas.width = canvas.clientWidth * devicePixelRatio, canvas.height = canvas.clientHeight * devicePixelRatio);
+    gl.clearColor(t, 0.25, 1 - t, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+  if (now - lastSec >= 1000) {
+    const fps = Math.round((frames * 1000) / (now - lastSec));
+    rafStatsEl.textContent = `rAF active: ~${fps} fps`;
+    console.log('DISPLAY_PROBE_FPS ' + fps);
+    frames = 0;
+    lastSec = now;
+  }
+  if (rafId) rafId = requestAnimationFrame(tick);
+}
+
+document.getElementById('toggleAnim').onclick = () => {
+  if (rafId) {
+    cancelAnimationFrame(rafId);
+    rafId = 0;
+    document.getElementById('toggleAnim').textContent = 'Start rAF (120Hz)';
+    rafStatsEl.textContent = 'rAF stopped (idle release check)';
+    console.log('DISPLAY_PROBE_RAF stopped');
+  } else {
+    frames = 0;
+    lastSec = performance.now();
+    rafId = requestAnimationFrame(tick);
+    document.getElementById('toggleAnim').textContent = 'Stop rAF';
+    console.log('DISPLAY_PROBE_RAF started');
+  }
+};
+
+document.getElementById('toggleFs').onclick = async () => {
+  try {
+    if (!document.fullscreenElement) {
+      await document.documentElement.requestFullscreen();
+      document.getElementById('toggleFs').textContent = 'Exit Fullscreen';
+    } else {
+      await document.exitFullscreen();
+      document.getElementById('toggleFs').textContent = 'Enter Fullscreen';
+    }
+  } catch (e) {
+    console.log('DISPLAY_PROBE_FS_ERR ' + e);
+  }
+};
+
+const vidProbe = document.getElementById('vidProbe');
+const audProbe = document.getElementById('audProbe');
+const audioStatsEl = document.getElementById('audioStats');
+let audioTimer = 0;
+
+function logVidTelemetry(tag) {
+  const info = {
+    t: Math.round(vidProbe.currentTime * 1000) / 1000,
+    paused: vidProbe.paused,
+    muted: vidProbe.muted,
+    volume: vidProbe.volume,
+    readyState: vidProbe.readyState,
+    audioBytes: vidProbe.webkitAudioDecodedByteCount ?? null,
+    videoBytes: vidProbe.webkitVideoDecodedByteCount ?? null,
+    error: vidProbe.error ? `${vidProbe.error.code}:${vidProbe.error.message}` : null
+  };
+  audioStatsEl.textContent = tag + ' ' + JSON.stringify(info);
+  console.log(tag + ' ' + JSON.stringify(info));
+}
+
+function startVidTelemetry(tag) {
+  if (audioTimer) clearInterval(audioTimer);
+  let ticks = 0;
+  audioTimer = setInterval(() => {
+    ticks++;
+    logVidTelemetry(tag + '_TICK');
+    if (ticks >= 10 || vidProbe.paused || vidProbe.ended) {
+      clearInterval(audioTimer);
+      audioTimer = 0;
+    }
+  }, 500);
+}
+
+document.getElementById('playVidDirect').onclick = async () => {
+  try {
+    audProbe.pause();
+    vidProbe.muted = false;
+    vidProbe.volume = 1.0;
+    vidProbe.currentTime = 0;
+    await vidProbe.play();
+    logVidTelemetry('AUDIO_PROBE_VID_DIRECT');
+    startVidTelemetry('AUDIO_PROBE_VID_DIRECT');
+  } catch (e) {
+    console.log('AUDIO_PROBE_VID_DIRECT_ERR ' + e);
+    audioStatsEl.textContent = 'AUDIO_PROBE_VID_DIRECT_ERR ' + e;
+  }
+};
+
+document.getElementById('playVidMutedThenUnmute').onclick = async () => {
+  try {
+    audProbe.pause();
+    vidProbe.muted = true;
+    vidProbe.volume = 1.0;
+    vidProbe.currentTime = 0;
+    await vidProbe.play();
+    logVidTelemetry('AUDIO_PROBE_VID_MUTED_START');
+    startVidTelemetry('AUDIO_PROBE_VID_UNMUTED');
+    setTimeout(() => {
+      vidProbe.muted = false;
+      vidProbe.volume = 1.0;
+      logVidTelemetry('AUDIO_PROBE_VID_UNMUTED');
+    }, 1200);
+  } catch (e) {
+    console.log('AUDIO_PROBE_VID_UNMUTED_ERR ' + e);
+    audioStatsEl.textContent = 'AUDIO_PROBE_VID_UNMUTED_ERR ' + e;
+  }
+};
+
+document.getElementById('playWav').onclick = async () => {
+  try {
+    vidProbe.pause();
+    audProbe.muted = false;
+    audProbe.volume = 1.0;
+    audProbe.currentTime = 0;
+    await audProbe.play();
+    const info = { muted: audProbe.muted, volume: audProbe.volume, duration: audProbe.duration, paused: audProbe.paused };
+    audioStatsEl.textContent = 'AUDIO_PROBE_WAV ' + JSON.stringify(info);
+    console.log('AUDIO_PROBE_WAV ' + JSON.stringify(info));
+  } catch (e) {
+    console.log('AUDIO_PROBE_WAV_ERR ' + e);
+    audioStatsEl.textContent = 'AUDIO_PROBE_WAV_ERR ' + e;
+  }
+};
+
+document.getElementById('playWebAudio').onclick = async () => {
+  try {
+    vidProbe.pause();
+    audProbe.pause();
+    const ctx = new AudioContext();
+    await ctx.resume();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.frequency.value = 440;
+    gain.gain.value = 0.4;
+    osc.connect(gain).connect(ctx.destination);
+    osc.start();
+    const info = { state: ctx.state, sampleRate: ctx.sampleRate, baseLatency: ctx.baseLatency, outputLatency: ctx.outputLatency };
+    audioStatsEl.textContent = 'AUDIO_PROBE_WEBAUDIO ' + JSON.stringify(info);
+    console.log('AUDIO_PROBE_WEBAUDIO ' + JSON.stringify(info));
+    setTimeout(() => {
+      osc.stop();
+      ctx.close();
+      console.log('AUDIO_PROBE_WEBAUDIO_DONE');
+    }, 3000);
+  } catch (e) {
+    console.log('AUDIO_PROBE_WEBAUDIO_ERR ' + e);
+    audioStatsEl.textContent = 'AUDIO_PROBE_WEBAUDIO_ERR ' + e;
+  }
+};
+</script>
+</body>
+</html>

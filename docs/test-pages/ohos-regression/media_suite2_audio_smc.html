@@ -1,0 +1,195 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lumie Media Suite 2 (OHAudio / MediaSession / BG Audio / Mic)</title>
+<style>
+  body { margin: 0; padding: 12px; background: #111820; color: #e6edf3; font: 13px/1.4 monospace; }
+  button {
+    display: block; width: 100%; height: 96px; margin-bottom: 12px;
+    font: bold 20px sans-serif; color: #fff; background: #1f6feb;
+    border: 0; border-radius: 10px;
+  }
+  #btnPause { background: #da3633; height: 76px; }
+  #btnMic { background: #2ea043; height: 76px; }
+  pre { white-space: pre-wrap; word-break: break-word; background: #161f29; padding: 10px; border-radius: 6px; }
+</style>
+</head>
+<body>
+<div style="margin:0 0 8px;padding:6px 10px;background:#1b2430;border:1px solid #2f3d4f;border-radius:6px;font:13px/1.4 sans-serif;"><a href="/" style="color:#58a6ff;text-decoration:none;font-weight:bold;">&larr; Regression Hub</a></div>
+
+<button id="btnStart">START SUITE 2</button>
+<button id="btnPause">PAUSE AUDIO</button>
+<button id="btnMic">RUN MIC TEST</button>
+<audio id="bgAudio" src="/audio_aac_48k.m4a" loop playsinline></audio>
+<pre id="out">Waiting for button click...</pre>
+<script>
+const out = document.getElementById('out');
+const bgAudio = document.getElementById('bgAudio');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const report = { ts: new Date().toISOString() };
+
+async function postReport(suite, data) {
+  await fetch(`/report?suite=${suite}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data, null, 2),
+  }).catch(e => console.error('postReport', e));
+}
+
+function makeArtworkPng() {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#1f6feb'; ctx.fillRect(0, 0, 256, 256);
+  ctx.fillStyle = '#00ff88'; ctx.fillRect(32, 32, 192, 192);
+  ctx.fillStyle = '#ffffff'; ctx.font = 'bold 42px sans-serif';
+  ctx.fillText('LUMIE', 58, 140);
+  return c.toDataURL('image/png');
+}
+
+document.getElementById('btnStart').onclick = async () => {
+  out.textContent = 'Running AudioContext & MediaSession checks...';
+
+  // 1. AudioContext latencyHint interactive & playback + rapid suspend/resume/close (A1, A3, A5, A6)
+  try {
+    const modes = {};
+    for (const hint of ['interactive', 'playback']) {
+      const ctx = new AudioContext({ latencyHint: hint });
+      await ctx.resume();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      gain.gain.value = 0.03;
+      osc.frequency.value = hint === 'interactive' ? 440 : 554;
+      osc.connect(gain).connect(ctx.destination);
+      osc.start();
+      const t0 = ctx.currentTime;
+      await sleep(750);
+      const t1 = ctx.currentTime;
+      modes[hint] = {
+        state: ctx.state,
+        sampleRate: ctx.sampleRate,
+        baseLatency: ctx.baseLatency,
+        outputLatency: ctx.outputLatency,
+        dt: +(t1 - t0).toFixed(4),
+      };
+      osc.stop();
+      await ctx.close();
+    }
+    for (let i = 0; i < 8; i++) {
+      const c = new AudioContext({ latencyHint: i % 2 ? 'playback' : 'interactive' });
+      const o = c.createOscillator();
+      const g = c.createGain(); g.gain.value = 0.01;
+      o.connect(g).connect(c.destination); o.start();
+      await c.suspend();
+      await c.resume();
+      await c.close();
+    }
+    report.audio_output = {
+      ok: modes.interactive.dt > 0.3 && modes.playback.dt > 0.3 && modes.interactive.state === 'running',
+      modes,
+      rapidTeardownOk: true,
+    };
+  } catch (e) { report.audio_output = { ok: false, error: String(e) }; }
+
+  // 2. MediaSession + BG Audio playback + volume=0->0.15 + position states (A10, A11, A12)
+  try {
+    bgAudio.volume = 0.0;
+    await bgAudio.play();
+    await sleep(200);
+    bgAudio.volume = 0.15;
+    bgAudio.volume = 0.2;
+    const art = makeArtworkPng();
+    if ('mediaSession' in navigator) {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: 'Lumie Media Audit',
+        artist: 'Batch 3 Verification',
+        album: 'Chromium 158',
+        artwork: [{ src: art, sizes: '256x256', type: 'image/png' }],
+      });
+      navigator.mediaSession.playbackState = 'playing';
+      navigator.mediaSession.setPositionState({ duration: 120, playbackRate: 1.5, position: 10 });
+      await sleep(600);
+      let infResult = 'set';
+      try {
+        navigator.mediaSession.setPositionState({ duration: Infinity, playbackRate: 1.0, position: 0 });
+      } catch (e) {
+        infResult = 'threw:' + e.name;
+        navigator.mediaSession.setPositionState(null);
+      }
+      await sleep(300);
+      navigator.mediaSession.setPositionState({ duration: 5.0, playbackRate: 1.0, position: 1.0 });
+      report.media_session = { ok: true, artworkLen: art.length, infResult, ct: bgAudio.currentTime };
+    } else {
+      report.media_session = { ok: false, error: 'no mediaSession' };
+    }
+  } catch (e) { report.media_session = { ok: false, error: String(e) }; }
+
+  // 3. enumerateDevices audioinput / audiooutput (A4, A12)
+  try {
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    report.devices_before_mic = devs.filter(d => d.kind.startsWith('audio')).map(d => ({
+      kind: d.kind, deviceId: d.deviceId, label: d.label, groupId: d.groupId
+    }));
+  } catch (e) { report.devices_before_mic = { error: String(e) }; }
+
+  out.textContent = JSON.stringify(report, null, 2);
+  await postReport('suite2', report);
+};
+
+document.getElementById('btnPause').onclick = async () => {
+  bgAudio.pause();
+  if ('mediaSession' in navigator) {
+    navigator.mediaSession.playbackState = 'paused';
+  }
+  report.pausedAt = new Date().toISOString();
+  out.textContent = JSON.stringify(report, null, 2);
+  await postReport('suite2', report);
+};
+
+document.getElementById('btnMic').onclick = async () => {
+  const t0 = performance.now();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true }
+    });
+    const acquireMs = Math.round(performance.now() - t0);
+    const track = stream.getAudioTracks()[0];
+    const settings = track.getSettings();
+    const ac = new AudioContext();
+    await ac.resume();
+    const src = ac.createMediaStreamSource(stream);
+    const an = ac.createAnalyser();
+    an.fftSize = 1024;
+    src.connect(an);
+    const buf = new Float32Array(an.fftSize);
+    let maxPeak = 0;
+    for (let i = 0; i < 12; i++) {
+      await sleep(100);
+      an.getFloatTimeDomainData(buf);
+      for (let j = 0; j < buf.length; j++) {
+        maxPeak = Math.max(maxPeak, Math.abs(buf[j]));
+      }
+    }
+    const devsAfter = (await navigator.mediaDevices.enumerateDevices())
+      .filter(d => d.kind.startsWith('audio'))
+      .map(d => ({ kind: d.kind, deviceId: d.deviceId, label: d.label }));
+    track.stop();
+    await ac.close();
+    report.mic = { ok: true, acquireMs, settings, maxPeak, muted: track.muted, devsAfter };
+  } catch (e) {
+    const acquireMs = Math.round(performance.now() - t0);
+    report.mic = { ok: false, acquireMs, fastFail: acquireMs < 5000, error: e.name + ': ' + e.message };
+  }
+  out.textContent = JSON.stringify(report, null, 2);
+  await postReport('suite2_mic', report.mic);
+  await postReport('suite2', report);
+};
+
+document.addEventListener('visibilitychange', () => {
+  postReport('suite2_vis', { vis: document.visibilityState, ts: Date.now(), paused: bgAudio.paused, ct: bgAudio.currentTime });
+});
+</script>
+</body>
+</html>

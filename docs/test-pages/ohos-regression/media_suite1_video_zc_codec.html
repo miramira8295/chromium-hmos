@@ -1,0 +1,362 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lumie Media Suite 1 (Video ZC / Codec / MSE / WebCodecs / EME)</title>
+<style>
+  body { margin: 0; padding: 8px; background: #0e141b; color: #e6edf3; font: 12px/1.35 monospace; }
+  .stage { position: relative; width: 100%; max-width: 640px; margin: 0 auto 8px; background: #000; }
+  video { width: 100%; display: block; background: #000; }
+  #hud { position: absolute; top: 8px; left: 8px; background: rgba(0,0,0,0.72); color: #00ff88; padding: 4px 8px; border-radius: 4px; font-weight: bold; }
+  pre { white-space: pre-wrap; word-break: break-word; background: #161f29; padding: 8px; border-radius: 6px; }
+</style>
+</head>
+<body>
+<div style="margin:0 0 8px;padding:6px 10px;background:#1b2430;border:1px solid #2f3d4f;border-radius:6px;font:13px/1.4 sans-serif;"><a href="/" style="color:#58a6ff;text-decoration:none;font-weight:bold;">&larr; Regression Hub</a></div>
+
+<div class="stage">
+  <video id="v" muted autoplay playsinline controls></video>
+  <div id="hud">HUD: init</div>
+</div>
+<canvas id="c2d" width="160" height="90" style="display:none"></canvas>
+<canvas id="cgl" width="160" height="90" style="display:none"></canvas>
+<pre id="out">Running Suite 1...</pre>
+<script>
+(async () => {
+  const out = document.getElementById('out');
+  const hud = document.getElementById('hud');
+  const v = document.getElementById('v');
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const report = { ts: new Date().toISOString(), ua: navigator.userAgent };
+
+  function updateHud(label, extra) {
+    hud.textContent = `${label} | ${extra} | t=${performance.now().toFixed(0)}ms`;
+  }
+
+  async function postReport(suite, data) {
+    try {
+      await fetch(`/report?suite=${suite}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data, null, 2),
+      });
+    } catch (e) {
+      console.error('postReport failed', suite, e);
+    }
+  }
+
+  function sample2D(videoEl) {
+    const c = document.getElementById('c2d');
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(videoEl, 0, 0, c.width, c.height);
+    const tl = Array.from(ctx.getImageData(20, 12, 1, 1).data);
+    const tr = Array.from(ctx.getImageData(140, 12, 1, 1).data);
+    const bl = Array.from(ctx.getImageData(20, 78, 1, 1).data);
+    const br = Array.from(ctx.getImageData(140, 78, 1, 1).data);
+    return { tl, tr, bl, br, nonBlack: (tl[0]+tl[1]+tl[2]+tr[0]+tr[1]+tr[2]+bl[0]+bl[1]+bl[2]+br[0]+br[1]+br[2]) > 40 };
+  }
+
+  function sampleWebGL(videoEl) {
+    const c = document.getElementById('cgl');
+    const gl = c.getContext('webgl2') || c.getContext('webgl');
+    if (!gl) return { ok: false, err: 'no webgl' };
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoEl);
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    const px = new Uint8Array(4);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    const px2 = new Uint8Array(4);
+    gl.readPixels(Math.max(1, (videoEl.videoWidth >> 1) + 4), 4, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px2);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(fb);
+    gl.deleteTexture(tex);
+    const err = gl.getError();
+    return { ok: status === gl.FRAMEBUFFER_COMPLETE && err === 0 && (px[0]+px[1]+px[2]+px2[0]+px2[1]+px2[2]) > 20, status, err, tl: Array.from(px), tr: Array.from(px2) };
+  }
+
+  async function playAndCollect(src, opts = {}) {
+    const res = { src, frames: 0, monotonic: true, minDt: 1e9, maxDt: 0, errors: [] };
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+    v.loop = !!opts.loop;
+    v.muted = true;
+    v.playsInline = true;
+    v.src = src;
+    await new Promise((resolve, reject) => {
+      const to = setTimeout(() => reject(new Error('timeout loadeddata ' + src)), 8000);
+      v.onloadeddata = () => { clearTimeout(to); resolve(); };
+      v.onerror = () => { clearTimeout(to); reject(new Error('video error ' + (v.error && v.error.message))); };
+    });
+    res.videoWidth = v.videoWidth;
+    res.videoHeight = v.videoHeight;
+    res.duration = v.duration;
+    await v.play();
+    let lastMt = -1;
+    let stop = false;
+    const hudTimer = setInterval(() => updateHud(src, `frames=${res.frames}`), 100);
+    const collector = new Promise(resolve => {
+      function step(now, meta) {
+        res.frames++;
+        if (lastMt >= 0) {
+          const dt = meta.mediaTime - lastMt;
+          if (dt < -0.001 && !opts.allowSeekReset) res.monotonic = false;
+          if (dt >= 0) { res.minDt = Math.min(res.minDt, dt); res.maxDt = Math.max(res.maxDt, dt); }
+        }
+        lastMt = meta.mediaTime;
+        if (!stop && res.frames < (opts.targetFrames || 18)) {
+          v.requestVideoFrameCallback(step);
+        } else {
+          resolve();
+        }
+      }
+      v.requestVideoFrameCallback(step);
+    });
+    await Promise.race([collector, sleep(opts.timeoutMs || 3000)]);
+    stop = true;
+    if (opts.seekTo !== undefined) {
+      const beforeSeek = res.frames;
+      v.currentTime = opts.seekTo;
+      await new Promise(r => { v.onseeked = r; setTimeout(r, 1500); });
+      let postFrames = 0;
+      await new Promise(r => {
+        function afterStep() {
+          postFrames++;
+          if (postFrames < 6) v.requestVideoFrameCallback(afterStep); else r();
+        }
+        v.requestVideoFrameCallback(afterStep);
+        setTimeout(r, 1500);
+      });
+      res.postSeekFrames = postFrames;
+      res.currentTimeAfterSeek = v.currentTime;
+    }
+    res.canvas2d = sample2D(v);
+    if (opts.webgl) res.webgl = sampleWebGL(v);
+    clearInterval(hudTimer);
+    if (v.error) res.errors.push(v.error.message || v.error.code);
+    return res;
+  }
+
+  // 1. H.264 BT.709 + DOM overlay + WebGL + 2D quadrant check
+  try {
+    const r = await playAndCollect('/video_h264_bt709.mp4', { targetFrames: 20, webgl: true });
+    const c = r.canvas2d;
+    const quadrantsOk = c.tl[0] > 180 && c.tl[1] < 60 && c.tr[1] > 180 && c.tr[0] < 60 && c.bl[2] > 180 && c.bl[0] < 60 && c.br[0] > 180 && c.br[1] > 180;
+    r.quadrantsOk = quadrantsOk;
+    r.ok = r.frames >= 12 && r.monotonic && r.canvas2d.nonBlack && quadrantsOk && r.webgl.ok && r.errors.length === 0;
+    report.h264_bt709 = r;
+  } catch (e) { report.h264_bt709 = { ok: false, error: String(e) }; }
+
+  // 2. HEVC 1080p + seek
+  try {
+    const r = await playAndCollect('/video_hevc_1080p.mp4', { targetFrames: 15, seekTo: 3.0 });
+    r.ok = r.videoWidth === 1920 && r.videoHeight === 1080 && r.frames >= 10 && r.postSeekFrames >= 4 && r.canvas2d.nonBlack;
+    report.hevc_1080p = r;
+  } catch (e) { report.hevc_1080p = { ok: false, error: String(e) }; }
+
+  // 3. Odd-crop + BT.601 + HDR10 + VP9
+  for (const [k, file, w, h] of [
+    ['odd_crop', '/video_odd_crop.mp4', 630, 354],
+    ['bt601', '/video_bt601.mp4', 640, 360],
+    ['hdr10', '/video_hevc_hdr10.mp4', 1280, 720],
+    ['vp9_webm', '/video_vp9_sw.webm', 640, 360],
+  ]) {
+    try {
+      const r = await playAndCollect(file, { targetFrames: 10, timeoutMs: 2200 });
+      r.ok = r.videoWidth === w && r.videoHeight === h && r.frames >= 5 && r.canvas2d.nonBlack && r.errors.length === 0;
+      report[k] = r;
+    } catch (e) { report[k] = { ok: false, error: String(e) }; }
+  }
+
+  // 4. MSE ABR resolution switch (360 -> 720 -> 360)
+  try {
+    const codec = ['video/mp4; codecs="avc1.42E01F"', 'video/mp4; codecs="avc1.42C01F"', 'video/mp4; codecs="avc1.42E01E"']
+      .find(c => MediaSource.isTypeSupported(c));
+    if (!codec) throw new Error('no supported MSE avc1 codec');
+    const [b360, b720] = await Promise.all([
+      fetch('/abr_360p.mp4').then(r => r.arrayBuffer()),
+      fetch('/abr_720p.mp4').then(r => r.arrayBuffer()),
+    ]);
+    v.pause(); v.removeAttribute('src'); v.load();
+    const ms = new MediaSource();
+    v.src = URL.createObjectURL(ms);
+    const resizes = [];
+    v.onresize = () => resizes.push({ w: v.videoWidth, h: v.videoHeight, t: v.currentTime });
+    await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+    const sb = ms.addSourceBuffer(codec);
+    const appendWait = async (buf, offset) => {
+      if (offset !== undefined) sb.timestampOffset = offset;
+      sb.appendBuffer(buf);
+      await new Promise(r => sb.addEventListener('updateend', r, { once: true }));
+    };
+    await appendWait(b360);
+    await appendWait(b720, 3.0);
+    await appendWait(b360, 6.0);
+    ms.endOfStream();
+    await v.play();
+    const deadline = Date.now() + 9000;
+    while (Date.now() < deadline && v.currentTime < 6.6 && !v.error) {
+      updateHud('MSE ABR', `${v.videoWidth}x${v.videoHeight} ct=${v.currentTime.toFixed(2)}`);
+      await sleep(150);
+    }
+    report.mse_abr = {
+      ok: !v.error && resizes.length >= 2 && resizes.some(x => x.w === 640) && resizes.some(x => x.w === 1280),
+      codec,
+      resizes,
+      finalCt: v.currentTime,
+      error: v.error ? v.error.message : null,
+    };
+  } catch (e) { report.mse_abr = { ok: false, error: String(e) }; }
+
+  // 5. WebCodecs HW VideoEncoder + VideoDecoder loopback (M7)
+  try {
+    const cfg = { codec: 'avc1.42001f', width: 640, height: 360, bitrate: 800_000, framerate: 30, hardwareAcceleration: 'prefer-hardware' };
+    const sup = await VideoEncoder.isConfigSupported(cfg);
+    if (!sup.supported) throw new Error('VideoEncoder config unsupported');
+    const chunks = [];
+    let encErr = null;
+    const enc = new VideoEncoder({
+      output: (c, m) => chunks.push({ chunk: c, desc: m && m.decoderConfig && m.decoderConfig.description ? new Uint8Array(m.decoderConfig.description) : null }),
+      error: e => { encErr = String(e); },
+    });
+    enc.configure(cfg);
+    const fc = new OffscreenCanvas(640, 360);
+    const fctx = fc.getContext('2d');
+    for (let i = 0; i < 24; i++) {
+      fctx.fillStyle = i < 12 ? '#00d800' : '#ff4020';
+      fctx.fillRect(0, 0, 640, 360);
+      const vf = new VideoFrame(fc, { timestamp: i * 33333 });
+      if (i === 12) {
+        enc.configure({ ...cfg, bitrate: 2_000_000 });
+      }
+      enc.encode(vf, { keyFrame: i === 0 || i === 12 });
+      vf.close();
+    }
+    await enc.flush();
+    enc.close();
+    const kfCount = chunks.filter(x => x.chunk.type === 'key').length;
+    const firstDesc = chunks.find(x => x.desc)?.desc;
+    let decodedCount = 0;
+    let sampleRgba = null;
+    let decErr = null;
+    const dec = new VideoDecoder({
+      output: f => {
+        decodedCount++;
+        const sc = document.getElementById('c2d');
+        const sctx = sc.getContext('2d', { willReadFrequently: true });
+        sctx.drawImage(f, 0, 0, sc.width, sc.height);
+        sampleRgba = Array.from(sctx.getImageData(40, 40, 1, 1).data);
+        f.close();
+      },
+      error: e => { decErr = String(e); },
+    });
+    dec.configure({ codec: cfg.codec, codedWidth: 640, codedHeight: 360, ...(firstDesc ? { description: firstDesc } : {}) });
+    for (const item of chunks) dec.decode(item.chunk);
+    await dec.flush();
+    dec.close();
+    report.webcodecs = {
+      ok: !encErr && !decErr && chunks.length >= 20 && kfCount >= 2 && decodedCount >= 18 && sampleRgba && sampleRgba[0] > 150,
+      chunks: chunks.length,
+      kfCount,
+      decodedCount,
+      sampleRgba,
+      encErr,
+      decErr,
+    };
+  } catch (e) { report.webcodecs = { ok: false, error: String(e) }; }
+
+  // 6. Audio decode & rapid teardown stress (M3, M8)
+  try {
+    const audioRes = [];
+    for (const src of ['/audio_aac_48k.m4a', '/audio_mp3_44k.mp3']) {
+      const a = new Audio();
+      a.muted = true;
+      a.src = src;
+      await new Promise((res, rej) => {
+        a.onloadedmetadata = res;
+        a.onerror = () => rej(new Error('audio err ' + src));
+        setTimeout(() => rej(new Error('audio timeout ' + src)), 5000);
+      });
+      await a.play();
+      await sleep(500);
+      audioRes.push({ src, duration: a.duration, ct: a.currentTime });
+      a.pause(); a.src = ''; a.load();
+    }
+    for (let i = 0; i < 5; i++) {
+      const a = new Audio('/audio_aac_48k.m4a');
+      a.muted = true;
+      a.play().catch(() => {});
+      await sleep(80);
+      a.pause(); a.src = ''; a.load();
+    }
+    report.audio_teardown = { ok: audioRes.every(x => x.duration > 4 && x.ct > 0.1), items: audioRes };
+  } catch (e) { report.audio_teardown = { ok: false, error: String(e) }; }
+
+  // 7. EME / CDM capability + oversized initData safety (M4, M5, M9, M12)
+  try {
+    const probes = {};
+    const cfgBase = [{ initDataTypes: ['cenc'], videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"' }] }];
+    for (const ks of ['org.w3.clearkey', 'com.widevine.alpha', 'com.huawei.wiseplay']) {
+      for (const rob of ['', 'SW_SECURE_CRYPTO', 'HW_SECURE_ALL']) {
+        const key = `${ks}:${rob || 'default'}`;
+        const cfg = JSON.parse(JSON.stringify(cfgBase));
+        if (rob) cfg[0].videoCapabilities[0].robustness = rob;
+        try {
+          const access = await navigator.requestMediaKeySystemAccess(ks, cfg);
+          let hugeRejected = null;
+          if (!probes[ks + '_tested']) {
+            probes[ks + '_tested'] = true;
+            const mk = await access.createMediaKeys();
+            const sess = mk.createSession();
+            const huge = new Uint8Array(128 * 1024);
+            try {
+              await sess.generateRequest('cenc', huge);
+              hugeRejected = 'resolved';
+            } catch (err) {
+              hugeRejected = 'rejected:' + err.name;
+            }
+            try { await sess.close(); } catch (_) {}
+          }
+          probes[key] = { supported: true, hugeRejected };
+        } catch (e) {
+          probes[key] = { supported: false, err: e.name || String(e) };
+        }
+      }
+    }
+    report.eme = { ok: true, probes };
+  } catch (e) { report.eme = { ok: false, error: String(e) }; }
+
+  out.textContent = JSON.stringify(report, null, 2);
+  console.log('MEDIA_SUITE1_DONE ' + JSON.stringify(report));
+  await postReport('suite1', report);
+
+  // 8. Start continuous HEVC 1080p overlay loop for BG/FG reconnect test (Z10, Z11)
+  v.pause(); v.removeAttribute('src'); v.load();
+  v.loop = true; v.muted = true; v.src = '/video_hevc_1080p.mp4';
+  await v.play();
+  let bgFrames = 0;
+  function bgTick() {
+    bgFrames++;
+    updateHud('BG/FG OVERLAY', `bgFrames=${bgFrames} vis=${document.visibilityState}`);
+    v.requestVideoFrameCallback(bgTick);
+  }
+  v.requestVideoFrameCallback(bgTick);
+  const bgLog = [];
+  const pushBg = (ev) => {
+    bgLog.push({ ev, vis: document.visibilityState, ts: Date.now(), bgFrames, ct: v.currentTime });
+    postReport('suite1_bgfg', { events: bgLog, latest: bgLog[bgLog.length - 1] });
+  };
+  document.addEventListener('visibilitychange', () => pushBg('visibilitychange'));
+  setInterval(() => pushBg('heartbeat'), 1000);
+})();
+</script>
+</body>
+</html>

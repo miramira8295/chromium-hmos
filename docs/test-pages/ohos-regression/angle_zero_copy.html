@@ -1,0 +1,109 @@
+<!doctype html><meta name=viewport content="width=device-width"><body style="margin:8px;font:14px monospace;background:#111;color:#eee">
+<div style="margin:0 0 8px;padding:6px 10px;background:#1b2430;border:1px solid #2f3d4f;border-radius:6px;font:13px/1.4 sans-serif;"><a href="/" style="color:#58a6ff;text-decoration:none;font-weight:bold;">&larr; Regression Hub</a></div>
+
+<h3 id=t>OHOS Vulkan/GLES Zero-Copy Test</h3>
+<pre id=o>Running...</pre>
+<div style="display:flex;gap:8px;flex-wrap:wrap">
+<canvas id=g1 width=128 height=128 style="border:2px solid #fff"></canvas>
+<canvas id=c2 width=128 height=128 style="border:2px solid #0ff"></canvas>
+<canvas id=g2 width=128 height=128 style="border:2px solid #f0f"></canvas>
+<canvas id=gf width=128 height=128 style="border:2px solid #ff0"></canvas>
+</div>
+<script>
+const L=[];
+function ok(p,e){return Math.abs(p[0]-e[0])<=3&&Math.abs(p[1]-e[1])<=3&&Math.abs(p[2]-e[2])<=3&&Math.abs(p[3]-e[3])<=3;}
+function fmt(p){return `[${p[0]},${p[1]},${p[2]},${p[3]}]`; }
+
+// 1. WebGL2 (alpha:true -> RGBA_8888 zero-copy) draw 4 colored quadrants -> Canvas2D drawImage (GLES WRITE -> SYNC_FD -> Skia Vulkan READ)
+const g1=document.getElementById('g1').getContext('webgl2',{alpha:true,preserveDrawingBuffer:true});
+g1.enable(g1.SCISSOR_TEST);
+// WebGL coords: y=64..128 is TOP, y=0..64 is BOTTOM
+const Q=[[0,64,1,0,0,1],[64,64,0,1,0,1],[0,0,0,0,1,1],[64,0,1,1,0,1]];
+for(const [x,y,r,g,b,a] of Q){g1.scissor(x,y,64,64);g1.clearColor(r,g,b,a);g1.clear(g1.COLOR_BUFFER_BIT);}
+g1.flush();
+
+const c2=document.getElementById('c2');
+const x2=c2.getContext('2d');
+x2.drawImage(document.getElementById('g1'),0,0);
+const pTL=x2.getImageData(32,32,1,1).data;
+const pTR=x2.getImageData(96,32,1,1).data;
+const pBL=x2.getImageData(32,96,1,1).data;
+const pBR=x2.getImageData(96,96,1,1).data;
+const t1=ok(pTL,[255,0,0,255])&&ok(pTR,[0,255,0,255])&&ok(pBL,[0,0,255,255])&&ok(pBR,[255,255,0,255]);
+L.push(`T1 GL(RGBA8)->2D: ${t1?'PASS':'FAIL'} TL=${fmt(pTL)} TR=${fmt(pTR)} BL=${fmt(pBL)} BR=${fmt(pBR)}`);
+
+// 2. Canvas2D (Skia Vulkan WRITE) -> WebGL2 texImage2D (SYNC_FD -> GLES READ) -> render -> readPixels
+const src=document.createElement('canvas');src.width=128;src.height=128;
+const sx=src.getContext('2d');
+sx.fillStyle='#ff00ff';sx.fillRect(0,0,64,64);
+sx.fillStyle='#00ffff';sx.fillRect(64,0,64,64);
+sx.fillStyle='#ffffff';sx.fillRect(0,64,64,64);
+sx.fillStyle='#ff8000';sx.fillRect(64,64,64,64);
+
+const g2=document.getElementById('g2').getContext('webgl2',{alpha:true,preserveDrawingBuffer:true});
+const vs=g2.createShader(g2.VERTEX_SHADER);
+g2.shaderSource(vs,'#version 300 es\nin vec2 p;out vec2 uv;void main(){uv=vec2(p.x*0.5+0.5,0.5-p.y*0.5);gl_Position=vec4(p,0,1);}');
+g2.compileShader(vs);
+const fs=g2.createShader(g2.FRAGMENT_SHADER);
+g2.shaderSource(fs,'#version 300 es\nprecision mediump float;uniform sampler2D s;in vec2 uv;out vec4 o;void main(){o=texture(s,uv);}');
+g2.compileShader(fs);
+const pr=g2.createProgram();g2.attachShader(pr,vs);g2.attachShader(pr,fs);g2.linkProgram(pr);g2.useProgram(pr);
+const vb=g2.createBuffer();g2.bindBuffer(g2.ARRAY_BUFFER,vb);
+g2.bufferData(g2.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),g2.STATIC_DRAW);
+const loc=g2.getAttribLocation(pr,'p');g2.enableVertexAttribArray(loc);g2.vertexAttribPointer(loc,2,g2.FLOAT,false,0,0);
+const tx=g2.createTexture();g2.bindTexture(g2.TEXTURE_2D,tx);
+g2.texParameteri(g2.TEXTURE_2D,g2.TEXTURE_MIN_FILTER,g2.NEAREST);
+g2.texParameteri(g2.TEXTURE_2D,g2.TEXTURE_MAG_FILTER,g2.NEAREST);
+g2.texImage2D(g2.TEXTURE_2D,0,g2.RGBA,g2.RGBA,g2.UNSIGNED_BYTE,src);
+g2.drawArrays(g2.TRIANGLE_STRIP,0,4);
+function rp(x,y){const a=new Uint8Array(4);g2.readPixels(x,y,1,1,g2.RGBA,g2.UNSIGNED_BYTE,a);return a;}
+const qTL=rp(32,96),qTR=rp(96,96),qBL=rp(32,32),qBR=rp(96,32);
+const t2=ok(qTL,[255,0,255,255])&&ok(qTR,[0,255,255,255])&&ok(qBL,[255,255,255,255])&&ok(qBR,[255,128,0,255]);
+L.push(`T2 2D->GL(texImage2D): ${t2?'PASS':'FAIL'} TL=${fmt(qTL)} TR=${fmt(qTR)} BL=${fmt(qBL)} BR=${fmt(qBR)}`);
+
+// 3. WebGL2 RGBA16F drawingBufferStorage -> Canvas2D drawImage
+const gf=document.getElementById('gf').getContext('webgl2',{alpha:true,preserveDrawingBuffer:true});
+let t3='SKIP(no drawingBufferStorage)';
+if(gf && gf.drawingBufferStorage){
+  try{
+    gf.drawingBufferStorage(gf.RGBA16F,128,128);
+    gf.clearColor(0.25,0.75,0.5,1.0);gf.clear(gf.COLOR_BUFFER_BIT);gf.flush();
+    const fc=document.createElement('canvas');fc.width=128;fc.height=128;
+    const fx=fc.getContext('2d');fx.drawImage(document.getElementById('gf'),0,0);
+    const fp=fx.getImageData(64,64,1,1).data;
+    const p3=Math.abs(fp[0]-64)<=6&&Math.abs(fp[1]-191)<=6&&Math.abs(fp[2]-128)<=6&&fp[3]>=250;
+    t3=`${p3?'PASS':'FAIL'} px=${fmt(fp)} err=0x${gf.getError().toString(16)}`;
+  }catch(e){t3='ERR:'+e;}
+}
+L.push(`T3 GL(RGBA16F)->2D: ${t3}`);
+
+// 4. WebGL2 alpha:false (RGBX_8888) draw + readback via Canvas2D
+const c4=document.createElement('canvas');c4.width=64;c4.height=64;
+const g4=c4.getContext('webgl2',{alpha:false,preserveDrawingBuffer:true});
+g4.clearColor(0.2,0.8,0.4,0.1);g4.clear(g4.COLOR_BUFFER_BIT);g4.flush();
+const d4=document.createElement('canvas');d4.width=64;d4.height=64;
+const dx4=d4.getContext('2d');dx4.drawImage(c4,0,0);
+const p4=dx4.getImageData(32,32,1,1).data;
+const t4=Math.abs(p4[0]-51)<=4&&Math.abs(p4[1]-204)<=4&&Math.abs(p4[2]-102)<=4&&p4[3]===255;
+L.push(`T4 GL(alpha:false)->2D: ${t4?'PASS':'FAIL'} px=${fmt(p4)}`);
+
+// 5. 180-frame continuous WebGL2 (alpha:true) animation loop exercising SYNC_FD per frame
+let frames=0,t0=performance.now();
+function tick(){
+  const v=(frames%60)/60;
+  g1.disable(g1.SCISSOR_TEST);
+  g1.enable(g1.SCISSOR_TEST);
+  g1.scissor(48,48,32,32);
+  g1.clearColor(v,1-v,0.5,1);
+  g1.clear(g1.COLOR_BUFFER_BIT);
+  if(++frames<180){requestAnimationFrame(tick);}
+  else{
+    const dt=performance.now()-t0;
+    L.push(`T5 180f RGBA8 anim: PASS ${(frames*1000/dt).toFixed(1)} fps (${dt.toFixed(0)}ms)`);
+    document.getElementById('o').textContent=L.join('\n');
+    fetch('/report?suite=angle_zero_copy', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({suite:'angle_zero_copy', ok: L.every(x => x.includes('PASS')), lines: L})}).catch(() => {});
+  }
+}
+document.getElementById('o').textContent=L.join('\n')+'\nRunning 180f...';
+requestAnimationFrame(tick);
+</script>

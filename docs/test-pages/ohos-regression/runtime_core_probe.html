@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Runtime Core Probe (V8 JIT / Wasm / Worker / Memory)</title>
+  <style>
+    body { font-family: monospace; background: #101418; color: #eef2f6; margin: 12px; }
+    pre { white-space: pre-wrap; word-break: break-word; background: #182028; padding: 10px; border-radius: 8px; font-size: 12px; }
+    .ok { color: #3fb950; font-weight: bold; }
+    .fail { color: #f85149; font-weight: bold; }
+  </style>
+</head>
+<body>
+<div style="margin:0 0 8px;padding:6px 10px;background:#1b2430;border:1px solid #2f3d4f;border-radius:6px;font:13px/1.4 sans-serif;"><a href="/" style="color:#58a6ff;text-decoration:none;font-weight:bold;">&larr; Regression Hub</a></div>
+<h3 id="hdr">Running Runtime Core Probe...</h3>
+<pre id="out">Running...</pre>
+<script>
+(async () => {
+  const hdrEl = document.getElementById('hdr');
+  const outEl = document.getElementById('out');
+
+  // 1. V8 JIT hot loop + polymorphic IC benchmark
+  function jitHotLoop(n) {
+    let acc = 0;
+    const shapes = [
+      { a: 1, b: 2 },
+      { a: 3, b: 4, c: 5 },
+      { a: 5, b: 6, d: 7 },
+      { a: 7, b: 8, e: 9 }
+    ];
+    for (let i = 0; i < n; i++) {
+      const obj = shapes[i & 3];
+      acc = (acc + obj.a * 3 + obj.b + (i & 255)) | 0;
+    }
+    return acc;
+  }
+
+  let jitResult;
+  try {
+    const warm = jitHotLoop(50000);
+    const t0 = performance.now();
+    const sum = jitHotLoop(2000000);
+    const ms = Math.round((performance.now() - t0) * 100) / 100;
+    jitResult = { ok: sum === 288991808 && warm === 7217960, warm, sum, ms };
+  } catch (e) {
+    jitResult = { ok: false, error: String(e) };
+  }
+
+  // 2. Minimal inline WebAssembly module: (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add)
+  let wasmResult;
+  try {
+    const wasmBytes = new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d, // magic \0asm
+      0x01, 0x00, 0x00, 0x00, // version 1
+      0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f, // type (i32, i32) -> i32
+      0x03, 0x02, 0x01, 0x00, // function 0 uses type 0
+      0x07, 0x07, 0x01, 0x03, 0x61, 0x64, 0x64, 0x00, 0x00, // export "add" func 0
+      0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b // code: local.get 0, local.get 1, i32.add, end
+    ]);
+    const inst = await WebAssembly.instantiate(wasmBytes);
+    const val = inst.instance.exports.add(19, 23);
+    wasmResult = { ok: val === 42, add_19_23: val };
+  } catch (e) {
+    wasmResult = { ok: false, error: String(e) };
+  }
+
+  // 3. Blob Web Worker + transferable 1 MiB ArrayBuffer round-trip
+  let workerResult;
+  try {
+    const workerSrc = `
+      self.onmessage = (ev) => {
+        const view = new Uint32Array(ev.data);
+        let checksum = 0;
+        for (let i = 0; i < view.length; i++) checksum = (checksum + view[i]) >>> 0;
+        view[0] = 0xCAFEBABE;
+        self.postMessage({ buf: ev.data, checksum, length: view.byteLength }, [ev.data]);
+      };
+    `;
+    const blobUrl = URL.createObjectURL(new Blob([workerSrc], { type: 'application/javascript' }));
+    const t0 = performance.now();
+    workerResult = await new Promise((resolve) => {
+      const w = new Worker(blobUrl);
+      const timer = setTimeout(() => {
+        w.terminate();
+        URL.revokeObjectURL(blobUrl);
+        resolve({ ok: false, error: 'worker timeout' });
+      }, 5000);
+      w.onerror = (err) => {
+        clearTimeout(timer);
+        w.terminate();
+        URL.revokeObjectURL(blobUrl);
+        resolve({ ok: false, error: String(err.message || err) });
+      };
+      w.onmessage = (ev) => {
+        clearTimeout(timer);
+        const dt = Math.round((performance.now() - t0) * 100) / 100;
+        const retView = new Uint32Array(ev.data.buf);
+        const magicOk = retView[0] === 0xCAFEBABE;
+        w.terminate();
+        URL.revokeObjectURL(blobUrl);
+        resolve({
+          ok: magicOk && ev.data.length === 1048576 && ev.data.checksum === 262144,
+          ms: dt,
+          bytes: ev.data.length,
+          checksum: ev.data.checksum,
+          magicHex: '0x' + retView[0].toString(16)
+        });
+      };
+      const buf = new ArrayBuffer(1048576);
+      new Uint32Array(buf).fill(1);
+      w.postMessage(buf, [buf]);
+    });
+  } catch (e) {
+    workerResult = { ok: false, error: String(e) };
+  }
+
+  // 4. 16 MiB TypedArray alloc/touch/release stability check + performance.memory
+  let memResult;
+  try {
+    const size = 16 * 1024 * 1024;
+    let buf = new Uint8Array(size);
+    for (let i = 0; i < size; i += 4096) buf[i] = (i >> 12) & 0xff;
+    const sample = [buf[0], buf[4096], buf[size - 4096]];
+    buf = null;
+    const pm = performance.memory ? {
+      usedJSHeapSize: performance.memory.usedJSHeapSize,
+      totalJSHeapSize: performance.memory.totalJSHeapSize,
+      jsHeapSizeLimit: performance.memory.jsHeapSizeLimit
+    } : null;
+    memResult = { ok: sample[0] === 0 && sample[1] === 1, allocatedMB: 16, sample, performanceMemory: pm };
+  } catch (e) {
+    memResult = { ok: false, error: String(e) };
+  }
+
+  const allOk = jitResult.ok && wasmResult.ok && workerResult.ok && memResult.ok;
+  const report = {
+    suite: 'runtime_core_web',
+    ok: allOk,
+    userAgent: navigator.userAgent,
+    hardwareConcurrency: navigator.hardwareConcurrency || null,
+    deviceMemory: navigator.deviceMemory || null,
+    jit: jitResult,
+    wasm: wasmResult,
+    worker: workerResult,
+    memory: memResult
+  };
+
+  hdrEl.textContent = allOk ? 'Runtime Core Probe: PASS' : 'Runtime Core Probe: CHECK FAILED';
+  hdrEl.className = allOk ? 'ok' : 'fail';
+  const text = JSON.stringify(report, null, 2);
+  outEl.textContent = text;
+  console.error('RUNTIME_CORE_PROBE ' + JSON.stringify(report));
+  await fetch('/report?suite=runtime_core_web', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: text
+  }).catch(() => {});
+})();
+</script>
+</body>
+</html>

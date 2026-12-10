@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lumie Module 3 Device Hardware Verification</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 16px; background: #111; color: #eee; }
+    pre { white-space: pre-wrap; word-break: break-word; background: #1d1d1d; padding: 12px; border-radius: 8px; }
+  </style>
+</head>
+<body>
+<div style="margin:0 0 8px;padding:6px 10px;background:#1b2430;border:1px solid #2f3d4f;border-radius:6px;font:13px/1.4 sans-serif;"><a href="/" style="color:#58a6ff;text-decoration:none;font-weight:bold;">&larr; Regression Hub</a></div>
+
+  <h2>Lumie Hardware Backends Verification</h2>
+  <div id="status">Running probes...</div>
+  <pre id="output"></pre>
+  <script>
+    function withTimeout(promise, ms, label) {
+      return Promise.race([
+        promise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error(label + ' timeout after ' + ms + 'ms')), ms))
+      ]);
+    }
+
+    function u32be(n) {
+      return [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
+    }
+
+    function makePsshBox(systemIdBytes, version, kids, dataBytes) {
+      const payload = [];
+      payload.push(version & 0xff, 0, 0, 0);
+      payload.push(...systemIdBytes);
+      if (version === 1) {
+        payload.push(...u32be(kids.length));
+        for (const kid of kids) {
+          payload.push(...kid);
+        }
+      }
+      payload.push(...u32be(dataBytes.length));
+      payload.push(...dataBytes);
+      const totalSize = 8 + payload.length;
+      return new Uint8Array([
+        ...u32be(totalSize),
+        0x70, 0x73, 0x73, 0x68, // 'pssh'
+        ...payload
+      ]);
+    }
+
+    function concatUint8(arrays) {
+      const len = arrays.reduce((a, b) => a + b.length, 0);
+      const out = new Uint8Array(len);
+      let off = 0;
+      for (const arr of arrays) {
+        out.set(arr, off);
+        off += arr.length;
+      }
+      return out;
+    }
+
+    async function runAll() {
+      const report = {
+        userAgent: navigator.userAgent,
+        isSecureContext: window.isSecureContext,
+        timestamp: new Date().toISOString(),
+        tests: {}
+      };
+
+      // 1. Permissions & Geolocation
+      const permResults = {};
+      for (const name of ['geolocation', 'camera', 'microphone']) {
+        try {
+          const st = await withTimeout(navigator.permissions.query({ name }), 3000, 'perm-' + name);
+          permResults[name] = { ok: true, state: st.state };
+        } catch (e) {
+          permResults[name] = { ok: false, name: e?.name, message: String(e) };
+        }
+      }
+      report.tests.permissions = permResults;
+
+      report.tests.geolocation = await new Promise((resolve) => {
+        if (!navigator.geolocation) {
+          resolve({ supported: false });
+          return;
+        }
+        const timer = setTimeout(() => resolve({ settled: 'js_timeout' }), 5500);
+        try {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => {
+              clearTimeout(timer);
+              resolve({
+                ok: true,
+                latFinite: Number.isFinite(pos.coords.latitude),
+                lonFinite: Number.isFinite(pos.coords.longitude),
+                accuracy: pos.coords.accuracy
+              });
+            },
+            (err) => {
+              clearTimeout(timer);
+              resolve({ ok: false, code: err.code, message: err.message });
+            },
+            { timeout: 4500, maximumAge: 60000 }
+          );
+        } catch (e) {
+          clearTimeout(timer);
+          resolve({ threw: true, message: String(e) });
+        }
+      });
+
+      // 2. Generic Sensors
+      const sensorResults = {};
+      for (const [label, Ctor] of [
+        ['Accelerometer', window.Accelerometer],
+        ['Gyroscope', window.Gyroscope],
+        ['AbsoluteOrientationSensor', window.AbsoluteOrientationSensor]
+      ]) {
+        if (typeof Ctor !== 'function') {
+          sensorResults[label] = { available: false };
+          continue;
+        }
+        sensorResults[label] = await new Promise((resolve) => {
+          let sensor;
+          let readings = 0;
+          let firstTs = null;
+          let lastTs = null;
+          let monotonic = true;
+          const finish = (extra) => {
+            try { sensor && sensor.stop(); } catch (_) {}
+            resolve({ available: true, readings, firstTs, lastTs, perfNow: performance.now(), monotonic, ...extra });
+          };
+          const timer = setTimeout(() => finish({ settled: 'window_elapsed' }), 1400);
+          try {
+            sensor = new Ctor({ frequency: 30 });
+            sensor.addEventListener('reading', () => {
+              readings++;
+              if (firstTs === null) firstTs = sensor.timestamp;
+              if (lastTs !== null && sensor.timestamp < lastTs) monotonic = false;
+              lastTs = sensor.timestamp;
+              if (readings >= 2) {
+                clearTimeout(timer);
+                finish({ ok: true });
+              }
+            });
+            sensor.addEventListener('error', (ev) => {
+              clearTimeout(timer);
+              finish({ ok: false, errorName: ev?.error?.name, errorMessage: ev?.error?.message });
+            });
+            sensor.start();
+          } catch (e) {
+            clearTimeout(timer);
+            finish({ threw: true, name: e?.name, message: String(e) });
+          }
+        });
+      }
+      report.tests.sensors = sensorResults;
+
+      // 3. Battery / Vibration / WakeLock / Orientation / TimeZone
+      try {
+        const b = await withTimeout(navigator.getBattery(), 3000, 'battery');
+        report.tests.battery = {
+          ok: true,
+          charging: b.charging,
+          level: b.level,
+          chargingTime: b.chargingTime,
+          dischargingTime: b.dischargingTime
+        };
+      } catch (e) {
+        report.tests.battery = { ok: false, message: String(e) };
+      }
+
+      try {
+        const v1 = navigator.vibrate ? navigator.vibrate([20]) : null;
+        const v2 = navigator.vibrate ? navigator.vibrate(0) : null;
+        report.tests.vibration = { supported: !!navigator.vibrate, start: v1, cancel: v2 };
+      } catch (e) {
+        report.tests.vibration = { threw: true, message: String(e) };
+      }
+
+      try {
+        const sentinel = await withTimeout(navigator.wakeLock.request('screen'), 3000, 'wakeLock');
+        const acquiredReleased = sentinel.released;
+        await withTimeout(sentinel.release(), 3000, 'wakeLockRelease');
+        report.tests.wakeLock = { ok: true, acquiredReleased, afterRelease: sentinel.released };
+      } catch (e) {
+        report.tests.wakeLock = { ok: false, name: e?.name, message: String(e) };
+      }
+
+      try {
+        const before = { type: screen.orientation?.type, angle: screen.orientation?.angle };
+        let unlockResult = 'ok';
+        try {
+          await withTimeout(Promise.resolve(screen.orientation?.unlock()), 2000, 'orientationUnlock');
+        } catch (ue) {
+          unlockResult = String(ue);
+        }
+        report.tests.orientation = { ok: true, ...before, unlockResult };
+      } catch (e) {
+        report.tests.orientation = { ok: false, message: String(e) };
+      }
+
+      try {
+        report.tests.timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      } catch (e) {
+        report.tests.timeZoneError = String(e);
+      }
+
+      // 4. USB / HID / Serial
+      for (const [k, fn] of [
+        ['usb', () => navigator.usb?.getDevices()],
+        ['hid', () => navigator.hid?.getDevices()],
+        ['serial', () => navigator.serial?.getPorts()]
+      ]) {
+        try {
+          const p = fn();
+          if (!p) {
+            report.tests[k] = { exposed: false };
+          } else {
+            const list = await withTimeout(p, 3000, k);
+            report.tests[k] = { exposed: true, ok: true, count: Array.isArray(list) ? list.length : -1 };
+          }
+        } catch (e) {
+          report.tests[k] = { exposed: true, ok: false, name: e?.name, message: String(e) };
+        }
+      }
+
+      // 5. Web Bluetooth
+      try {
+        if (!navigator.bluetooth) {
+          report.tests.bluetooth = { exposed: false };
+        } else {
+          const avail = await withTimeout(navigator.bluetooth.getAvailability(), 3000, 'bluetooth');
+          report.tests.bluetooth = { exposed: true, ok: true, available: avail };
+        }
+      } catch (e) {
+        report.tests.bluetooth = { exposed: true, ok: false, name: e?.name, message: String(e) };
+      }
+
+      // 6. Web NFC (no user gesture -> expect NotAllowedError without leak/crash)
+      try {
+        if (typeof window.NDEFReader !== 'function') {
+          report.tests.nfc = { exposed: false };
+        } else {
+          const reader = new window.NDEFReader();
+          const nfcOps = {};
+          for (const [opName, opFn] of [
+            ['scan', () => reader.scan()],
+            ['write', () => reader.write('lumie-test')],
+            ['makeReadOnly', () => reader.makeReadOnly()]
+          ]) {
+            try {
+              await withTimeout(opFn(), 3000, 'nfc-' + opName);
+              nfcOps[opName] = { settled: 'resolved' };
+            } catch (ne) {
+              nfcOps[opName] = { settled: 'rejected', name: ne?.name, message: String(ne) };
+            }
+          }
+          report.tests.nfc = { exposed: true, ops: nfcOps };
+        }
+      } catch (e) {
+        report.tests.nfc = { exposed: true, threw: true, message: String(e) };
+      }
+
+      // 7. DRM / CDM (WisePlay + ClearKey)
+      const wiseplayResults = {};
+      const configs = {
+        avc_aac: [{
+          initDataTypes: ['cenc'],
+          videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.4D401E"', robustness: 'SW_SECURE_CRYPTO' }],
+          audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"', robustness: 'SW_SECURE_CRYPTO' }]
+        }],
+        hevc_aac: [{
+          initDataTypes: ['cenc'],
+          videoCapabilities: [{ contentType: 'video/mp4; codecs="hvc1.1.6.L93.B0"', robustness: 'SW_SECURE_CRYPTO' }],
+          audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"', robustness: 'SW_SECURE_CRYPTO' }]
+        }],
+        audio_only_aac: [{
+          initDataTypes: ['cenc'],
+          audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"', robustness: 'SW_SECURE_CRYPTO' }]
+        }],
+        avc_aac_no_robustness: [{
+          initDataTypes: ['cenc'],
+          videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.4D401E"' }],
+          audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"' }]
+        }]
+      };
+      let firstWiseplayAccess = null;
+      for (const [cname, cfg] of Object.entries(configs)) {
+        try {
+          const access = await withTimeout(
+            navigator.requestMediaKeySystemAccess('com.wiseplay.drm', cfg),
+            4000,
+            'wiseplay-' + cname
+          );
+          if (!firstWiseplayAccess) firstWiseplayAccess = access;
+          wiseplayResults[cname] = { ok: true, keySystem: access.keySystem };
+        } catch (e) {
+          wiseplayResults[cname] = { ok: false, name: e?.name, message: String(e) };
+        }
+      }
+      if (firstWiseplayAccess) {
+        try {
+          const keys = await withTimeout(firstWiseplayAccess.createMediaKeys(), 4000, 'wiseplayCreateMediaKeys');
+          const session = keys.createSession('temporary');
+          const widevineUuid = [0xed,0xef,0x8b,0xa9,0x79,0xd6,0x4a,0xce,0xa3,0xc8,0x27,0xdc,0xd5,0x1d,0x21,0xed];
+          const wiseplayUuid = [0x3d,0x5e,0x6d,0x35,0x9b,0x9a,0x41,0xe8,0xb8,0x43,0xdd,0x3c,0x6e,0x72,0xc4,0x2c];
+          const kid = [0x00,0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88,0x99,0xaa,0xbb,0xcc,0xdd,0xee,0xff];
+          const multiPssh = concatUint8([
+            makePsshBox(widevineUuid, 0, [], [0x08, 0x01]),
+            makePsshBox(wiseplayUuid, 1, [kid], [0x01, 0x02, 0x03, 0x04])
+          ]);
+          let messageSize = null;
+          let messageType = null;
+          session.addEventListener('message', (ev) => {
+            messageType = ev.messageType;
+            messageSize = ev.message ? ev.message.byteLength : 0;
+          });
+          try {
+            await withTimeout(session.generateRequest('cenc', multiPssh), 5000, 'wiseplayGenerateRequest');
+            await new Promise((r) => setTimeout(r, 300));
+            wiseplayResults.sessionTest = { ok: true, messageType, messageSize };
+          } catch (ge) {
+            wiseplayResults.sessionTest = { ok: false, name: ge?.name, message: String(ge), messageType, messageSize };
+          }
+          try { await withTimeout(session.close(), 3000, 'wiseplayClose'); } catch (_) {}
+        } catch (ke) {
+          wiseplayResults.sessionTest = { createFailed: true, name: ke?.name, message: String(ke) };
+        }
+      }
+      report.tests.wiseplay = wiseplayResults;
+
+      try {
+        const ckAccess = await withTimeout(
+          navigator.requestMediaKeySystemAccess('org.w3.clearkey', [{
+            initDataTypes: ['keyids'],
+            audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"' }]
+          }]),
+          4000,
+          'clearkey'
+        );
+        const ckKeys = await withTimeout(ckAccess.createMediaKeys(), 3000, 'clearkeyMediaKeys');
+        const ckSession = ckKeys.createSession('temporary');
+        let ckMsgBytes = null;
+        ckSession.addEventListener('message', (ev) => {
+          ckMsgBytes = ev.message ? ev.message.byteLength : 0;
+        });
+        const keyIdsJson = new TextEncoder().encode(JSON.stringify({ kids: ['AAECAwQFBgcICQoLDA0ODw'] }));
+        await withTimeout(ckSession.generateRequest('keyids', keyIdsJson), 3000, 'clearkeyGenReq');
+        await new Promise((r) => setTimeout(r, 150));
+        await withTimeout(ckSession.close(), 2000, 'clearkeyClose');
+        report.tests.clearkey = { ok: true, messageBytes: ckMsgBytes };
+      } catch (e) {
+        report.tests.clearkey = { ok: false, name: e?.name, message: String(e) };
+      }
+
+      document.getElementById('status').textContent = 'Probes completed; posting report...';
+      document.getElementById('output').textContent = JSON.stringify(report, null, 2);
+      try {
+        await fetch('/report?suite=device_hardware', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(report)
+        });
+        document.getElementById('status').textContent = 'DONE_REPORT_SENT';
+      } catch (pe) {
+        document.getElementById('status').textContent = 'REPORT_POST_FAILED: ' + String(pe);
+      }
+    }
+    runAll().catch((e) => {
+      document.getElementById('status').textContent = 'FATAL_JS_ERROR: ' + String(e);
+    });
+  </script>
+</body>
+</html>

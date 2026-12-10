@@ -1,0 +1,125 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lumie Media Suite 4 (GraphiteDawnVulkan + WebGPU Video Zero-Copy)</title>
+<style>
+  body { margin: 0; padding: 10px; background: #0f1419; color: #eee; font: 12px/1.4 monospace; }
+  video, canvas { width: 320px; height: 180px; display: block; margin-bottom: 8px; border: 1px solid #444; background: #000; }
+  pre { white-space: pre-wrap; word-break: break-word; background: #19222c; padding: 8px; border-radius: 6px; }
+</style>
+</head>
+<body>
+<div style="margin:0 0 8px;padding:6px 10px;background:#1b2430;border:1px solid #2f3d4f;border-radius:6px;font:13px/1.4 sans-serif;"><a href="/" style="color:#58a6ff;text-decoration:none;font-weight:bold;">&larr; Regression Hub</a></div>
+
+<video id="v" src="/video_h264_bt709.mp4" muted autoplay loop playsinline></video>
+<canvas id="gpu" width="320" height="180"></canvas>
+<pre id="out">Running Mode B Graphite+WebGPU Video probe...</pre>
+<script>
+(async () => {
+  const out = document.getElementById('out');
+  const v = document.getElementById('v');
+  const cv = document.getElementById('gpu');
+  const report = { ts: new Date().toISOString() };
+  try {
+    await new Promise(r => { if (v.readyState >= 2) r(); else v.onloadeddata = r; });
+    await v.play();
+    await new Promise(r => setTimeout(r, 350));
+
+    if (!navigator.gpu) throw new Error('navigator.gpu missing');
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) throw new Error('no adapter');
+    const device = await adapter.requestDevice();
+    const ctx = cv.getContext('webgpu');
+    const format = navigator.gpu.getPreferredCanvasFormat();
+    ctx.configure({ device, format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+
+    const shader = device.createShaderModule({
+      code: `
+        struct VSOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
+        @vertex fn vs(@builtin(vertex_index) vid: u32) -> VSOut {
+          var p = array<vec2f, 6>(
+            vec2f(-1,-1), vec2f(1,-1), vec2f(-1,1),
+            vec2f(-1,1), vec2f(1,-1), vec2f(1,1)
+          );
+          var uv = array<vec2f, 6>(
+            vec2f(0,1), vec2f(1,1), vec2f(0,0),
+            vec2f(0,0), vec2f(1,1), vec2f(1,0)
+          );
+          var o: VSOut;
+          o.pos = vec4f(p[vid], 0.0, 1.0);
+          o.uv = uv[vid];
+          return o;
+        }
+        @group(0) @binding(0) var s: sampler;
+        @group(0) @binding(1) var t: texture_external;
+        @fragment fn fs(in: VSOut) -> @location(0) vec4f {
+          return textureSampleBaseClampToEdge(t, s, in.uv);
+        }
+      `
+    });
+    const pipeline = device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: shader, entryPoint: 'vs' },
+      fragment: { module: shader, entryPoint: 'fs', targets: [{ format }] },
+    });
+    const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+    const ext = device.importExternalTexture({ source: v });
+    const bg = device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: sampler }, { binding: 1, resource: ext }],
+    });
+    const tex = ctx.getCurrentTexture();
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginRenderPass({
+      colorAttachments: [{ view: tex.createView(), loadOp: 'clear', clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }],
+    });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bg);
+    pass.draw(6);
+    pass.end();
+
+    const bytesPerRow = 320 * 4;
+    const readBuf = device.createBuffer({ size: bytesPerRow * 180, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    enc.copyTextureToBuffer({ texture: tex }, { buffer: readBuf, bytesPerRow }, { width: 320, height: 180 });
+    device.queue.submit([enc.finish()]);
+    await readBuf.mapAsync(GPUMapMode.READ);
+    const px = new Uint8Array(readBuf.getMappedRange());
+    const at = (x, y) => {
+      const i = (y * 320 + x) * 4;
+      return [px[i], px[i+1], px[i+2], px[i+3]];
+    };
+    const tl = at(40, 22), tr = at(280, 22), bl = at(40, 158), br = at(280, 158);
+    readBuf.unmap();
+    report.webgpu_video = {
+      format, tl, tr, bl, br,
+      ok: tl[0] > 180 && tl[1] < 60 && tr[1] > 180 && tr[0] < 60 && bl[2] > 180 && bl[0] < 60 && br[0] > 180 && br[1] > 180,
+    };
+  } catch (e) {
+    report.webgpu_video = { ok: false, error: String(e) };
+  }
+  out.textContent = JSON.stringify(report, null, 2);
+  await fetch('/report?suite=suite4', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(report, null, 2)
+  }).catch(() => {});
+
+  // Keep HEVC 1080p playing for BG/FG check
+  v.src = '/video_hevc_1080p.mp4';
+  await v.play();
+  let n = 0;
+  function tick() {
+    n++;
+    if (n % 30 === 0) {
+      fetch('/report?suite=suite4_frames', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ vis: document.visibilityState, n, ts: Date.now() })
+      }).catch(() => {});
+    }
+    v.requestVideoFrameCallback(tick);
+  }
+  v.requestVideoFrameCallback(tick);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,568 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dawn/Graphite Audit Probe</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: rgb(20, 40, 80);
+    color: #eee;
+    font: 12px/1.35 monospace;
+  }
+  #dirty {
+    position: fixed;
+    left: 41px;
+    top: 83px;
+    width: 101px;
+    height: 101px;
+    background: rgb(60, 210, 120);
+  }
+  #wrap {
+    padding: 195px 12px 24px;
+  }
+  .row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+  canvas {
+    border: 1px solid #666;
+    display: block;
+  }
+  .cv2d {
+    width: 160px;
+    height: 160px;
+  }
+  video {
+    width: 64px;
+    height: 64px;
+    border: 1px solid #666;
+  }
+  pre {
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: rgba(0, 0, 0, 0.55);
+    padding: 8px;
+    border-radius: 6px;
+    font-size: 11px;
+  }
+</style>
+</head>
+<body>
+<div style="margin:0 0 8px;padding:6px 10px;background:#1b2430;border:1px solid #2f3d4f;border-radius:6px;font:13px/1.4 sans-serif;"><a href="/" style="color:#58a6ff;text-decoration:none;font-weight:bold;">&larr; Regression Hub</a></div>
+
+<div id="dirty"></div>
+<div id="wrap">
+  <div class="row">
+    <canvas id="wgpuPref" width="64" height="64"></canvas>
+    <canvas id="wgpuStorage" width="64" height="64"></canvas>
+    <canvas id="wgpuF16" width="64" height="64"></canvas>
+    <video id="vid" src="/test_h264.mp4?v=2" playsinline muted autoplay loop></video>
+  </div>
+  <div class="row">
+    <canvas id="cvClip" class="cv2d" width="512" height="512"></canvas>
+    <canvas id="cvPath" class="cv2d" width="512" height="512"></canvas>
+    <canvas id="cvLargeMsaa" class="cv2d" width="1024" height="1024"></canvas>
+  </div>
+  <pre id="out">Running probes...</pre>
+</div>
+
+<script>
+const outEl = document.getElementById('out');
+const dirtyEl = document.getElementById('dirty');
+
+const waitRAF = () => new Promise(r => requestAnimationFrame(() => r()));
+
+function drawStar(ctx, cx, cy, rOuter, rInner, points, color) {
+  ctx.beginPath();
+  for (let i = 0; i < points * 2; i++) {
+    const a1 = (i * Math.PI) / points;
+    const a2 = ((i + 1) * Math.PI) / points;
+    const r1 = (i % 2 === 0) ? rOuter : rInner;
+    const r2 = (i % 2 === 0) ? rInner : rOuter;
+    const x1 = cx + Math.cos(a1) * r1;
+    const y1 = cy + Math.sin(a1) * r1;
+    const x2 = cx + Math.cos(a2) * r2;
+    const y2 = cy + Math.sin(a2) * r2;
+    const cp1x = cx + Math.cos(a1 + 0.15) * (r1 * 0.8 + r2 * 0.4);
+    const cp1y = cy + Math.sin(a1 + 0.15) * (r1 * 0.8 + r2 * 0.4);
+    const cp2x = cx + Math.cos(a2 - 0.15) * (r1 * 0.4 + r2 * 0.8);
+    const cp2y = cy + Math.sin(a2 - 0.15) * (r1 * 0.4 + r2 * 0.8);
+    if (i === 0) ctx.moveTo(x1, y1);
+    ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, x2, y2);
+  }
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
+async function runGraphitePartialMsaaProbe() {
+  const res = {};
+  // Canvas 1: clipped partial dirty-rect over pre-existing resolved blue background
+  {
+    const cv = document.getElementById('cvClip');
+    const ctx = cv.getContext('2d', { willReadFrequently: false });
+    ctx.fillStyle = 'rgb(0, 60, 200)';
+    ctx.fillRect(0, 0, 512, 512);
+    await waitRAF();
+    await waitRAF();
+
+    for (let f = 0; f < 12; f++) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(37, 41, 100, 100);
+      ctx.clip();
+      drawStar(ctx, 87, 91, 46, 18, 6, (f % 2 === 0) ? 'rgb(0, 220, 40)' : 'rgb(220, 80, 20)');
+      ctx.restore();
+      await waitRAF();
+    }
+    const data = ctx.getImageData(0, 0, 512, 512).data;
+    let badOuterStrict = 0, badOuterMargin2 = 0, badBandNearTile = 0;
+    const samples = [];
+    for (let y = 0; y < 512; y++) {
+      for (let x = 0; x < 512; x++) {
+        const inStrict = (x >= 37 && x < 137 && y >= 41 && y < 141);
+        if (inStrict) continue;
+        const idx = (y * 512 + x) * 4;
+        const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
+        if (Math.abs(r - 0) > 2 || Math.abs(g - 60) > 2 || Math.abs(b - 200) > 2 || a !== 255) {
+          badOuterStrict++;
+          const inMargin2 = (x >= 35 && x < 139 && y >= 39 && y < 143);
+          if (!inMargin2) {
+            badOuterMargin2++;
+            if (x >= 5 && x < 169 && y >= 9 && y < 173) badBandNearTile++;
+            if (samples.length < 5) samples.push({ x, y, r, g, b, a });
+          }
+        }
+      }
+    }
+    res.cvClip = { badOuterStrict, badOuterMargin2, badBandNearTile, samples };
+  }
+
+  // Canvas 2: unclipped small complex curved path inside [173..251, 157..235]
+  {
+    const cv = document.getElementById('cvPath');
+    const ctx = cv.getContext('2d', { willReadFrequently: false });
+    ctx.fillStyle = 'rgb(10, 50, 190)';
+    ctx.fillRect(0, 0, 512, 512);
+    await waitRAF();
+    await waitRAF();
+
+    for (let f = 0; f < 12; f++) {
+      drawStar(ctx, 212, 196, 36, 14, 8, (f % 2 === 0) ? 'rgb(240, 200, 30)' : 'rgb(30, 210, 190)');
+      await waitRAF();
+    }
+    const data = ctx.getImageData(0, 0, 512, 512).data;
+    let badOuterPath = 0;
+    const samples = [];
+    for (let y = 0; y < 512; y++) {
+      for (let x = 0; x < 512; x++) {
+        if (x >= 165 && x < 260 && y >= 150 && y < 242) continue;
+        const idx = (y * 512 + x) * 4;
+        const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
+        if (Math.abs(r - 10) > 2 || Math.abs(g - 50) > 2 || Math.abs(b - 190) > 2 || a !== 255) {
+          badOuterPath++;
+          if (samples.length < 5) samples.push({ x, y, r, g, b, a });
+        }
+      }
+    }
+    res.cvPath = { badOuterPath, samples };
+  }
+
+  // Canvas 3: 1024x1024 with >260px curved path (bypasses small path atlas -> MSAA + ExpandResolveTexture)
+  {
+    const cv = document.getElementById('cvLargeMsaa');
+    const ctx = cv.getContext('2d', { willReadFrequently: false });
+    ctx.fillStyle = 'rgb(0, 60, 200)';
+    ctx.fillRect(0, 0, 1024, 1024);
+    await waitRAF();
+    await waitRAF();
+
+    for (let f = 0; f < 8; f++) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(41, 53, 280, 280);
+      ctx.clip();
+      drawStar(ctx, 181, 193, 136, 48, 12, (f % 2 === 0) ? 'rgb(0, 220, 40)' : 'rgb(220, 80, 20)');
+      ctx.restore();
+      await waitRAF();
+    }
+    await waitRAF();
+    const data = ctx.getImageData(0, 0, 1024, 1024).data;
+    let badOuterStrict = 0, badOuterMargin2 = 0, badBandNearTile = 0;
+    const samples = [];
+    for (let y = 0; y < 1024; y++) {
+      for (let x = 0; x < 1024; x++) {
+        if (x >= 41 && x < 321 && y >= 53 && y < 333) continue;
+        const idx = (y * 1024 + x) * 4;
+        const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
+        if (Math.abs(r - 0) > 2 || Math.abs(g - 60) > 2 || Math.abs(b - 200) > 2 || a !== 255) {
+          badOuterStrict++;
+          if (!(x >= 39 && x < 323 && y >= 51 && y < 335)) {
+            badOuterMargin2++;
+            if (x >= 9 && x < 353 && y >= 21 && y < 365) badBandNearTile++;
+            if (samples.length < 5) samples.push({ x, y, r, g, b, a });
+          }
+        }
+      }
+    }
+    res.cvLargeMsaa = { badOuterStrict, badOuterMargin2, badBandNearTile, samples };
+  }
+  return res;
+}
+
+async function testATC(device, colorFormat, writeMask) {
+  const W = 64, H = 16;
+  device.pushErrorScope('validation');
+  device.pushErrorScope('internal');
+  try {
+    const colorTex = device.createTexture({
+      size: [W, H, 1], sampleCount: 4, format: colorFormat,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const dsTex = device.createTexture({
+      size: [W, H, 1], sampleCount: 4, format: 'depth24plus-stencil8',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const outMsaa = device.createTexture({
+      size: [W, H, 1], sampleCount: 4, format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const outResolve = device.createTexture({
+      size: [W, H, 1], sampleCount: 1, format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+
+    const pass1Shader = device.createShaderModule({
+      code: `
+        struct VSOut {
+          @builtin(position) pos: vec4f,
+          @location(0) @interpolate(flat) alpha: f32,
+        };
+        @vertex fn vs(@builtin(vertex_index) vid: u32) -> VSOut {
+          // 3 vertical bands spanning x in [-1,-0.375], [-0.34375, 0.3125], [0.34375, 1.0]
+          let b = vid / 6u;
+          let c = vid % 6u;
+          var x0 = -1.0; var x1 = -0.375; var a = 0.0;
+          if (b == 1u) { x0 = -0.34375; x1 = 0.3125; a = 0.5; }
+          else if (b == 2u) { x0 = 0.34375; x1 = 1.0; a = 1.0; }
+          var p = array<vec2f, 6>(
+            vec2f(x0, -1.0), vec2f(x1, -1.0), vec2f(x1, 1.0),
+            vec2f(x0, -1.0), vec2f(x1, 1.0), vec2f(x0, 1.0)
+          );
+          var o: VSOut;
+          o.pos = vec4f(p[c], 0.0, 1.0);
+          o.alpha = a;
+          return o;
+        }
+        @fragment fn fs(in: VSOut) -> @location(0) vec4f {
+          return vec4f(1.0, 0.0, 0.0, in.alpha);
+        }
+      `
+    });
+    const pass2Shader = device.createShaderModule({
+      code: `
+        @vertex fn vs(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4f {
+          var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+          return vec4f(p[vid], 0.0, 1.0);
+        }
+        @fragment fn fs() -> @location(0) vec4f {
+          return vec4f(1.0, 1.0, 1.0, 1.0);
+        }
+      `
+    });
+
+    const p1 = device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: pass1Shader, entryPoint: 'vs' },
+      fragment: { module: pass1Shader, entryPoint: 'fs', targets: [{ format: colorFormat, writeMask }] },
+      multisample: { count: 4, alphaToCoverageEnabled: true },
+      depthStencil: {
+        format: 'depth24plus-stencil8',
+        depthWriteEnabled: false,
+        depthCompare: 'always',
+        stencilFront: { compare: 'always', failOp: 'keep', depthFailOp: 'keep', passOp: 'replace' },
+        stencilBack: { compare: 'always', failOp: 'keep', depthFailOp: 'keep', passOp: 'replace' },
+      },
+    });
+    const p2 = device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: pass2Shader, entryPoint: 'vs' },
+      fragment: { module: pass2Shader, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] },
+      multisample: { count: 4, alphaToCoverageEnabled: false },
+      depthStencil: {
+        format: 'depth24plus-stencil8',
+        depthWriteEnabled: false,
+        depthCompare: 'always',
+        stencilFront: { compare: 'equal', failOp: 'keep', depthFailOp: 'keep', passOp: 'keep' },
+        stencilBack: { compare: 'equal', failOp: 'keep', depthFailOp: 'keep', passOp: 'keep' },
+      },
+    });
+
+    const enc = device.createCommandEncoder();
+    const r1 = enc.beginRenderPass({
+      colorAttachments: [{ view: colorTex.createView(), clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'discard' }],
+      depthStencilAttachment: {
+        view: dsTex.createView(),
+        depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'discard',
+        stencilClearValue: 0, stencilLoadOp: 'clear', stencilStoreOp: 'store',
+      },
+    });
+    r1.setPipeline(p1);
+    r1.setStencilReference(1);
+    r1.draw(18);
+    r1.end();
+
+    const r2 = enc.beginRenderPass({
+      colorAttachments: [{ view: outMsaa.createView(), resolveTarget: outResolve.createView(), clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'discard' }],
+      depthStencilAttachment: {
+        view: dsTex.createView(),
+        depthLoadOp: 'load', depthStoreOp: 'discard',
+        stencilLoadOp: 'load', stencilStoreOp: 'discard',
+      },
+    });
+    r2.setPipeline(p2);
+    r2.setStencilReference(1);
+    r2.draw(3);
+    r2.end();
+
+    const readBuf = device.createBuffer({ size: 256 * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    enc.copyTextureToBuffer({ texture: outResolve }, { buffer: readBuf, bytesPerRow: 256 }, [W, H, 1]);
+    device.queue.submit([enc.finish()]);
+
+    const errInt = await device.popErrorScope();
+    const errVal = await device.popErrorScope();
+    if (errVal || errInt) {
+      return { ok: false, valErr: errVal?.message || null, intErr: errInt?.message || null };
+    }
+
+    await readBuf.mapAsync(GPUMapMode.READ);
+    const bytes = new Uint8Array(readBuf.getMappedRange());
+    const avgBand = (xStart, xEnd) => {
+      let sum = 0, cnt = 0;
+      for (let x = xStart; x < xEnd; x++) {
+        sum += bytes[8 * 256 + x * 4];
+        cnt++;
+      }
+      return Math.round((sum / cnt) * 10) / 10;
+    };
+    const out = {
+      ok: true,
+      band0_a0: avgBand(2, 18),
+      band1_a05: avgBand(23, 40),
+      band2_a1: avgBand(45, 62),
+    };
+    readBuf.unmap();
+    colorTex.destroy(); dsTex.destroy(); outMsaa.destroy(); outResolve.destroy(); readBuf.destroy();
+    return out;
+  } catch (e) {
+    await device.popErrorScope().catch(() => {});
+    await device.popErrorScope().catch(() => {});
+    return { ok: false, exception: String(e) };
+  }
+}
+
+async function runCanvasTests(adapter, device, preferredFormat) {
+  const out = {};
+  const renderTriangle = async (id, fmt, useStorage) => {
+    device.pushErrorScope('validation');
+    try {
+      const cv = document.getElementById(id);
+      const ctx = cv.getContext('webgpu');
+      const usage = GPUTextureUsage.RENDER_ATTACHMENT | (useStorage ? GPUTextureUsage.STORAGE_BINDING : 0);
+      ctx.configure({ device, format: fmt, usage, alphaMode: 'opaque' });
+      const tex = ctx.getCurrentTexture();
+      if (useStorage) {
+        const comp = device.createShaderModule({
+          code: `@group(0) @binding(0) var img: texture_storage_2d<rgba8unorm, write>;
+                 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) gid: vec3u) {
+                   if (gid.x < 64u && gid.y < 64u) {
+                     textureStore(img, vec2i(gid.xy), vec4f(0.2, 0.9, 0.4, 1.0));
+                   }
+                 }`
+        });
+        const cp = device.createComputePipeline({ layout: 'auto', compute: { module: comp, entryPoint: 'main' } });
+        const bg = device.createBindGroup({ layout: cp.getBindGroupLayout(0), entries: [{ binding: 0, resource: tex.createView() }] });
+        const enc = device.createCommandEncoder();
+        const cpass = enc.beginComputePass();
+        cpass.setPipeline(cp); cpass.setBindGroup(0, bg); cpass.dispatchWorkgroups(8, 8); cpass.end();
+        device.queue.submit([enc.finish()]);
+      } else {
+        const sm = device.createShaderModule({
+          code: `@vertex fn vs(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4f {
+                   var p = array<vec2f, 3>(vec2f(0.0, 0.8), vec2f(-0.8, -0.8), vec2f(0.8, -0.8));
+                   return vec4f(p[vid], 0.0, 1.0);
+                 }
+                 @fragment fn fs() -> @location(0) vec4f { return vec4f(0.1, 0.85, 0.95, 1.0); }`
+        });
+        const rp = device.createRenderPipeline({
+          layout: 'auto', vertex: { module: sm, entryPoint: 'vs' },
+          fragment: { module: sm, entryPoint: 'fs', targets: [{ format: fmt }] }
+        });
+        const enc = device.createCommandEncoder();
+        const pass = enc.beginRenderPass({ colorAttachments: [{ view: tex.createView(), clearValue: { r: 0.1, g: 0.1, b: 0.2, a: 1 }, loadOp: 'clear', storeOp: 'store' }] });
+        pass.setPipeline(rp); pass.draw(3); pass.end();
+        device.queue.submit([enc.finish()]);
+      }
+      const err = await device.popErrorScope();
+      return { ok: !err, err: err?.message || null };
+    } catch (e) {
+      await device.popErrorScope().catch(() => {});
+      return { ok: false, exception: String(e) };
+    }
+  };
+  out.pref = await renderTriangle('wgpuPref', preferredFormat, false);
+  out.storageRgba8 = await renderTriangle('wgpuStorage', 'rgba8unorm', true);
+  out.f16 = await renderTriangle('wgpuF16', 'rgba16float', false);
+  return out;
+}
+
+async function runVideoExternalTextureTest(device) {
+  const vid = document.getElementById('vid');
+  try {
+    await new Promise((resolve, reject) => {
+      const done = () => {
+        if ('requestVideoFrameCallback' in vid) {
+          let frames = 0;
+          const cb = () => { if (++frames >= 2) resolve(); else vid.requestVideoFrameCallback(cb); };
+          vid.requestVideoFrameCallback(cb);
+        } else {
+          setTimeout(resolve, 250);
+        }
+      };
+      if (vid.readyState >= 2) {
+        vid.play().then(done).catch(done);
+        return;
+      }
+      const t = setTimeout(() => reject(new Error('video readyState=' + vid.readyState + ' timeout')), 4000);
+      vid.addEventListener('loadeddata', () => { clearTimeout(t); vid.play().then(done).catch(done); }, { once: true });
+      vid.addEventListener('error', () => { clearTimeout(t); reject(new Error('video error ' + (vid.error?.code))); }, { once: true });
+      vid.play().catch(() => {});
+    });
+  } catch (e) {
+    return { ok: false, stage: 'load', err: String(e) };
+  }
+  device.pushErrorScope('validation');
+  device.pushErrorScope('internal');
+  try {
+    const ext = device.importExternalTexture({ source: vid });
+    const samp = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+    const outTex = device.createTexture({
+      size: [16, 16, 1], format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const sm = device.createShaderModule({
+      code: `@group(0) @binding(0) var s: sampler;
+             @group(0) @binding(1) var t: texture_external;
+             @vertex fn vs(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4f {
+               var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+               return vec4f(p[vid], 0.0, 1.0);
+             }
+             @fragment fn fs() -> @location(0) vec4f {
+               return textureSampleBaseClampToEdge(t, s, vec2f(0.5, 0.5));
+             }`
+    });
+    const rp = device.createRenderPipeline({
+      layout: 'auto', vertex: { module: sm, entryPoint: 'vs' },
+      fragment: { module: sm, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] }
+    });
+    const bg = device.createBindGroup({
+      layout: rp.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: samp }, { binding: 1, resource: ext }]
+    });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginRenderPass({ colorAttachments: [{ view: outTex.createView(), clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' }] });
+    pass.setPipeline(rp); pass.setBindGroup(0, bg); pass.draw(3); pass.end();
+    const readBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    enc.copyTextureToBuffer({ texture: outTex }, { buffer: readBuf, bytesPerRow: 256 }, [16, 16, 1]);
+    device.queue.submit([enc.finish()]);
+    const errInt = await device.popErrorScope();
+    const errVal = await device.popErrorScope();
+    if (errVal || errInt) {
+      return { ok: false, stage: 'dawn', valErr: errVal?.message || null, intErr: errInt?.message || null };
+    }
+    await readBuf.mapAsync(GPUMapMode.READ);
+    const bytes = new Uint8Array(readBuf.getMappedRange());
+    const off = 8 * 256 + 8 * 4;
+    const rgba = [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]];
+    readBuf.unmap();
+    outTex.destroy(); readBuf.destroy();
+    return { ok: true, vw: vid.videoWidth, vh: vid.videoHeight, rgba };
+  } catch (e) {
+    await device.popErrorScope().catch(() => {});
+    await device.popErrorScope().catch(() => {});
+    return { ok: false, stage: 'exec', err: String(e) };
+  }
+}
+
+(async () => {
+  // Kick DOM dirty-rect ticks in background
+  let f = 0;
+  function tickDirty() {
+    f++;
+    dirtyEl.style.backgroundColor = (f % 2 === 0) ? 'rgb(220,70,40)' : 'rgb(60,210,120)';
+    if (f < 240) requestAnimationFrame(tickDirty);
+  }
+  requestAnimationFrame(tickDirty);
+
+  const report = { navigatorGpuType: typeof navigator.gpu };
+  try {
+    report.graphiteDirtyMsaa = await runGraphitePartialMsaaProbe();
+  } catch (e) {
+    report.graphiteDirtyMsaaErr = String(e);
+  }
+
+  if (navigator.gpu) {
+    try {
+      report.preferredFormat = navigator.gpu.getPreferredCanvasFormat();
+      const adapter = await navigator.gpu.requestAdapter();
+      if (!adapter) {
+        report.adapter = null;
+      } else {
+        const feats = Array.from(adapter.features).sort();
+        const lim = adapter.limits;
+        report.adapter = {
+          info: {
+            vendor: adapter.info.vendor,
+            architecture: adapter.info.architecture,
+            device: adapter.info.device,
+            description: adapter.info.description,
+          },
+          features: feats,
+          limits: {
+            maxBindGroups: lim.maxBindGroups,
+            maxStorageBuffersPerShaderStage: lim.maxStorageBuffersPerShaderStage,
+            maxStorageBuffersInFragmentStage: lim.maxStorageBuffersInFragmentStage,
+            maxColorAttachments: lim.maxColorAttachments,
+            maxBufferSize: lim.maxBufferSize,
+            maxTextureDimension2D: lim.maxTextureDimension2D,
+          },
+        };
+        const reqFeats = [];
+        if (adapter.features.has('float32-renderable')) reqFeats.push('float32-renderable');
+        const device = await adapter.requestDevice({ requiredFeatures: reqFeats });
+        report.atc = {
+          rgba8_mask0: await testATC(device, 'rgba8unorm', 0),
+          rgba32f_mask0: await testATC(device, 'rgba32float', 0),
+          rgba8_maskRGB: await testATC(device, 'rgba8unorm', GPUColorWrite.RED | GPUColorWrite.GREEN | GPUColorWrite.BLUE),
+        };
+        report.canvases = await runCanvasTests(adapter, device, report.preferredFormat);
+        report.videoExtTex = await runVideoExternalTextureTest(device);
+      }
+    } catch (e) {
+      report.webgpuErr = String(e);
+    }
+  }
+
+  const text = JSON.stringify(report, null, 2);
+  outEl.textContent = text;
+  console.error('DAWN_AUDIT_PROBE ' + JSON.stringify(report));
+  await fetch('/report?suite=dawn_probe', {method:'POST', headers:{'Content-Type':'application/json'}, body: text}).catch(() => {});
+})();
+</script>
+</body>
+</html>

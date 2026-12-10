@@ -1,0 +1,346 @@
+<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<style>body{font:14px monospace;background:#111;color:#eee;padding:12px}pre{white-space:pre-wrap;font-size:13px}.ok{color:#4f4}.fail{color:#f55}</style></head>
+<body>
+<div style="margin:0 0 8px;padding:6px 10px;background:#1b2430;border:1px solid #2f3d4f;border-radius:6px;font:13px/1.4 sans-serif;"><a href="/" style="color:#58a6ff;text-decoration:none;font-weight:bold;">&larr; Regression Hub</a></div>
+<h3 id=hdr>Running ANGLE Vulkan Suite...</h3><pre id=out></pre>
+<script>
+const out = document.getElementById('out');
+const hdr = document.getElementById('hdr');
+const results = {};
+function log(k, ok, detail) {
+  results[k] = { ok, detail };
+  out.textContent += (ok ? 'PASS ' : 'FAIL ') + k + ': ' + detail + '\n';
+  console.error('ANGLE_REG_STEP ' + k + ' ' + (ok ? 'PASS' : 'FAIL') + ' ' + detail);
+}
+function near(px, exp, tol=3) {
+  return Math.abs(px[0]-exp[0])<=tol && Math.abs(px[1]-exp[1])<=tol && Math.abs(px[2]-exp[2])<=tol && Math.abs(px[3]-exp[3])<=tol;
+}
+function mkProg(gl, vsSrc, fsSrc) {
+  const vs = gl.createShader(gl.VERTEX_SHADER); gl.shaderSource(vs, vsSrc); gl.compileShader(vs);
+  if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) throw new Error('VS: ' + gl.getShaderInfoLog(vs));
+  const fs = gl.createShader(gl.FRAGMENT_SHADER); gl.shaderSource(fs, fsSrc); gl.compileShader(fs);
+  if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) throw new Error('FS: ' + gl.getShaderInfoLog(fs));
+  const p = gl.createProgram(); gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('LINK: ' + gl.getProgramInfoLog(p));
+  return p;
+}
+function quadBuf(gl) {
+  const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
+  return b;
+}
+function readCenter(gl) {
+  const px = new Uint8Array(4);
+  gl.readPixels(gl.canvas.width>>1, gl.canvas.height>>1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  return Array.from(px);
+}
+function newGL(opts) {
+  const c = document.createElement('canvas'); c.width = 64; c.height = 64;
+  return { c, gl: c.getContext('webgl2', opts || {}) };
+}
+
+(async () => {
+  try {
+    // 1. P2_FreshCB_SolidNoUniform: brand new GL2 context, zero uniforms, first draw on fresh VkCommandBuffer
+    {
+      const { gl } = newGL();
+      const p = mkProg(gl,
+        `#version 300 es
+         in vec2 aPos;
+         void main(){ gl_Position = vec4(aPos, 0.0, 1.0); }`,
+        `#version 300 es
+         precision mediump float; out vec4 o;
+         void main(){ o = vec4(0.9, 0.2, 0.1, 1.0); }`);
+      const b = quadBuf(gl);
+      gl.useProgram(p);
+      const loc = gl.getAttribLocation(p, 'aPos');
+      gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      const px = readCenter(gl);
+      const err = gl.getError();
+      log('P2_FreshCB_SolidNoU', err === 0 && near(px, [230,51,26,255]), 'px=' + JSON.stringify(px) + ' err=' + err);
+    }
+
+    // 2. P3_MultiFrame_NoUniform: 5 separate rAF frames (5 fresh command buffers)
+    {
+      const { c, gl } = newGL({ preserveDrawingBuffer: true });
+      c.style.width = '32px'; c.style.height = '32px'; document.body.appendChild(c);
+      const p = mkProg(gl,
+        `#version 300 es
+         in vec2 aPos;
+         void main(){ gl_Position = vec4(aPos, 0.0, 1.0); }`,
+        `#version 300 es
+         precision mediump float; out vec4 o;
+         void main(){ o = vec4(0.2, 0.8, 0.3, 1.0); }`);
+      quadBuf(gl);
+      gl.useProgram(p);
+      const loc = gl.getAttribLocation(p, 'aPos');
+      gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      let ok = true, lastPx = null;
+      for (let f = 0; f < 5; f++) {
+        await new Promise(r => requestAnimationFrame(r));
+        gl.clearColor(0,0,0,1); gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        lastPx = readCenter(gl);
+        if (!near(lastPx, [51,204,77,255])) ok = false;
+      }
+      log('P3_MultiFrame_NoU', ok, '5 frames lastPx=' + JSON.stringify(lastPx));
+    }
+
+    // 3. P4_SamplerOnly_NoUniform: opaque sampler2D only (zero default uniform members)
+    {
+      const { gl } = newGL();
+      const p = mkProg(gl,
+        `#version 300 es
+         in vec2 aPos; out vec2 vUv;
+         void main(){ vUv = aPos*0.5+0.5; gl_Position = vec4(aPos, 0.0, 1.0); }`,
+        `#version 300 es
+         precision mediump float; in vec2 vUv; uniform sampler2D uTex; out vec4 o;
+         void main(){ o = texture(uTex, vUv); }`);
+      quadBuf(gl);
+      const tex = gl.createTexture(); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+        new Uint8Array([0,200,100,255, 0,200,100,255, 0,200,100,255, 0,200,100,255]));
+      gl.useProgram(p);
+      gl.uniform1i(gl.getUniformLocation(p, 'uTex'), 0);
+      const loc = gl.getAttribLocation(p, 'aPos');
+      gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      const px = readCenter(gl);
+      log('P4_SamplerOnly_NoU', gl.getError()===0 && near(px, [0,200,100,255]), 'px=' + JSON.stringify(px));
+    }
+
+    // 4. P5_VertexID_NoVBO_NoUniform
+    {
+      const { gl } = newGL();
+      const p = mkProg(gl,
+        `#version 300 es
+         void main(){
+           vec2 pts[3] = vec2[3](vec2(-1.0,-1.0), vec2(3.0,-1.0), vec2(-1.0,3.0));
+           gl_Position = vec4(pts[gl_VertexID], 0.0, 1.0);
+         }`,
+        `#version 300 es
+         precision mediump float; out vec4 o;
+         void main(){ o = vec4(40.0/255.0, 120.0/255.0, 240.0/255.0, 1.0); }`);
+      gl.useProgram(p);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      const px = readCenter(gl);
+      log('P5_VertexID_NoVBO_NoU', gl.getError()===0 && near(px, [40,120,240,255]), 'px=' + JSON.stringify(px));
+    }
+
+    // 5. P6_UBOOnly_NoDefaultUniform
+    {
+      const { gl } = newGL();
+      const p = mkProg(gl,
+        `#version 300 es
+         in vec2 aPos;
+         void main(){ gl_Position = vec4(aPos, 0.0, 1.0); }`,
+        `#version 300 es
+         precision mediump float;
+         layout(std140) uniform ColorBlock { vec4 col; };
+         out vec4 o;
+         void main(){ o = col; }`);
+      quadBuf(gl);
+      const ubo = gl.createBuffer(); gl.bindBuffer(gl.UNIFORM_BUFFER, ubo);
+      gl.bufferData(gl.UNIFORM_BUFFER, new Float32Array([180/255, 60/255, 220/255, 1.0]), gl.STATIC_DRAW);
+      gl.uniformBlockBinding(p, gl.getUniformBlockIndex(p, 'ColorBlock'), 0);
+      gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, ubo);
+      gl.useProgram(p);
+      const loc = gl.getAttribLocation(p, 'aPos');
+      gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      const px = readCenter(gl);
+      log('P6_UBOOnly_NoDefaultU', gl.getError()===0 && near(px, [180,60,220,255]), 'px=' + JSON.stringify(px));
+    }
+
+    // 6. P7_WithU_Flush_To_NoU: verifies invalidateCurrentDefaultUniforms re-marks descriptor sets
+    {
+      const { gl } = newGL();
+      const pU = mkProg(gl,
+        `#version 300 es
+         in vec2 aPos; void main(){ gl_Position = vec4(aPos,0,1); }`,
+        `#version 300 es
+         precision mediump float; uniform vec4 uC; out vec4 o; void main(){ o = uC; }`);
+      const pN = mkProg(gl,
+        `#version 300 es
+         in vec2 aPos; void main(){ gl_Position = vec4(aPos,0,1); }`,
+        `#version 300 es
+         precision mediump float; out vec4 o; void main(){ o = vec4(0.1,0.5,0.9,1.0); }`);
+      quadBuf(gl);
+      gl.useProgram(pU); gl.uniform4f(gl.getUniformLocation(pU,'uC'), 1,0,0,1);
+      let loc = gl.getAttribLocation(pU,'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      gl.finish(); // force CB submit & invalidateCurrentDefaultUniforms
+      gl.useProgram(pN);
+      loc = gl.getAttribLocation(pN,'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      const px = readCenter(gl);
+      log('P7_WithU_Flush_NoU', gl.getError()===0 && near(px, [26,128,230,255]), 'px=' + JSON.stringify(px));
+    }
+
+    // 7. T1_GL2_AA_to_2D (exercises MSRTT + OzoneImageBacking interop)
+    {
+      const { c, gl } = newGL({ antialias: true, preserveDrawingBuffer: true });
+      const p = mkProg(gl,
+        `#version 300 es
+         in vec2 aPos; void main(){ gl_Position = vec4(aPos,0,1); }`,
+        `#version 300 es
+         precision mediump float; out vec4 o; void main(){ o = vec4(0.8, 0.4, 0.2, 1.0); }`);
+      quadBuf(gl); gl.useProgram(p);
+      const loc = gl.getAttribLocation(p,'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      const c2 = document.createElement('canvas'); c2.width=64; c2.height=64;
+      const ctx = c2.getContext('2d');
+      ctx.drawImage(c, 0, 0);
+      const px = Array.from(ctx.getImageData(32,32,1,1).data);
+      log('T1_GL2_AA_to_2D', near(px, [204,102,51,255]), 'px=' + JSON.stringify(px));
+    }
+
+    // 8. T2_2D_to_GL2
+    {
+      const c2 = document.createElement('canvas'); c2.width=64; c2.height=64;
+      const ctx = c2.getContext('2d'); ctx.fillStyle = 'rgb(70,190,130)'; ctx.fillRect(0,0,64,64);
+      const { gl } = newGL();
+      const p = mkProg(gl,
+        `#version 300 es
+         in vec2 aPos; out vec2 vUv; void main(){ vUv=aPos*0.5+0.5; gl_Position=vec4(aPos,0,1); }`,
+        `#version 300 es
+         precision mediump float; in vec2 vUv; uniform sampler2D uT; out vec4 o; void main(){ o=texture(uT,vUv); }`);
+      quadBuf(gl);
+      const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c2);
+      gl.useProgram(p); gl.uniform1i(gl.getUniformLocation(p,'uT'), 0);
+      const loc = gl.getAttribLocation(p,'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      const px = readCenter(gl);
+      log('T2_2D_to_GL2', near(px, [70,190,130,255]), 'px=' + JSON.stringify(px));
+    }
+
+    // 9. T3_RGBA16F_RTT
+    {
+      const { gl } = newGL();
+      const ext = gl.getExtension('EXT_color_buffer_float');
+      if (!ext) {
+        log('T3_RGBA16F_RTT', false, 'no EXT_color_buffer_float');
+      } else {
+        const fbo = gl.createFramebuffer(), tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 32, 32, 0, gl.RGBA, gl.HALF_FLOAT, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        const st = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+        gl.viewport(0,0,32,32); gl.clearColor(0.25, 0.5, 0.75, 1.0); gl.clear(gl.COLOR_BUFFER_BIT);
+        const p = mkProg(gl,
+          `#version 300 es
+           in vec2 aPos; out vec2 vUv; void main(){ vUv=aPos*0.5+0.5; gl_Position=vec4(aPos,0,1); }`,
+          `#version 300 es
+           precision mediump float; in vec2 vUv; uniform sampler2D uT; out vec4 o; void main(){ o=texture(uT,vUv); }`);
+        quadBuf(gl); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0,0,64,64);
+        gl.useProgram(p); gl.uniform1i(gl.getUniformLocation(p,'uT'), 0);
+        const loc = gl.getAttribLocation(p,'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        const px = readCenter(gl);
+        log('T3_RGBA16F_RTT', st===gl.FRAMEBUFFER_COMPLETE && near(px, [64,128,191,255]), 'st=' + st + ' px=' + JSON.stringify(px));
+      }
+    }
+
+    // 10. T4_OcclusionQuery
+    {
+      const { gl } = newGL();
+      const p = mkProg(gl,
+        `#version 300 es
+         in vec2 aPos; void main(){ gl_Position=vec4(aPos,0,1); }`,
+        `#version 300 es
+         precision mediump float; out vec4 o; void main(){ o=vec4(1,1,0,1); }`);
+      quadBuf(gl); gl.useProgram(p);
+      const loc = gl.getAttribLocation(p,'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+      const q1 = gl.createQuery();
+      gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE, q1);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE);
+      gl.flush();
+      for (let i=0; i<200 && !gl.getQueryParameter(q1, gl.QUERY_RESULT_AVAILABLE); i++) {
+        await new Promise(r => setTimeout(r, 5));
+      }
+      const r1 = gl.getQueryParameter(q1, gl.QUERY_RESULT);
+      log('T4_OcclusionQuery', !!r1, 'passed=' + r1);
+    }
+
+    // 11. T5_60FrameLoop alternating pNoU & pWithU
+    {
+      const { c, gl } = newGL({ preserveDrawingBuffer: true });
+      c.style.width='64px'; c.style.height='64px'; document.body.appendChild(c);
+      const pN = mkProg(gl,
+        `#version 300 es
+         in vec2 aPos; void main(){ gl_Position=vec4(aPos,0,1); }`,
+        `#version 300 es
+         precision mediump float; out vec4 o; void main(){ o=vec4(0.3,0.7,0.9,1.0); }`);
+      const pU = mkProg(gl,
+        `#version 300 es
+         in vec2 aPos; void main(){ gl_Position=vec4(aPos,0,1); }`,
+        `#version 300 es
+         precision mediump float; uniform vec4 uC; out vec4 o; void main(){ o=uC; }`);
+      quadBuf(gl);
+      const t0 = performance.now();
+      let ok = true;
+      for (let f = 0; f < 60; f++) {
+        await new Promise(r => requestAnimationFrame(r));
+        if (f % 2 === 0) {
+          gl.useProgram(pN);
+          const loc = gl.getAttribLocation(pN,'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+          if (f === 58 && !near(readCenter(gl), [77,179,230,255])) ok = false;
+        } else {
+          gl.useProgram(pU);
+          gl.uniform4f(gl.getUniformLocation(pU,'uC'), 0.9, 0.6, 0.1, 1.0);
+          const loc = gl.getAttribLocation(pU,'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+          if (f === 59 && !near(readCenter(gl), [230,153,26,255])) ok = false;
+        }
+      }
+      const ms = Math.round(performance.now() - t0);
+      log('T5_60FrameLoop', ok, '60f in ' + ms + 'ms');
+    }
+
+    // 12. T6_50xContextChurn (each does uniform-less draw on fresh context)
+    {
+      let okCount = 0;
+      const t0 = performance.now();
+      for (let i = 0; i < 50; i++) {
+        const { gl } = newGL();
+        if (!gl) break;
+        const p = mkProg(gl,
+          `#version 300 es
+           in vec2 aPos; void main(){ gl_Position=vec4(aPos,0,1); }`,
+          `#version 300 es
+           precision mediump float; out vec4 o; void main(){ o=vec4(0.5,0.5,0.5,1.0); }`);
+        quadBuf(gl); gl.useProgram(p);
+        const loc = gl.getAttribLocation(p,'aPos'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        if (near(readCenter(gl), [128,128,128,255])) okCount++;
+        const lc = gl.getExtension('WEBGL_lose_context'); if (lc) lc.loseContext();
+      }
+      log('T6_50xContextChurn', okCount === 50, okCount + '/50 in ' + Math.round(performance.now()-t0) + 'ms');
+    }
+
+    const keys = Object.keys(results);
+    const passed = keys.filter(k => results[k].ok).length;
+    const allOk = passed === keys.length;
+    hdr.textContent = (allOk ? 'ALL PASS ' : 'FAILED ') + passed + '/' + keys.length;
+    hdr.className = allOk ? 'ok' : 'fail';
+    console.error('ANGLE_REG_RESULT ' + JSON.stringify({ passed, total: keys.length, allOk, results }));
+    fetch('/report?suite=angle_webgl', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({passed, total: keys.length, allOk, results, header: hdr.textContent, text: out.textContent})}).catch(() => {});
+  } catch (e) {
+    hdr.textContent = 'EXCEPTION: ' + e.message;
+    hdr.className = 'fail';
+    console.error('ANGLE_REG_RESULT ' + JSON.stringify({ error: String(e) }));
+    fetch('/report?suite=angle_webgl', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({allOk:false, error: String(e), header: hdr.textContent})}).catch(() => {});
+  }
+})();
+</script></body></html>

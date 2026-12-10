@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Interaction &amp; System Integration Probe</title>
+  <style>
+    body { font-family: system-ui, "Noto Serif", sans-serif; margin: 14px; background: #101418; color: #eef2f6; line-height: 1.5; }
+    .serif { font-family: "Noto Serif", serif; }
+    section { background: #182028; border: 1px solid #2b3644; border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+    h2, h3 { margin: 0 0 8px; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+    input, textarea, select, button, a.btn {
+      font-size: 15px; padding: 8px 10px; border-radius: 6px;
+      border: 1px solid #445366; background: #0f141a; color: #eef2f6;
+      text-decoration: none;
+    }
+    button, a.btn { background: #1f6feb; border-color: #388bfd; cursor: pointer; }
+    pre { white-space: pre-wrap; word-break: break-word; background: #0d1117; padding: 10px; border-radius: 8px; font-size: 12px; }
+  </style>
+</head>
+<body>
+<div style="margin:0 0 8px;padding:6px 10px;background:#1b2430;border:1px solid #2f3d4f;border-radius:6px;font:13px/1.4 sans-serif;"><a href="/" style="color:#58a6ff;text-decoration:none;font-weight:bold;">&larr; Regression Hub</a></div>
+
+<main role="main" aria-label="交互与系统集成真机验证主页">
+  <h2>交互与系统集成真机探针 · 中文CJK与Emoji 😀🎨</h2>
+
+  <section role="region" aria-label="字体与国际化渲染">
+    <h3>1. 字体 / CJK / Noto Serif / Emoji</h3>
+    <p class="serif" style="font-size:17px;">简体中文 / 繁體字 / 日本語 / 한국어 — Noto Serif Fallback</p>
+  </section>
+
+  <section role="region" aria-label="输入法与表单控件">
+    <h3>2. IME / 日期 / 下拉 / 文件选择器 / 下载</h3>
+    <div class="row">
+      <input id="imeInput" type="text" placeholder="IME单行输入测试" aria-label="IME单行输入框" />
+      <input id="dateInput" type="date" value="2026-12-10" aria-label="日期选择器" />
+      <select id="selInput" aria-label="下拉选项">
+        <option value="a">选项 A</option>
+        <option value="b">选项 B（字体大小测试）</option>
+        <option value="c">选项 C</option>
+      </select>
+    </div>
+    <div class="row">
+      <textarea id="imeArea" rows="2" style="width:100%;" placeholder="IME多行文本与剪贴板粘贴测试" aria-label="IME多行文本框"></textarea>
+    </div>
+    <div class="row">
+      <input id="fileInput" type="file" aria-label="文件选择器" />
+      <a class="btn" id="dlLink" href="/lumie-audit-sample.txt" download="lumie-audit-sample.txt">下载测试 (lumie-audit-sample.txt)</a>
+    </div>
+    <pre id="imeLog">IME composition events: (type in input above)</pre>
+  </section>
+
+  <section role="region" aria-label="剪贴板、通知、语音与分享能力">
+    <h3>3. 剪贴板 / 通知 / 语音 / 分享 / 定位</h3>
+    <div class="row">
+      <button id="btnCopy" type="button">写入剪贴板</button>
+      <button id="btnPaste" type="button">读取剪贴板</button>
+      <button id="btnNotif" type="button">请求通知并发送</button>
+      <button id="btnSpeak" type="button">TTS 朗读测试</button>
+      <button id="btnGeo" type="button">定位请求测试</button>
+    </div>
+  </section>
+
+  <section role="region" aria-label="自动检测报告">
+    <h3>4. 环境与系统能力自动采集</h3>
+    <pre id="out">Collecting...</pre>
+  </section>
+</main>
+
+<script>
+const outEl = document.getElementById('out');
+const imeLogEl = document.getElementById('imeLog');
+const imeEvents = [];
+
+const state = {
+  suite: 'interaction_system',
+  ua: navigator.userAgent,
+  chromiumMajor: (() => {
+    const m = navigator.userAgent.match(/Chrome\/(\d+)/);
+    return m ? Number(m[1]) : null;
+  })(),
+  lang: navigator.language,
+  langs: navigator.languages,
+  dpr: window.devicePixelRatio,
+  isSecureContext: window.isSecureContext,
+  dark: matchMedia('(prefers-color-scheme: dark)').matches,
+  reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
+  bodyFont: getComputedStyle(document.body).fontFamily,
+  serifSize: getComputedStyle(document.querySelector('.serif')).fontSize,
+  voices: 0,
+  voiceSample: [],
+  hasShare: typeof navigator.share === 'function',
+  hasContacts: 'contacts' in navigator,
+  hasSpeechRec: 'webkitSpeechRecognition' in window || 'SpeechRecognition' in window,
+  hasClipboard: !!navigator.clipboard,
+  notificationPerm: typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
+  interactive: {}
+};
+
+async function publish() {
+  state.voices = typeof speechSynthesis !== 'undefined' ? speechSynthesis.getVoices().length : 0;
+  if (typeof speechSynthesis !== 'undefined') {
+    state.voiceSample = speechSynthesis.getVoices().slice(0, 5).map(v => `${v.name} (${v.lang})`);
+  }
+  state.notificationPerm = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+  const text = JSON.stringify(state, null, 2);
+  outEl.textContent = text;
+  await fetch('/report?suite=interaction_system', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: text
+  }).catch(() => {});
+}
+
+if (typeof speechSynthesis !== 'undefined') {
+  speechSynthesis.addEventListener('voiceschanged', publish);
+}
+
+for (const evName of ['compositionstart', 'compositionupdate', 'compositionend']) {
+  document.getElementById('imeInput').addEventListener(evName, (ev) => {
+    imeEvents.push(`${evName}:${ev.data || ''}`);
+    if (imeEvents.length > 12) imeEvents.shift();
+    imeLogEl.textContent = 'IME composition events:\n' + imeEvents.join('\n');
+    state.interactive.imeEvents = imeEvents.slice();
+  });
+}
+
+document.getElementById('btnCopy').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText('Lumie OHOS Clipboard Probe ' + Date.now());
+    state.interactive.clipboardWrite = 'ok';
+  } catch (e) {
+    state.interactive.clipboardWrite = String(e);
+  }
+  await publish();
+};
+
+document.getElementById('btnPaste').onclick = async () => {
+  try {
+    const txt = await navigator.clipboard.readText();
+    state.interactive.clipboardRead = { ok: true, length: txt.length, preview: txt.slice(0, 40) };
+  } catch (e) {
+    state.interactive.clipboardRead = { ok: false, error: String(e) };
+  }
+  await publish();
+};
+
+document.getElementById('btnNotif').onclick = async () => {
+  try {
+    const perm = await Notification.requestPermission();
+    state.notificationPerm = perm;
+    if (perm === 'granted') {
+      new Notification('Lumie 回归通知测试', { body: 'Notification bridge ok' });
+    }
+    state.interactive.notification = perm;
+  } catch (e) {
+    state.interactive.notification = String(e);
+  }
+  await publish();
+};
+
+document.getElementById('btnSpeak').onclick = async () => {
+  try {
+    const u = new SpeechSynthesisUtterance('你好，鸿蒙内核语音合成正常');
+    u.lang = 'zh-CN';
+    speechSynthesis.speak(u);
+    state.interactive.speechTriggered = true;
+  } catch (e) {
+    state.interactive.speechError = String(e);
+  }
+  await publish();
+};
+
+document.getElementById('btnGeo').onclick = () => {
+  navigator.geolocation.getCurrentPosition(
+    async (pos) => {
+      state.interactive.geo = { ok: true, acc: pos.coords.accuracy };
+      await publish();
+    },
+    async (err) => {
+      state.interactive.geo = { ok: false, code: err.code, message: err.message };
+      await publish();
+    },
+    { timeout: 4500 }
+  );
+};
+
+publish();
+</script>
+</body>
+</html>

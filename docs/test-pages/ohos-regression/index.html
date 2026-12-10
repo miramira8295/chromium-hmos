@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>OHOS 8-Block On-Device Regression Hub</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 14px; background: #0d1117; color: #e6edf3; line-height: 1.45; }
+    .banner { background: #161b22; border: 1px solid #30363d; border-radius: 10px; padding: 12px; margin-bottom: 14px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; }
+    .card { background: #161b22; border: 1px solid #30363d; border-radius: 10px; padding: 12px; }
+    .card h3 { margin: 0 0 6px; font-size: 16px; color: #79c0ff; }
+    .links { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+    a.probe {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 8px 10px; border-radius: 7px; background: #21262d; color: #e6edf3;
+      text-decoration: none; border: 1px solid #30363d; font-size: 14px;
+    }
+    a.probe:hover { border-color: #58a6ff; }
+    .badge { font: 12px monospace; padding: 2px 6px; border-radius: 999px; background: #30363d; color: #8b949e; }
+    .badge.ok { background: #1a472a; color: #56d364; }
+    .badge.fail { background: #4c1d24; color: #ff7b72; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    button {
+      padding: 7px 12px; border-radius: 6px; border: 1px solid #388bfd;
+      background: #1f6feb; color: #fff; font-size: 13px; cursor: pointer;
+    }
+    button.secondary { background: #21262d; border-color: #30363d; }
+    pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; margin: 8px 0 0; color: #8b949e; }
+  </style>
+</head>
+<body>
+  <div class="banner">
+    <h2 style="margin:0 0 6px;">Chromium OHOS 8 大模块真机回归中心</h2>
+    <pre id="env">Detecting runtime...</pre>
+    <div class="actions">
+      <button id="btnRefresh" type="button">刷新报告状态</button>
+      <button id="btnReset" class="secondary" type="button">清空已采集报告</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h3>1. ANGLE 图形与跨 API 零拷贝</h3>
+      <div>验证 GLES / ANGLE Vulkan Workaround 与 Bidirectional NativeBuffer Zero-Copy</div>
+      <div class="links">
+        <a class="probe" href="/angle_webgl_regression.html"><span>WebGL2 + TBR + MSRTT 回归页</span><span class="badge" data-suite="angle_webgl">未运行</span></a>
+        <a class="probe" href="/angle_zero_copy.html"><span>GL &harr; Canvas2D 零拷贝像素验证</span><span class="badge" data-suite="angle_zero_copy">未运行</span></a>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>2. Skia 渲染与 DMSAA / HDR</h3>
+      <div>非对齐脏矩形 DMSAA 污染检测、Display-P3 / RGBA16F / RGB10_A2</div>
+      <div class="links">
+        <a class="probe" href="/skia_dmsaa_hdr.html"><span>Skia DMSAA + HDR/P3 探针</span><span class="badge" data-suite="skia_dmsaa_hdr">未运行</span></a>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>3. Dawn / WebGPU + Graphite</h3>
+      <div>PreferredCanvasFormat、ATC、ExternalTexture、sRGBView、ETC2</div>
+      <div class="links">
+        <a class="probe" href="/dawn_probe.html"><span>Dawn WebGPU 主探针</span><span class="badge" data-suite="dawn_probe">未运行</span></a>
+        <a class="probe" href="/dawn_probe_extra.html"><span>Dawn 扩展特性 (sRGB / Depth / ETC2)</span><span class="badge" data-suite="dawn_probe_extra">未运行</span></a>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>4. Media 音视频与相机/WebCodecs</h3>
+      <div>硬件硬解/零拷贝、MSE ABR、Audio/SMC、Camera/WebRTC、WebCodecs</div>
+      <div class="links">
+        <a class="probe" href="/media_suite1_video_zc_codec.html"><span>Suite 1: 视频零拷贝与 Codec 矩阵</span><span class="badge" data-suite="suite1">未运行</span></a>
+        <a class="probe" href="/media_suite2_audio_smc.html"><span>Suite 2: 音频输出 / SMC / 麦克风</span><span class="badge" data-suite="suite2">未运行</span></a>
+        <a class="probe" href="/media_suite3_camera_capture_orientation.html"><span>Suite 3: Camera / 屏幕共享 / 方向</span><span class="badge" data-suite="suite3">未运行</span></a>
+        <a class="probe" href="/media_suite4_graphite_video.html"><span>Suite 4: Graphite + WebGPU 视频导入</span><span class="badge" data-suite="suite4">未运行</span></a>
+        <a class="probe" href="/media_webcodecs_probe.html"><span>WebCodecs 解码与编码矩阵</span><span class="badge" data-suite="webcodecs_probe">未运行</span></a>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>5. 显示与合成基础设施</h3>
+      <div>120Hz VSync 空闲释放、VisualViewport、P3/HDR、Select 弹窗与全屏音频</div>
+      <div class="links">
+        <a class="probe" href="/display_compositing_probe.html"><span>Display &amp; Compositing 综合探针</span><span class="badge" data-suite="display_compositing">未运行</span></a>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>6. 运行时核心（Web 侧 + 设备侧）</h3>
+      <div>V8 JIT 热循环 / Wasm / Blob Worker / 16MB 内存压测（配合 run.py device-check）</div>
+      <div class="links">
+        <a class="probe" href="/runtime_core_probe.html"><span>Runtime Core Web 侧探针</span><span class="badge" data-suite="runtime_core_web">未运行</span></a>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>7. 设备与硬件能力后端</h3>
+      <div>定位、传感器、电量、震动、WakeLock、蓝牙、WebUSB/HID/Serial、ClearKey EME</div>
+      <div class="links">
+        <a class="probe" href="/device_hardware_probe.html"><span>Device Hardware 自动全检页</span><span class="badge" data-suite="device_hardware">未运行</span></a>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>8. 交互与系统集成层</h3>
+      <div>IME 组合输入、CJK/Noto Serif/Emoji、文件/日期控件、下载、TTS、无障碍</div>
+      <div class="links">
+        <a class="probe" href="/interaction_system_probe.html"><span>交互与系统集成交互式探针</span><span class="badge" data-suite="interaction_system">未运行</span></a>
+      </div>
+    </div>
+  </div>
+
+<script>
+const ua = navigator.userAgent;
+const m = ua.match(/Chrome\/([^\s]+)/);
+document.getElementById('env').textContent = JSON.stringify({
+  chromeVersion: m ? m[1] : 'unknown',
+  isSecureContext: window.isSecureContext,
+  dpr: window.devicePixelRatio,
+  lang: navigator.language,
+  origin: location.origin
+}, null, 2);
+
+function evaluateBadge(suite, data) {
+  if (!data || typeof data !== 'object') return { text: '已上报', cls: 'ok' };
+  if ('allOk' in data) return data.allOk ? { text: 'PASS', cls: 'ok' } : { text: 'FAIL', cls: 'fail' };
+  if ('ok' in data) return data.ok ? { text: 'PASS', cls: 'ok' } : { text: 'FAIL', cls: 'fail' };
+  return { text: '已上报', cls: 'ok' };
+}
+
+async function refreshReports() {
+  try {
+    const resp = await fetch('/api/reports');
+    const reports = await resp.json();
+    for (const el of document.querySelectorAll('[data-suite]')) {
+      const suite = el.getAttribute('data-suite');
+      if (suite in reports) {
+        const res = evaluateBadge(suite, reports[suite]);
+        el.textContent = res.text;
+        el.className = 'badge ' + res.cls;
+      } else {
+        el.textContent = '未运行';
+        el.className = 'badge';
+      }
+    }
+  } catch (e) {
+    console.warn('refreshReports error', e);
+  }
+}
+
+document.getElementById('btnRefresh').onclick = refreshReports;
+document.getElementById('btnReset').onclick = async () => {
+  await fetch('/api/reports/reset', { method: 'POST' });
+  await refreshReports();
+};
+refreshReports();
+</script>
+</body>
+</html>

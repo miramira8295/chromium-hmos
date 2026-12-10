@@ -1,0 +1,207 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lumie Media Suite 3 (Camera / Fullscreen Orientation / Screen Capture)</title>
+<style>
+  body { margin: 0; padding: 0; background: #111; color: #fff; font: 12px/1.35 monospace; }
+  #redBanner { width: 100%; height: 64px; background: #ff0000; display: flex; align-items: center; justify-content: center; font: bold 18px sans-serif; color: #ff0000; }
+  #blueBanner { width: 100%; height: 64px; background: #0000ff; display: flex; align-items: center; justify-content: center; font: bold 18px sans-serif; color: #0000ff; }
+  .pad { padding: 8px; }
+  button {
+    display: block; width: 100%; height: 64px; margin-bottom: 8px;
+    font: bold 18px sans-serif; color: #fff; background: #1f6feb; border: 0; border-radius: 8px;
+  }
+  #btnFs { background: #8957e5; }
+  #btnScreen { background: #d29922; color: #111; }
+  video { width: 100%; max-height: 220px; background: #000; display: block; margin-bottom: 6px; }
+  pre { white-space: pre-wrap; word-break: break-word; background: #1b242f; padding: 8px; border-radius: 6px; }
+</style>
+</head>
+<body>
+<div style="margin:0 0 8px;padding:6px 10px;background:#1b2430;border:1px solid #2f3d4f;border-radius:6px;font:13px/1.4 sans-serif;"><a href="/" style="color:#58a6ff;text-decoration:none;font-weight:bold;">&larr; Regression Hub</a></div>
+
+<div id="redBanner">RED</div>
+<div class="pad">
+  <button id="btnCam">1. TEST CAMERA</button>
+  <button id="btnFs">2. TEST FULLSCREEN</button>
+  <button id="btnScreen">3. TEST SCREEN CAPTURE</button>
+  <video id="cam" muted autoplay playsinline></video>
+  <video id="fsv" src="/video_h264_bt709.mp4" muted playsinline style="display:none"></video>
+  <pre id="out">Ready for Suite 3...</pre>
+</div>
+<div id="blueBanner">BLUE</div>
+<canvas id="scCanvas" width="320" height="320" style="display:none"></canvas>
+<script>
+const out = document.getElementById('out');
+const cam = document.getElementById('cam');
+const fsv = document.getElementById('fsv');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function postReport(suite, data) {
+  await fetch(`/report?suite=${suite}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data, null, 2),
+  }).catch(() => {});
+}
+
+document.getElementById('btnCam').onclick = async () => {
+  const res = { ts: new Date().toISOString() };
+  const t0 = performance.now();
+  try {
+    res.devsBefore = (await navigator.mediaDevices.enumerateDevices())
+      .filter(d => d.kind === 'videoinput')
+      .map(d => ({ deviceId: d.deviceId, label: d.label }));
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }
+    });
+    res.acquireMs = Math.round(performance.now() - t0);
+    const track = stream.getVideoTracks()[0];
+    res.settings = track.getSettings();
+    res.devsAfter = (await navigator.mediaDevices.enumerateDevices())
+      .filter(d => d.kind === 'videoinput')
+      .map(d => ({ deviceId: d.deviceId, label: d.label }));
+    cam.srcObject = stream;
+    await cam.play();
+
+    // Collect 30 requestVideoFrameCallback timestamps
+    const times = [];
+    await new Promise(resolve => {
+      function tick(now, meta) {
+        times.push({ now, mediaTime: meta.mediaTime, vw: cam.videoWidth, vh: cam.videoHeight });
+        if (times.length < 30) cam.requestVideoFrameCallback(tick); else resolve();
+      }
+      cam.requestVideoFrameCallback(tick);
+      setTimeout(resolve, 4500);
+    });
+    const deltas = [];
+    let monotonic = true;
+    for (let i = 1; i < times.length; i++) {
+      const dt = times[i].mediaTime - times[i - 1].mediaTime;
+      deltas.push(dt);
+      if (dt < -0.0005) monotonic = false;
+    }
+    res.frames = times.length;
+    res.monotonic = monotonic;
+    res.videoWidth = cam.videoWidth;
+    res.videoHeight = cam.videoHeight;
+    res.avgFrameMs = deltas.length ? +(deltas.reduce((a, b) => a + b, 0) * 1000 / deltas.length).toFixed(2) : null;
+
+    // ImageCapture + capabilities + zoom + takePhoto (C11)
+    try {
+      const ic = new ImageCapture(track);
+      const caps = await ic.getPhotoCapabilities();
+      const photoSettings = await ic.getPhotoSettings();
+      let zoomResult = 'not_supported';
+      const tcaps = track.getCapabilities ? track.getCapabilities() : {};
+      if (tcaps.zoom && tcaps.zoom.max > tcaps.zoom.min) {
+        const targetZoom = +(tcaps.zoom.min + (tcaps.zoom.max - tcaps.zoom.min) * 0.25).toFixed(2);
+        await track.applyConstraints({ advanced: [{ zoom: targetZoom }] });
+        zoomResult = { targetZoom, applied: track.getSettings().zoom };
+      }
+      const blob = await ic.takePhoto();
+      const bmp = await createImageBitmap(blob);
+      res.imageCapture = { ok: (blob.type === 'image/jpeg' || blob.type === 'image/png') && blob.size > 1000 && bmp.width > 0, type: blob.type, size: blob.size, w: bmp.width, h: bmp.height, caps, photoSettings, zoomResult };
+      bmp.close();
+    } catch (e) {
+      res.imageCapture = { ok: false, error: String(e) };
+    }
+
+    // Wait 1.5s so screenshot sees live upright preview, then stop
+    await sleep(1500);
+    cam.srcObject = null;
+    stream.getTracks().forEach(t => t.stop());
+
+    // Front <-> Back rapid camera switch stress (4x) (C1)
+    const switches = [];
+    for (const facing of ['user', 'environment', 'user', 'environment']) {
+      const s2 = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing } });
+      cam.srcObject = s2;
+      await cam.play();
+      await sleep(350);
+      const st2 = s2.getVideoTracks()[0];
+      switches.push({ facing, facingMode: st2.getSettings().facingMode, w: cam.videoWidth, h: cam.videoHeight, label: st2.label });
+      cam.srcObject = null;
+      s2.getTracks().forEach(t => t.stop());
+      await sleep(100);
+    }
+    res.switches = switches;
+    res.ok = res.frames >= 15 && res.monotonic && res.imageCapture.ok && switches.every(x => x.w > 0);
+  } catch (e) {
+    res.acquireMs = Math.round(performance.now() - t0);
+    res.ok = false;
+    res.error = (e.name || 'Error') + ': ' + (e.message || e);
+  }
+  out.textContent = JSON.stringify(res, null, 2);
+  await postReport('suite3_camera', res);
+};
+
+document.getElementById('btnFs').onclick = async () => {
+  const res = { before: { orient: screen.orientation.type, w: window.innerWidth, h: window.innerHeight } };
+  try {
+    fsv.style.display = 'block';
+    await fsv.play();
+    await fsv.requestFullscreen();
+    await sleep(500);
+    await screen.orientation.lock('landscape');
+    await sleep(1200);
+    res.landscape = { orient: screen.orientation.type, w: window.innerWidth, h: window.innerHeight, fullscreenEl: !!document.fullscreenElement };
+    screen.orientation.unlock();
+    await document.exitFullscreen();
+    await sleep(1200);
+    fsv.pause();
+    fsv.style.display = 'none';
+    res.restored = { orient: screen.orientation.type, w: window.innerWidth, h: window.innerHeight, fullscreenEl: !!document.fullscreenElement };
+    res.ok = res.landscape.orient.startsWith('landscape') && res.restored.orient.startsWith('portrait');
+  } catch (e) {
+    try { screen.orientation.unlock(); } catch (_) {}
+    try { if (document.fullscreenElement) await document.exitFullscreen(); } catch (_) {}
+    fsv.style.display = 'none';
+    res.ok = false;
+    res.error = String(e);
+  }
+  out.textContent = JSON.stringify(res, null, 2);
+  await postReport('suite3_fs', res);
+};
+
+document.getElementById('btnScreen').onclick = async () => {
+  const res = { ts: new Date().toISOString() };
+  try {
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+    const track = stream.getVideoTracks()[0];
+    res.settings = track.getSettings();
+    cam.srcObject = stream;
+    await new Promise(r => { if (cam.readyState >= 2 && cam.videoWidth > 0) r(); else cam.onloadeddata = r; setTimeout(r, 4000); });
+    await cam.play();
+    await sleep(900);
+    const sc = document.getElementById('scCanvas');
+    const ctx = sc.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(cam, 0, 0, sc.width, sc.height);
+    // Phone viewport below status+URL bar (~12..19% y) is redBanner; ~74..80% y is blueBanner.
+    // Sample multiple y positions around those bands in case of slight height shift.
+    const sampleY = ys => ys.map(y => ({ y, px: Array.from(ctx.getImageData(160, y, 1, 1).data) }));
+    const topBand = sampleY([44, 52, 60, 68]);
+    const botBand = sampleY([240, 248, 256, 264]);
+    const vw = cam.videoWidth, vh = cam.videoHeight;
+    await sleep(2000); // static screen reuse period (C10)
+    ctx.drawImage(cam, 0, 0, sc.width, sc.height);
+    const topBand2 = sampleY([44, 52, 60, 68]);
+    const botBand2 = sampleY([240, 248, 256, 264]);
+    cam.srcObject = null;
+    track.stop();
+    const redHit = topBand.find(s => s.px[0] > 180 && s.px[2] < 70);
+    const blueHit = botBand.find(s => s.px[2] > 180 && s.px[0] < 70);
+    res.frame1 = { w: vw, h: vh, topBand, botBand };
+    res.frame2 = { topBand2, botBand2 };
+    res.noRedBlueSwap = !!(redHit && blueHit);
+    res.ok = res.noRedBlueSwap;
+  } catch (e) {
+    res.ok = false;
+    res.error = (e.name || 'Error') + ': ' + (e.message || e);
+  }
+  out.textContent = JSON.stringify(res, null, 2);
+  await postReport('suite3_screen', res);
+};
+</script>
+</body>
+</html>

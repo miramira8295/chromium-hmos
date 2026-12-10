@@ -1,0 +1,120 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>WebCodecs VideoEncoder Probe</title>
+</head>
+<body style="background:#111;color:#eee;font:12px monospace">
+<div style="margin:0 0 8px;padding:6px 10px;background:#1b2430;border:1px solid #2f3d4f;border-radius:6px;font:13px/1.4 sans-serif;"><a href="/" style="color:#58a6ff;text-decoration:none;font-weight:bold;">&larr; Regression Hub</a></div>
+
+<pre id="out">Probing VideoEncoder...</pre>
+<script>
+(async () => {
+  const out = document.getElementById('out');
+  const results = [];
+  let hwSupportedConfig = null;
+  for (const hardwareAcceleration of ['prefer-hardware', 'no-preference', 'prefer-software']) {
+    for (const codec of ['avc1.42001f', 'avc1.42E01F', 'avc1.4d401f', 'avc1.64001f']) {
+      for (const bitrateMode of [undefined, 'constant', 'variable']) {
+        for (const framerate of [undefined, 15, 30, 60]) {
+          for (const avc of [undefined, { format: 'annexb' }]) {
+            const cfg = { codec, width: 640, height: 360, bitrate: 800000, hardwareAcceleration };
+            if (bitrateMode) cfg.bitrateMode = bitrateMode;
+            if (framerate) cfg.framerate = framerate;
+            if (avc) cfg.avc = avc;
+            try {
+              const s = await VideoEncoder.isConfigSupported(cfg);
+              if (s.supported) {
+                results.push({ ok: true, cfg });
+                if (hardwareAcceleration === 'prefer-hardware' && !hwSupportedConfig) {
+                  hwSupportedConfig = cfg;
+                }
+              }
+            } catch (e) {
+              results.push({ err: String(e), cfg });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  await fetch('/report?suite=webcodecs_matrix', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      hwCount: results.filter(r => r.ok && r.cfg.hardwareAcceleration === 'prefer-hardware').length,
+      hw30Count: results.filter(r => r.ok && r.cfg.hardwareAcceleration === 'prefer-hardware' && r.cfg.framerate === 30).length,
+      allSupported: results.filter(r => r.ok).map(r => r.cfg),
+    }, null, 2),
+  }).catch(() => {});
+
+  let liveTest = null;
+  const targetCfg = hwSupportedConfig || (results.find(r => r.ok)?.cfg);
+  if (targetCfg) {
+    try {
+      const chunks = [];
+      let encErr = null;
+      const enc = new VideoEncoder({
+        output: (c, m) => chunks.push({
+          chunk: c,
+          desc: m && m.decoderConfig && m.decoderConfig.description ? new Uint8Array(m.decoderConfig.description) : null
+        }),
+        error: e => { encErr = String(e); }
+      });
+      enc.configure(targetCfg);
+      const fc = new OffscreenCanvas(640, 360);
+      const fctx = fc.getContext('2d');
+      for (let i = 0; i < 24; i++) {
+        fctx.fillStyle = i < 12 ? '#00d800' : '#ff4020';
+        fctx.fillRect(0, 0, 640, 360);
+        const vf = new VideoFrame(fc, { timestamp: i * 33333 });
+        if (i === 12) {
+          enc.configure({ ...targetCfg, bitrate: 2000000 });
+        }
+        enc.encode(vf, { keyFrame: i === 0 || i === 12 });
+        vf.close();
+      }
+      await Promise.race([enc.flush(), new Promise(r => setTimeout(r, 4000))]);
+      try { enc.close(); } catch (_) {}
+      const kfCount = chunks.filter(x => x.chunk.type === 'key').length;
+      const firstDesc = chunks.find(x => x.desc)?.desc;
+      const decoded = [];
+      let decErr = null;
+      const dec = new VideoDecoder({
+        output: f => decoded.push(f),
+        error: e => { decErr = String(e); }
+      });
+      dec.configure({ codec: targetCfg.codec, codedWidth: 640, codedHeight: 360, ...(firstDesc ? { description: firstDesc } : {}) });
+      for (const item of chunks) dec.decode(item.chunk);
+      await Promise.race([dec.flush(), new Promise(r => setTimeout(r, 4000))]);
+      let rgba = null;
+      if (decoded.length > 0) {
+        const last = decoded[decoded.length - 1];
+        const cv = new OffscreenCanvas(64, 64);
+        const ctx = cv.getContext('2d');
+        ctx.drawImage(last, 0, 0, 64, 64);
+        rgba = Array.from(ctx.getImageData(16, 16, 1, 1).data);
+        for (const f of decoded) f.close();
+      }
+      try { dec.close(); } catch (_) {}
+      liveTest = { ok: !encErr && !decErr && chunks.length >= 20 && kfCount >= 2 && decoded.length >= 15, targetCfg, chunks: chunks.length, kfCount, decoded: decoded.length, rgba, encErr, decErr };
+    } catch (e) {
+      liveTest = { ok: false, targetCfg, error: String(e) };
+    }
+  }
+
+  const report = {
+    hwSupportedCount: results.filter(r => r.ok && r.cfg.hardwareAcceleration === 'prefer-hardware').length,
+    totalSupportedCount: results.filter(r => r.ok).length,
+    sampleSupported: results.filter(r => r.ok).slice(0, 10),
+    liveTest,
+  };
+  out.textContent = JSON.stringify(report, null, 2);
+  await fetch('/report?suite=webcodecs_probe', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(report, null, 2),
+  });
+})();
+</script>
+</body>
+</html>

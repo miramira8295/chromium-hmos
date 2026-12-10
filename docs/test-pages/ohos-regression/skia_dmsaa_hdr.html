@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Skia DMSAA Dirty Rect + HDR / P3 Probe</title>
+  <style>
+    body { font-family: monospace; background: #101418; color: #eef2f6; margin: 12px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; margin: 10px 0; }
+    canvas { border: 1px solid #3a4654; background: #101820; }
+    pre { white-space: pre-wrap; word-break: break-word; background: #182028; padding: 10px; border-radius: 8px; font-size: 12px; }
+    .ok { color: #3fb950; font-weight: bold; }
+    .fail { color: #f85149; font-weight: bold; }
+  </style>
+</head>
+<body>
+<div style="margin:0 0 8px;padding:6px 10px;background:#1b2430;border:1px solid #2f3d4f;border-radius:6px;font:13px/1.4 sans-serif;"><a href="/" style="color:#58a6ff;text-decoration:none;font-weight:bold;">&larr; Regression Hub</a></div>
+<h3 id="hdr">Running Skia DMSAA &amp; HDR Probe...</h3>
+<div class="row">
+  <canvas id="cvDirty" width="320" height="320" style="width:160px;height:160px;"></canvas>
+  <canvas id="cvClip" width="512" height="512" style="width:160px;height:160px;"></canvas>
+  <canvas id="cvPath" width="512" height="512" style="width:160px;height:160px;"></canvas>
+  <canvas id="cvLarge" width="1024" height="1024" style="width:160px;height:160px;"></canvas>
+</div>
+<pre id="out">Running...</pre>
+<script>
+(async () => {
+  const hdrEl = document.getElementById('hdr');
+  const outEl = document.getElementById('out');
+
+  function checkHdrAndP3() {
+    let p3Canvas = false;
+    try {
+      const c = document.createElement('canvas');
+      c.width = 4; c.height = 4;
+      const ctx = c.getContext('2d', { colorSpace: 'display-p3' });
+      p3Canvas = !!ctx && ctx.getContextAttributes().colorSpace === 'display-p3';
+    } catch (_) {}
+
+    let rgba16f = false;
+    let rgb10a2 = false;
+    try {
+      const glCanvas = document.createElement('canvas');
+      glCanvas.width = 16; glCanvas.height = 16;
+      const gl = glCanvas.getContext('webgl2');
+      if (gl) {
+        const ext = gl.getExtension('EXT_color_buffer_float');
+        const rb10 = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, rb10);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGB10_A2, 16, 16);
+        rgb10a2 = gl.getError() === gl.NO_ERROR;
+        gl.deleteRenderbuffer(rb10);
+
+        if (ext) {
+          const rb16 = gl.createRenderbuffer();
+          gl.bindRenderbuffer(gl.RENDERBUFFER, rb16);
+          gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA16F, 16, 16);
+          rgba16f = gl.getError() === gl.NO_ERROR;
+          gl.deleteRenderbuffer(rb16);
+        }
+      }
+    } catch (_) {}
+
+    return {
+      dpr: window.devicePixelRatio,
+      hdr: matchMedia('(dynamic-range: high)').matches,
+      p3Media: matchMedia('(color-gamut: p3)').matches,
+      p3Canvas,
+      rgba16f,
+      rgb10a2
+    };
+  }
+
+  function nextFrame() {
+    return new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+
+  // Non-aligned dirty rectangle (41, 83, 101x101) DMSAA check
+  async function checkDirtyRect() {
+    const cv = document.getElementById('cvDirty');
+    const ctx = cv.getContext('2d');
+    const BG = [16, 24, 32, 255];
+    ctx.fillStyle = `rgb(${BG[0]}, ${BG[1]}, ${BG[2]})`;
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    await nextFrame();
+
+    const rx = 41, ry = 83, rw = 101, rh = 101;
+    for (let step = 0; step < 6; step++) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(rx, ry, rw, rh);
+      ctx.clip();
+      ctx.fillStyle = `rgb(${BG[0]}, ${BG[1]}, ${BG[2]})`;
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.fillStyle = step % 2 === 0 ? '#2ea043' : '#f0883e';
+      ctx.beginPath();
+      ctx.arc(rx + rw / 2, ry + rh / 2, 34 + (step % 3) * 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      await nextFrame();
+    }
+
+    const data = ctx.getImageData(0, 0, cv.width, cv.height).data;
+    let outerBadPixels = 0;
+    let innerNonBgPixels = 0;
+    for (let y = 0; y < cv.height; y++) {
+      for (let x = 0; x < cv.width; x++) {
+        const idx = (y * cv.width + x) * 4;
+        const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
+        const inDirty = x >= rx && x < rx + rw && y >= ry && y < ry + rh;
+        const isBg = Math.abs(r - BG[0]) <= 1 && Math.abs(g - BG[1]) <= 1 && Math.abs(b - BG[2]) <= 1 && a === 255;
+        if (!inDirty && !isBg) {
+          outerBadPixels++;
+        } else if (inDirty && !isBg) {
+          innerNonBgPixels++;
+        }
+      }
+    }
+    return {
+      ok: outerBadPixels === 0 && innerNonBgPixels > 500,
+      rect: [rx, ry, rw, rh],
+      outerBadPixels,
+      innerNonBgPixels
+    };
+  }
+
+  function checkClipAndPath(cvId, useClip) {
+    const cv = document.getElementById(cvId);
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#0d1117';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    if (useClip) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(64, 64, cv.width - 128, cv.height - 128);
+      ctx.clip();
+    }
+    ctx.strokeStyle = '#58a6ff';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    for (let i = 0; i <= 12; i++) {
+      const ang = (i / 12) * Math.PI * 2;
+      const rad = i % 2 === 0 ? 180 : 90;
+      const px = cv.width / 2 + Math.cos(ang) * rad;
+      const py = cv.height / 2 + Math.sin(ang) * rad;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#238636';
+    ctx.fill();
+    ctx.stroke();
+    if (useClip) ctx.restore();
+
+    const corner = ctx.getImageData(8, 8, 1, 1).data;
+    const center = ctx.getImageData(cv.width / 2, cv.height / 2, 1, 1).data;
+    return {
+      ok: corner[0] < 30 && center[1] > 80,
+      corner: Array.from(corner),
+      center: Array.from(center)
+    };
+  }
+
+  const hdrProbe = checkHdrAndP3();
+  const dirtyRect = await checkDirtyRect();
+  const cvClip = checkClipAndPath('cvClip', true);
+  const cvPath = checkClipAndPath('cvPath', false);
+  const cvLarge = checkClipAndPath('cvLarge', true);
+
+  const allOk = dirtyRect.ok && cvClip.ok && cvPath.ok && cvLarge.ok;
+  const report = {
+    suite: 'skia_dmsaa_hdr',
+    ok: allOk,
+    hdrProbe,
+    dirtyRect,
+    cvClip,
+    cvPath,
+    cvLarge
+  };
+
+  hdrEl.textContent = allOk ? 'Skia DMSAA & HDR Probe: PASS' : 'Skia DMSAA & HDR Probe: CHECK FAILED';
+  hdrEl.className = allOk ? 'ok' : 'fail';
+  const text = JSON.stringify(report, null, 2);
+  outEl.textContent = text;
+  console.error('SKIA_DMSAA_HDR_PROBE ' + JSON.stringify(report));
+  await fetch('/report?suite=skia_dmsaa_hdr', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: text
+  }).catch(() => {});
+})();
+</script>
+</body>
+</html>
