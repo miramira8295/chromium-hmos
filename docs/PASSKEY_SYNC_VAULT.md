@@ -38,7 +38,7 @@ behavior. Registration/assertion bridge calls are bounded to 90 seconds.
 The application implements this protocol under `shell/passkeys/`. A 256-bit
 random recovery key protects immutable credential events with AES-256-GCM (fresh
 96-bit nonce, 128-bit tag). AAD binds protocol, account hash, vault ID and event
-ID. The cloud database stores only opaque IDs, encrypted private records and
+ID. The credential cloud table stores only opaque IDs, encrypted private records and
 separately encrypted metadata. The metadata key is derived with domain separation
 from the root; possessing it permits account listing but not credential signing.
 
@@ -58,7 +58,16 @@ authenticated deletion events prevent honest offline clients from resurrecting
 removed credentials. An unavailable or malicious cloud can still withhold data;
 this protocol does not claim a globally trusted freshness/availability service.
 
-The first implementation uses recovery-code enrollment, not QR device approval.
+Lumie now optionally uses Huawei-managed cloud recovery: a separate
+`lumie_sync.passkeyRecoveryV2` table in the existing container stores the recovery code in a
+cloud `Encrypted String` field. This is root-key material, not ordinary metadata.
+Its protection relies on Huawei account/platform encryption; it is not a claim
+of application E2EE independent of the cloud provider. ArkData keeps an encrypted
+local RDB cache and returns decrypted recovery material to the application after
+its user-authentication gate. Existing manually enrolled vaults opt in explicitly.
+Immutable vault IDs retain every concurrently-created root instead of overwriting;
+multiple vaults require explicit selection. Recovery codes remain a fallback.
+The original implementation used recovery-code enrollment, not QR device approval.
 It does not provide device revocation/root rotation: an already authorized device
 or a copied recovery code can decrypt ciphertext it has obtained. Revocation
 requires a separate key-rotation and credential re-registration design, not
