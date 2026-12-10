@@ -38767,36 +38767,6 @@ index ce192d65321f54114031839593286b50f5b12658..d16402632931e63ea53e53dcde69f073
    } else {
      # Fuchsia and non-DBus Linux.
      sources += [ "power_save_blocker_stub.cc" ]
-diff --git a/services/network/cors/cors_url_loader.cc b/services/network/cors/cors_url_loader.cc
-index 2e3b7bbc1c9819fbbaa62ba1630dabf077223a42..2dbf7bcce74d0d99bb09036a7355c21ffaed708c 100644
---- a/services/network/cors/cors_url_loader.cc
-+++ b/services/network/cors/cors_url_loader.cc
-@@ -1227,6 +1227,25 @@ void CorsURLLoader::MaybeSetOriginHeader(
-     return;
-   }
- 
-+  // OHOS: extension-initiated requests must not advertise
-+  // "chrome-extension://..." as their Origin. Sites that validate Origin for
-+  // CSRF reject that value outright, and extension requests bypass CORS
-+  // anyway. Blink's ResourceRequestHead::SetHTTPOrigin() already drops the
-+  // header for this reason; this code used to synthesize it straight back.
-+  if (request_.request_initiator &&
-+      request_.request_initiator->scheme() == "chrome-extension") {
-+    request_.headers.RemoveHeader(net::HttpRequestHeaders::kOrigin);
-+    if (headers_update_params) {
-+      std::erase(headers_update_params->removed_headers,
-+                 net::HttpRequestHeaders::kOrigin);
-+      headers_update_params->removed_headers.emplace_back(
-+          net::HttpRequestHeaders::kOrigin);
-+      headers_update_params->modified_headers.RemoveHeader(
-+          net::HttpRequestHeaders::kOrigin);
-+    }
-+    return;
-+  }
-+
-   std::string origin_value = tainted_
-                                  ? url::Origin().Serialize()
-                                  : request_.request_initiator->Serialize();
 diff --git a/services/network/network_context.cc b/services/network/network_context.cc
 index 512fd635fa8cc0bee2a38608a5145dda3bbd8cb9..a264e7f7e2f587d727f1b7bbe4297afa0aa50ab8 100644
 --- a/services/network/network_context.cc
@@ -41822,26 +41792,6 @@ index dc43c94c92555ee6dc3f81c300dc41f8aa363fc5..4fee37ce7cbc5abdf11b46a3e038c811
    // We're discarding the current texture without sending it to the compositor.
    if (current_swap_buffer_ && current_swap_buffer_->mailbox_texture) {
      current_swap_buffer_->mailbox_texture->SetNeedsPresent(false);
-diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_request.cc b/third_party/blink/renderer/platform/loader/fetch/resource_request.cc
-index 6127c8d5353e865c09c0f064edbfaf18302e59af..40e0bd94765f77a4591000cba073e448960d94ff 100644
---- a/third_party/blink/renderer/platform/loader/fetch/resource_request.cc
-+++ b/third_party/blink/renderer/platform/loader/fetch/resource_request.cc
-@@ -330,6 +330,15 @@ void ResourceRequestHead::SetHttpHeaderField(const AtomicString& name,
- }
- 
- void ResourceRequestHead::SetHTTPOrigin(const SecurityOrigin* origin) {
-+  // OHOS: requests made by an extension (its pages, service worker and
-+  // offscreen document) do not advertise "chrome-extension://..." as their
-+  // Origin. Sites that validate Origin for CSRF reject that value outright,
-+  // and extension requests bypass CORS anyway, so leaving the header out is
-+  // both safe and what the sites expect.
-+  if (origin->Protocol() == "chrome-extension") {
-+    http_header_fields_.Remove(http_names::kOrigin);
-+    return;
-+  }
-   SetHttpHeaderField(http_names::kOrigin, origin->ToAtomicString());
- }
- 
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 index 786e4f95af70be5147cdf792b802d28f30200f88..5cd3806ed7a0ad70abf6f1a7ff03cd17bd7cd08c 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5

@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "MV3 存储回归",
+  "version": "1.0",
+  "permissions": ["storage"],
+  "action": {"default_popup": "popup.html"},
+  "options_ui": {"page": "options.html", "open_in_tab": true},
+  "background": {"service_worker": "worker.js"}
+}
