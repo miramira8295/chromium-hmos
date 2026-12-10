@@ -6506,6 +6506,8 @@ void EnsureAuraShellSystemPermissions() {
 #endif
 }
 
+void ClearOpenShellPickers();
+
 void NotifyAuraShellBrowserStopped() {
   content::WebContents::SetScreenOrientationDelegate(nullptr);
   ui::SetOhosSelectFileDialogRequestCallback({});
@@ -6516,27 +6518,7 @@ void NotifyAuraShellBrowserStopped() {
   GetPwaMenuSessions().clear();
   AnchorStore().clear();
   SurfaceOffsetStore().clear();
-  for (auto& [id, chooser] : DateTimePickerRequests()) {
-    if (chooser) {
-      chooser->CloseDateTimeDialog();
-    }
-  }
-  DateTimePickerRequests().clear();
-  for (auto& [id, remote] : SelectPopupRequests()) {
-    if (remote.is_bound()) {
-      remote->DidCancel();
-    }
-  }
-  SelectPopupRequests().clear();
-  std::map<int, std::unique_ptr<ContactsPickerEntry>> contacts;
-  contacts.swap(ContactsPickerRequests());
-  for (auto& [id, entry] : contacts) {
-    if (entry && entry->done) {
-      std::move(entry->done).Run(std::nullopt);
-    }
-  }
-  SpeechSessionWidgets().clear();
-  g_open_shell_pickers.store(0);
+  ClearOpenShellPickers();
   RuntimeBridgeState& state = GetState();
   base::AutoLock lock(state.lock);
   state.ui_task_runner.reset();
@@ -8283,13 +8265,13 @@ void CompleteShellContactsPicker(const base::DictValue& command) {
       if (!value.is_dict()) {
         continue;
       }
-      const base::DictValue& entry = value.GetDict();
+      const base::DictValue& contact_dict = value.GetDict();
       auto contact = blink::mojom::ContactInfo::New();
-      contact->name = ReadStrings(entry, "name");
-      contact->email = ReadStrings(entry, "email");
-      contact->tel = ReadStrings(entry, "tel");
+      contact->name = ReadStrings(contact_dict, "name");
+      contact->email = ReadStrings(contact_dict, "email");
+      contact->tel = ReadStrings(contact_dict, "tel");
       if (std::optional<std::vector<std::string>> lines =
-              ReadStrings(entry, "address")) {
+              ReadStrings(contact_dict, "address")) {
         std::vector<payments::mojom::PaymentAddressPtr> addresses;
         for (const std::string& line : *lines) {
           auto address = payments::mojom::PaymentAddress::New();
@@ -8304,6 +8286,30 @@ void CompleteShellContactsPicker(const base::DictValue& command) {
   // Cancelled is an empty list, as the API defines it; only a picker that
   // could not be shown is nullopt.
   std::move(done).Run(std::move(contacts));
+}
+
+void ClearOpenShellPickers() {
+  for (auto& [id, chooser] : DateTimePickerRequests()) {
+    if (chooser) {
+      chooser->CloseDateTimeDialog();
+    }
+  }
+  DateTimePickerRequests().clear();
+  for (auto& [id, remote] : SelectPopupRequests()) {
+    if (remote.is_bound()) {
+      remote->DidCancel();
+    }
+  }
+  SelectPopupRequests().clear();
+  std::map<int, std::unique_ptr<ContactsPickerEntry>> contacts;
+  contacts.swap(ContactsPickerRequests());
+  for (auto& [id, entry] : contacts) {
+    if (entry && entry->done) {
+      std::move(entry->done).Run(std::nullopt);
+    }
+  }
+  SpeechSessionWidgets().clear();
+  g_open_shell_pickers.store(0);
 }
 
 // --- Installed web apps on the home screen. ---------------------------------

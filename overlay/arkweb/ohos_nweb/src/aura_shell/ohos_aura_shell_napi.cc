@@ -2227,9 +2227,9 @@ void CallJsA11yEvent(napi_env env,
 }
 
 void EnsureA11yEventPoster(napi_env env) {
-  static std::mutex tsfn_mutex;
+  static base::NoDestructor<std::mutex> tsfn_mutex;
   static napi_threadsafe_function g_a11y_tsfn = nullptr;
-  std::lock_guard<std::mutex> lock(tsfn_mutex);
+  std::lock_guard<std::mutex> lock(*tsfn_mutex);
   if (g_a11y_tsfn) {
     return;
   }
@@ -2255,7 +2255,7 @@ void EnsureA11yEventPoster(napi_env env) {
       [](base::OnceClosure task) {
         napi_threadsafe_function fn = nullptr;
         {
-          std::lock_guard<std::mutex> inner_lock(tsfn_mutex);
+          std::lock_guard<std::mutex> inner_lock(*tsfn_mutex);
           fn = g_a11y_tsfn;
         }
         if (!fn) {
