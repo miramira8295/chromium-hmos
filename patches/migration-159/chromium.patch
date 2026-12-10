@@ -43026,7 +43026,7 @@ index 5c5b1441bc5ed45be2e80dc6fbafb632b3bf60e8..c3b03797fa2fc0d670af2c9c83a97ecb
  
  scoped_refptr<base::RefCountedMemory>
 diff --git a/ui/base/template_expressions.cc b/ui/base/template_expressions.cc
-index 1c5bb2d7ff8b84195c4190d50ef32fbec989eca3..b0d4c242b0a83960ee0fc1e4e531ed64dae4342b 100644
+index 1c5bb2d7ff8b84195c4190d50ef32fbec989eca3..0999e686aed66c8a951a4a1bf4c7479e94fe912b 100644
 --- a/ui/base/template_expressions.cc
 +++ b/ui/base/template_expressions.cc
 @@ -13,10 +13,12 @@
@@ -43053,13 +43053,16 @@ index 1c5bb2d7ff8b84195c4190d50ef32fbec989eca3..b0d4c242b0a83960ee0fc1e4e531ed64
  #endif
    static const base::NoDestructor<re2::RE2> placeholder_regex(R"(\$\d)");
    return re2::RE2::PartialMatch(replacement, *placeholder_regex.get());
-@@ -188,6 +191,13 @@ bool ReplaceTemplateExpressionsInternal(
+@@ -188,6 +191,16 @@ bool ReplaceTemplateExpressionsInternal(
      if (allow_missing_keys && value == replacements.end()) {
        return false;
      }
 +#if BUILDFLAG(IS_OHOS)
 +    if (value == replacements.end()) {
 +      LOG(ERROR) << "OHOS WebUI missing template replacement key=" << key;
++      if (is_javascript) {
++        return false;
++      }
 +      current_pos = key_end + sizeof(kKeyClose);
 +      continue;
 +    }
@@ -43067,7 +43070,7 @@ index 1c5bb2d7ff8b84195c4190d50ef32fbec989eca3..b0d4c242b0a83960ee0fc1e4e531ed64
      CHECK(value != replacements.end())
          << "$i18n replacement key \"" << key << "\" not found";
  
-@@ -254,8 +264,9 @@ void TemplateReplacementsFromDictionaryValue(
+@@ -254,8 +267,9 @@ void TemplateReplacementsFromDictionaryValue(
      TemplateReplacements* replacements) {
    for (auto pair : dictionary) {
      const std::string* value = pair.second.GetIfString();
@@ -43078,7 +43081,7 @@ index 1c5bb2d7ff8b84195c4190d50ef32fbec989eca3..b0d4c242b0a83960ee0fc1e4e531ed64
    }
  }
  
-@@ -270,8 +281,9 @@ bool ReplaceTemplateExpressionsInJS(std::string_view source,
+@@ -270,8 +284,9 @@ bool ReplaceTemplateExpressionsInJS(std::string_view source,
      HtmlTemplate current_template = FindHtmlTemplate(remaining);
  
      // If there was an error finding a template, return false.
