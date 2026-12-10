@@ -303,6 +303,9 @@ void SuppressIncognitoSavePrompt(Profile* profile) {
 
 std::unique_ptr<DownloadsWatcher> CreateWatcher(Profile* profile) {
   content::DownloadManager* manager = ManagerFor(profile);
+  if (!manager) {
+    return nullptr;
+  }
   SuppressIncognitoSavePrompt(profile);
   return std::make_unique<DownloadsWatcher>(profile, manager);
 }
@@ -475,7 +478,8 @@ const ShellDownloadAction* FindAction(std::string_view name) {
 
 void ListDownloads(const ShellCommandContext& context,
                    const base::DictValue& command) {
-  DownloadsWatcher* watcher = Watchers().Get(context.profile);
+  DownloadsWatcher* watcher =
+      ManagerFor(context.profile) ? Watchers().Get(context.profile) : nullptr;
   content::DownloadManager::DownloadVector all;
   if (watcher && watcher->manager()) {
     // As chrome://downloads does each time it is shown: finished downloads
@@ -515,7 +519,8 @@ void RunDownloadAction(const ShellCommandContext& context,
                  << (action ? *action : std::string("(none)"));
     return;
   }
-  DownloadsWatcher* watcher = Watchers().Get(context.profile);
+  DownloadsWatcher* watcher =
+      ManagerFor(context.profile) ? Watchers().Get(context.profile) : nullptr;
   DownloadItem* item = watcher ? watcher->Find(*id) : nullptr;
   if (!item || !IsUserVisibleDownload(*item)) {
     LOG(WARNING) << "OHOS shell downloads: no download " << *id;

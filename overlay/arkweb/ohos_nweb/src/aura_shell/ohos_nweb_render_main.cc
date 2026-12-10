@@ -227,7 +227,8 @@ bool ReadFdList(NativeChildProcess_Fd* fd,
       fds->emplace_back(destination_fd, current->fd);
       continue;
     }
-    bool known_resource = false;
+    bool known_resource =
+        std::string_view(current->fdName) == base::internal::kOhosThemeFontCache;
     for (const char* name : base::internal::kOhosRendererResourceNames) {
       known_resource |= std::string_view(current->fdName) == name;
     }
@@ -241,9 +242,12 @@ bool ReadFdList(NativeChildProcess_Fd* fd,
 
 bool RestoreResourceDescriptors(const std::map<std::string, int>& resources,
                                 bool isolated_renderer) {
-  const size_t expected =
+  const size_t base_expected =
       isolated_renderer ? std::size(base::internal::kOhosRendererResourceNames)
                         : 0;
+  const bool has_theme_cache =
+      isolated_renderer && resources.contains(base::internal::kOhosThemeFontCache);
+  const size_t expected = base_expected + (has_theme_cache ? 1 : 0);
   if (resources.size() != expected) {
     LOG(ERROR) << "OHOS child bootstrap resource count mismatch count="
                << resources.size() << " expected=" << expected;
@@ -263,6 +267,13 @@ bool RestoreResourceDescriptors(const std::map<std::string, int>& resources,
       LOG(ERROR) << "OHOS child bootstrap resource duplicate failed errno="
                  << errno;
       return false;
+    }
+    if (name == base::internal::kOhosThemeFontCache) {
+      const std::string fd_value = base::NumberToString(fd.get());
+      if (setenv("OHOS_THEME_FONT_CACHE_FD", fd_value.c_str(), 1) == 0) {
+        (void)fd.release();
+      }
+      continue;
     }
     base::FileDescriptorStore::GetInstance().Set(
         name, std::move(fd), base::MemoryMappedFile::Region::kWholeFile);

@@ -60,6 +60,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/synchronization/lock.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
@@ -76,8 +77,10 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_manager_observer.h"
+#include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/sessions/exit_type_service.h"
 #include "chrome/browser/sessions/session_restore.h"
+#include "components/ohos_accessibility/accessibility_provider_ohos.h"
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/ui/browser_tabrestore.h"
@@ -96,6 +99,7 @@
 #include "extensions/browser/extension_action.h"
 #include "extensions/browser/extension_action_manager.h"
 #include "extensions/browser/extension_registry.h"
+#include "extensions/browser/extension_registry_observer.h"
 #include "extensions/browser/extension_action_icon_factory.h"
 #include "chrome/browser/extensions/extension_install_prompt.h"
 #include "extensions/browser/crx_installer.h"
@@ -152,6 +156,8 @@
 #include "chrome/browser/ui/zoom/chrome_zoom_level_prefs.h"
 #include "components/ohos_system_service/system_service_ohos.h"
 #include "components/content_settings/core/common/content_settings_types.h"
+#include "components/language/core/browser/pref_names.h"  // nogncheck
+#include "components/prefs/pref_service.h"  // nogncheck
 #include "components/embedder_support/user_agent_utils.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
@@ -571,7 +577,7 @@ bool MoveWebPopupToTab(BrowserWindowInterface* popup) {
   return true;
 }
 
-void DispatchRuntimeEvent(gfx::AcceleratedWidget widget,
+bool DispatchRuntimeEvent(gfx::AcceleratedWidget widget,
                           base::DictValue event) {
   event.Set("version", 1);
   std::string event_json;
@@ -581,7 +587,7 @@ void DispatchRuntimeEvent(gfx::AcceleratedWidget widget,
     const std::string* name = event.FindString("event");
     LOG(ERROR) << "OHOS Aura shell dropped an event it could not write: "
                << (name ? *name : std::string("?"));
-    return;
+    return false;
   }
 
   AuraShellBrowserStateCallback callback;
@@ -591,8 +597,9 @@ void DispatchRuntimeEvent(gfx::AcceleratedWidget widget,
     callback = state.browser_state_callback;
   }
   if (callback) {
-    callback.Run(widget, event_json);
+    return callback.Run(widget, event_json);
   }
+  return false;
 }
 
 // Reports find-in-page results to the shell's find bar: the match count and
@@ -925,6 +932,11 @@ const char* FilePickerTypeName(ui::SelectFileDialog::Type type) {
   }
 }
 
+std::map<int, gfx::AcceleratedWidget>& SpeechSessionWidgets() {
+  static base::NoDestructor<std::map<int, gfx::AcceleratedWidget>> widgets;
+  return *widgets;
+}
+
 void DispatchFilePickerRequest(const ui::OhosSelectFileDialogRequest& request) {
   base::DictValue event;
   event.Set("event", "filePickerRequested");
@@ -947,7 +959,18 @@ void DispatchFilePickerRequest(const ui::OhosSelectFileDialogRequest& request) {
   }
   event.Set("acceptTypes", std::move(accept_types));
   event.Set("capture", request.use_media_capture);
-  DispatchRuntimeEvent(std::move(event));
+  gfx::AcceleratedWidget widget = gfx::kNullAcceleratedWidget;
+  if (request.owning_window && request.owning_window->GetHost()) {
+    widget = request.owning_window->GetHost()->GetAcceleratedWidget();
+  }
+  if (widget == gfx::kNullAcceleratedWidget) {
+    widget = GetBrowserWidget(GetActiveBrowser());
+  }
+  if (!DispatchRuntimeEvent(widget, std::move(event))) {
+    ui::CompleteOhosSelectFileDialog(request.request_id, {},
+                                     request.file_type_index,
+                                     /*canceled=*/true);
+  }
 }
 
 // Declaring a permission in module.json5 only makes it requestable; until
@@ -1105,7 +1128,7 @@ void RequestOhosPermissionsFor(ContentSettingsType content_type,
   event.Set("event", "permissionsRequested");
   event.Set("requestId", request_id);
   event.Set("permissions", std::move(wanted));
-  DispatchRuntimeEvent(std::move(event));
+  DispatchRuntimeEvent(GetBrowserWidget(GetActiveBrowser()), std::move(event));
 }
 
 // The engine HAR's "fontscale" service reports Configuration.fontSizeScale.
@@ -1158,9 +1181,9 @@ class OhosSystemFontScaleWatcher {
       Apply(reply.result_dict().FindDouble("scale"));
       return;
     }
-    // ArkTS may not be attached yet this early in startup.
-    if (!ohos_system_service::IsAvailable() &&
-        attempt + 1 < kMaxQueryAttempts) {
+    // ArkTS may not be attached yet this early in startup; retry regardless of
+    // global service availability in case a secondary window swapped bridges.
+    if (attempt + 1 < kMaxQueryAttempts) {
       base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
           FROM_HERE,
           base::BindOnce(&OhosSystemFontScaleWatcher::Query,
@@ -1216,7 +1239,8 @@ class OhosSystemFontScaleWatcher {
 // Watches every profile's content settings so that granting a site one of the
 // web permissions above pulls in the HarmonyOS permission behind it.
 class OhosWebPermissionWatcher : public content_settings::Observer,
-                                 public ProfileManagerObserver {
+                                 public ProfileManagerObserver,
+                                 public ProfileObserver {
  public:
   static OhosWebPermissionWatcher& GetInstance() {
     static base::NoDestructor<OhosWebPermissionWatcher> instance;
@@ -1232,20 +1256,35 @@ class OhosWebPermissionWatcher : public content_settings::Observer,
     if (!manager) {
       return;
     }
-    manager->AddObserver(this);
+    manager_observation_.Observe(manager);
     for (Profile* profile : manager->GetLoadedProfiles()) {
       OnProfileAdded(profile);
     }
   }
 
   // ProfileManagerObserver:
-  void OnProfileAdded(Profile* profile) override {
-    HostContentSettingsMap* map =
-        HostContentSettingsMapFactory::GetForProfile(profile);
-    if (!map || !observed_maps_.insert(map).second) {
+  void OnProfileAdded(Profile* profile) override { ObserveProfile(profile); }
+  void OnProfileManagerDestroying() override { manager_observation_.Reset(); }
+
+  // ProfileObserver:
+  void OnOffTheRecordProfileCreated(Profile* off_the_record) override {
+    ObserveProfile(off_the_record);
+  }
+  void OnProfileWillBeDestroyed(Profile* profile) override {
+    profile_observations_.RemoveObservation(profile);
+    auto it = profile_maps_.find(profile);
+    if (it == profile_maps_.end()) {
       return;
     }
-    map->AddObserver(this);
+    HostContentSettingsMap* map = it->second;
+    profile_maps_.erase(it);
+    const bool still_used =
+        std::ranges::any_of(profile_maps_, [map](const auto& pair) {
+          return pair.second == map;
+        });
+    if (!still_used && map && observed_maps_.erase(map) > 0) {
+      map_observations_.RemoveObservation(map);
+    }
   }
 
   // content_settings::Observer:
@@ -1273,6 +1312,24 @@ class OhosWebPermissionWatcher : public content_settings::Observer,
   OhosWebPermissionWatcher() = default;
   ~OhosWebPermissionWatcher() override = default;
 
+  void ObserveProfile(Profile* profile) {
+    if (!profile || profile_maps_.contains(profile)) {
+      return;
+    }
+    if (!profile_observations_.IsObservingSource(profile)) {
+      profile_observations_.AddObservation(profile);
+    }
+    HostContentSettingsMap* map =
+        HostContentSettingsMapFactory::GetForProfile(profile);
+    profile_maps_[profile] = map;
+    if (map && observed_maps_.insert(map).second) {
+      map_observations_.AddObservation(map);
+    }
+    for (Profile* otr : profile->GetAllOffTheRecordProfiles()) {
+      ObserveProfile(otr);
+    }
+  }
+
   // The change notification does not carry the new value, and a change to
   // BLOCK is not a reason to ask the platform for anything.
   bool AnySiteAllows(ContentSettingsType content_type) const {
@@ -1288,14 +1345,51 @@ class OhosWebPermissionWatcher : public content_settings::Observer,
   }
 
   bool started_ = false;
+  std::map<Profile*, raw_ptr<HostContentSettingsMap>> profile_maps_;
   std::set<HostContentSettingsMap*> observed_maps_;
+  base::ScopedObservation<ProfileManager, ProfileManagerObserver>
+      manager_observation_{this};
+  base::ScopedMultiSourceObservation<Profile, ProfileObserver>
+      profile_observations_{this};
+  base::ScopedMultiSourceObservation<HostContentSettingsMap,
+                                     content_settings::Observer>
+      map_observations_{this};
 };
 
 bool WritePdfFile(const base::FilePath& path,
                   scoped_refptr<base::RefCountedMemory> data) {
-  return data && data->size() > 0 && base::CreateDirectory(path.DirName()) &&
-         base::WriteFile(
-             path, base::span<const uint8_t>(data->front(), data->size()));
+  if (!data || data->size() == 0 || !base::CreateDirectory(path.DirName())) {
+    return false;
+  }
+  if (!base::WriteFile(
+          path, base::span<const uint8_t>(data->front(), data->size()))) {
+    base::DeleteFile(path);
+    return false;
+  }
+  return true;
+}
+
+void ClearPrintOutputDirectory() {
+  std::string output_directory;
+  {
+    RuntimeBridgeState& state = GetState();
+    base::AutoLock lock(state.lock);
+    output_directory = state.print_output_directory;
+  }
+  if (output_directory.empty()) {
+    return;
+  }
+  base::ThreadPool::PostTask(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
+      base::BindOnce(
+          [](base::FilePath dir) {
+            if (!base::DirectoryExists(dir)) {
+              return;
+            }
+            base::DeletePathRecursively(dir);
+            base::CreateDirectory(dir);
+          },
+          base::FilePath(output_directory)));
 }
 
 void OnPdfFileWritten(gfx::AcceleratedWidget widget,
@@ -1728,31 +1822,66 @@ class ExtensionIconSource : public extensions::ExtensionActionIconFactory::
   extensions::ExtensionActionIconFactory factory_;
 };
 
-using IconSourceKey = std::pair<Profile*, std::string>;
+class ExtensionIconProfileCache
+    : public extensions::ExtensionRegistryObserver {
+ public:
+  explicit ExtensionIconProfileCache(Profile* profile) : profile_(profile) {
+    if (auto* registry = extensions::ExtensionRegistry::Get(profile)) {
+      registry_observation_.Observe(registry);
+    }
+  }
+  ExtensionIconProfileCache(const ExtensionIconProfileCache&) = delete;
+  ExtensionIconProfileCache& operator=(const ExtensionIconProfileCache&) =
+      delete;
+  ~ExtensionIconProfileCache() override = default;
+
+  ExtensionIconSource* GetOrCreate(const extensions::Extension& extension,
+                                   extensions::ExtensionAction* action) {
+    auto it = sources_.find(extension.id());
+    if (it != sources_.end() && it->second->action() != action) {
+      sources_.erase(it);
+      it = sources_.end();
+    }
+    if (it == sources_.end()) {
+      it = sources_
+               .emplace(extension.id(),
+                        std::make_unique<ExtensionIconSource>(
+                            profile_, extension, action))
+               .first;
+    }
+    return it->second.get();
+  }
+
+  // extensions::ExtensionRegistryObserver:
+  void OnExtensionUnloaded(
+      content::BrowserContext* browser_context,
+      const extensions::Extension* extension,
+      extensions::UnloadedExtensionReason reason) override {
+    if (extension) {
+      sources_.erase(extension->id());
+    }
+  }
+
+ private:
+  const raw_ptr<Profile> profile_;
+  std::map<std::string, std::unique_ptr<ExtensionIconSource>> sources_;
+  base::ScopedObservation<extensions::ExtensionRegistry,
+                          extensions::ExtensionRegistryObserver>
+      registry_observation_{this};
+};
 
 ExtensionIconSource* IconSourceFor(Profile* profile,
                                    const extensions::Extension& extension,
                                    extensions::ExtensionAction* action) {
-  static base::NoDestructor<
-      std::map<IconSourceKey, std::unique_ptr<ExtensionIconSource>>>
-      sources;
+  static base::NoDestructor<PerProfile<ExtensionIconProfileCache>> caches(
+      base::BindRepeating([](Profile* profile) {
+        return std::make_unique<ExtensionIconProfileCache>(profile);
+      }));
   if (!profile || !action) {
     return nullptr;
   }
-  const IconSourceKey key(profile, extension.id());
-  auto it = sources->find(key);
-  if (it != sources->end() && it->second->action() != action) {
-    // Same extension, new action object: the old one is gone, and the
-    // factory built on it with it.
-    sources->erase(it);
-    it = sources->end();
-  }
-  if (it == sources->end()) {
-    it = sources->emplace(key, std::make_unique<ExtensionIconSource>(
-                                   profile, extension, action))
-             .first;
-  }
-  return it->second.get();
+  ExtensionIconProfileCache* cache = caches->Get(profile);
+  return cache ? cache->GetOrCreate(extension, action) : nullptr;
 }
 
 // Tells every window of a profile that a list it may be drawing has changed,
@@ -1814,13 +1943,11 @@ class ShellListWatcher : public sessions::TabRestoreServiceObserver,
 };
 
 void EnsureShellListWatcher(Profile* profile) {
-  static base::NoDestructor<
-      std::map<Profile*, std::unique_ptr<ShellListWatcher>>>
-      watchers;
-  if (!profile || watchers->contains(profile)) {
-    return;
-  }
-  watchers->emplace(profile, std::make_unique<ShellListWatcher>(profile));
+  static base::NoDestructor<PerProfile<ShellListWatcher>> watchers(
+      base::BindRepeating([](Profile* profile) {
+        return std::make_unique<ShellListWatcher>(profile);
+      }));
+  watchers->Get(profile);
 }
 
 void SendExtensionActions(gfx::AcceleratedWidget widget,
@@ -3582,6 +3709,8 @@ class StartupHandoff {
  public:
   explicit StartupHandoff(TabStripModel* tabs) : tabs_(tabs) {}
 
+  void DetachTabStrip() { tabs_ = nullptr; }
+
   void Invalidate(const char* reason) {
     if (!token_.empty()) {
       Trace(pending_ ? "invalidate_pending" : "invalidate_idle", reason);
@@ -3652,7 +3781,7 @@ class StartupHandoff {
     }
     Invalidate(pending_ ? "request_timeout_or_phase_change" : "request_prepare");
     phase_ = *phase;
-    content::WebContents* contents = tabs_->GetActiveWebContents();
+    content::WebContents* contents = tabs_ ? tabs_->GetActiveWebContents() : nullptr;
     if (!contents) {
       Trace("request", "no_active_contents");
       Reply("waiting");
@@ -3737,6 +3866,9 @@ class StartupHandoff {
   }
 
   bool Matches() const {
+    if (!tabs_) {
+      return false;
+    }
     auto* browser = FindBrowserForWidget(widget_);
     auto* frame = document_.AsRenderFrameHostIfValid();
     auto* contents = tabs_->GetActiveWebContents();
@@ -3817,7 +3949,7 @@ class StartupHandoff {
                         document_id_);
   }
 
-  const raw_ptr<TabStripModel> tabs_;
+  raw_ptr<TabStripModel> tabs_;
   gfx::AcceleratedWidget widget_ = gfx::kNullAcceleratedWidget;
   std::string token_;
   std::string phase_;
@@ -3991,7 +4123,7 @@ class BrowserStateWatcher : public TabStripModelObserver,
     tab_watchers_ = std::move(watched);
   }
 
-  const raw_ptr<TabStripModel> tabs_;
+  raw_ptr<TabStripModel> tabs_;
   const gfx::AcceleratedWidget widget_;
   StartupHandoff startup_;
   raw_ptr<zoom::ZoomController> zoom_ = nullptr;
@@ -4009,6 +4141,17 @@ GetBrowserStateWatchers() {
 
 void BrowserStateWatcher::OnTabStripModelDestroyed(
     TabStripModel* tab_strip_model) {
+  const bool was_incognito =
+      tab_strip_model && tab_strip_model->profile() &&
+      tab_strip_model->profile()->IsOffTheRecord();
+  ClosePwaMenuSessionsForWidget(widget_);
+  startup_.Invalidate("tab_strip_destroyed");
+  startup_.DetachTabStrip();
+  if (tabs_) {
+    tabs_->RemoveObserver(this);
+    tabs_ = nullptr;
+  }
+  tab_watchers_.clear();
   Follow(nullptr);
   auto& watchers = GetBrowserStateWatchers();
   auto it = watchers.find(tab_strip_model);
@@ -4020,6 +4163,26 @@ void BrowserStateWatcher::OnTabStripModelDestroyed(
   watchers.erase(it);
   base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE,
                                                              std::move(self));
+  if (was_incognito) {
+    bool has_other_incognito = false;
+    if (auto* browsers = GlobalBrowserCollection::GetInstance()) {
+      browsers->ForEach(
+          [tab_strip_model, &has_other_incognito](BrowserWindowInterface* b) {
+            if (b && b->GetTabStripModel() != tab_strip_model &&
+                b->GetProfile() && b->GetProfile()->IsOffTheRecord()) {
+              has_other_incognito = true;
+              return false;
+            }
+            return true;
+          });
+    }
+    if (!has_other_incognito) {
+      ForgetIncognitoThumbnails();
+      chrome::ohos::ClearSharedImageDirectory();
+      chrome::ohos::ClearDroppedFileDirectory();
+      ClearPrintOutputDirectory();
+    }
+  }
   RequestBrowserStateUpdate();
 }
 
@@ -4183,6 +4346,12 @@ void UpdateBrowserStateOnUiThread(uint64_t generation,
         state.viewport_bottom_inset.erase(closed_widget);
         state.controls_shown_for.erase(closed_widget);
         state.controls_shown_for_entry.erase(closed_widget);
+        state.browser_controls.erase(closed_widget);
+        state.activation_target_signature.erase(closed_widget);
+        state.activation_epoch.erase(closed_widget);
+        AnchorStore().erase(closed_widget);
+        SurfaceOffsetStore().erase(closed_widget);
+        ClosePwaMenuSessionsForWidget(closed_widget);
       } else {
         ++it;
       }
@@ -4641,6 +4810,10 @@ void ApplyColorSchemeOnUiThread(std::string color_scheme) {
       return true;
     });
   }
+  if (content::WebContents* pip_contents =
+          PictureInPictureWindowManager::GetInstance()->GetChildWebContents()) {
+    pip_contents->NotifyPreferencesChanged();
+  }
 
   LOG(INFO) << "OHOS Aura shell applied color scheme " << color_scheme;
 }
@@ -4771,15 +4944,15 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
     const size_t granted = granted_values ? granted_values->size() : 0u;
     const size_t denied = denied_values ? denied_values->size() : 0u;
     bool geolocation_updated = false;
-    // Record the outcome before running the continuation: the thing waiting
-    // on it is about to ask whether the permission is allowed.
+    // Process denied first, then granted, so granting APPROXIMATELY_LOCATION
+    // is never overwritten to kDenied when precise LOCATION was denied.
     for (const auto& [answered, outcome] :
-         {std::make_pair(granted_values,
+         {std::make_pair(denied_values,
                          ::system_permission_settings::SystemPermission::
-                             kAllowed),
-          std::make_pair(denied_values,
+                             kDenied),
+          std::make_pair(granted_values,
                          ::system_permission_settings::SystemPermission::
-                             kDenied)}) {
+                             kAllowed)}) {
       if (!answered) {
         continue;
       }
@@ -5570,11 +5743,15 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
       // a side effect to apologise for -- the reader just pasted, and the
       // browser's idea of the clipboard should agree with the system's.
       {
+        ui::ScopedSuppressOhosClipboardSystemWrite suppress_system_pasteboard;
         ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
         writer.WriteText(base::UTF8ToUTF16(*text));
       }
       active->Paste();
     }
+  } else if (*name == "setAccessibilityEnabled") {
+    chrome::ohos::SetShellAccessibilityEnabled(
+        command.FindBool("enabled").value_or(true));
   } else if (*name == "groupTabs") {
     GroupTabsById(tabs, command);
   } else if (*name == "getPageContinuation") {
@@ -5682,6 +5859,41 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
     RequestAuraShellSystemPrint(active);
   } else if (*name == "share" && active) {
     RequestAuraShellSystemShare(active);
+  } else if (*name == "updatePreferredLanguages") {
+    const base::ListValue* languages = command.FindList("languages");
+    if (languages && !languages->empty()) {
+      std::vector<std::string> tags;
+      for (const base::Value& entry : *languages) {
+        if (entry.is_string() && !entry.GetString().empty()) {
+          tags.push_back(entry.GetString());
+        }
+      }
+      if (!tags.empty()) {
+        const std::string joined = base::JoinString(tags, ",");
+        std::set<Profile*> profiles;
+        if (GlobalBrowserCollection* browsers =
+                GlobalBrowserCollection::GetInstance()) {
+          browsers->ForEach([&](BrowserWindowInterface* candidate) {
+            if (Profile* profile = candidate->GetProfile()) {
+              profiles.insert(profile);
+            }
+            if (TabStripModel* candidate_tabs = candidate->GetTabStripModel()) {
+              for (int index = 0; index < candidate_tabs->count(); ++index) {
+                if (auto* contents = candidate_tabs->GetWebContentsAt(index)) {
+                  contents->NotifyPreferencesChanged();
+                }
+              }
+            }
+            return true;
+          });
+        }
+        for (Profile* profile : profiles) {
+          if (PrefService* prefs = profile->GetPrefs()) {
+            prefs->SetString(language::prefs::kAcceptLanguages, joined);
+          }
+        }
+      }
+    }
   } else if (*name == "pwaMenu") {
     BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(
         browser);
@@ -5746,23 +5958,12 @@ void ReloadThemeFontsOnUiThread(std::string font_id) {
     renderer_cache_refresh_posted =
         content::ReloadOhosThemeFontsForInProcessRenderer();
   } else {
-    std::set<content::RenderProcessHost*> renderer_processes;
-    if (GlobalBrowserCollection* browsers =
-            GlobalBrowserCollection::GetInstance()) {
-      browsers->ForEach([&renderer_processes](BrowserWindowInterface* browser) {
-        TabStripModel* tabs = browser->GetTabStripModel();
-        if (!tabs) {
-          return true;
-        }
-        for (int index = 0; index < tabs->count(); ++index) {
-          content::WebContents* contents = tabs->GetWebContentsAt(index);
-          if (contents && contents->GetPrimaryMainFrame()) {
-            renderer_processes.insert(
-                contents->GetPrimaryMainFrame()->GetProcess());
-          }
-        }
-        return true;
-      });
+    std::vector<content::RenderProcessHost*> renderer_processes;
+    for (auto it = content::RenderProcessHost::AllHostsIterator();
+         !it.IsAtEnd(); it.Advance()) {
+      if (content::RenderProcessHost* process = it.GetCurrentValue()) {
+        renderer_processes.push_back(process);
+      }
     }
     for (content::RenderProcessHost* process : renderer_processes) {
       if (process && !process->ShutdownRequested()) {
@@ -6163,16 +6364,26 @@ void NotifyAuraShellBrowserStarted() {
     content::OhosSpeechRecognitionHandler speech;
     speech.start = base::BindRepeating(&StartShellSpeechRecognition);
     speech.stop = base::BindRepeating([](int session_id) {
+      gfx::AcceleratedWidget widget = gfx::kNullAcceleratedWidget;
+      if (auto it = SpeechSessionWidgets().find(session_id);
+          it != SpeechSessionWidgets().end()) {
+        widget = it->second;
+      }
       base::DictValue event;
       event.Set("event", "speechRecognitionStop");
       event.Set("requestId", session_id);
-      DispatchRuntimeEvent(std::move(event));
+      DispatchRuntimeEvent(widget, std::move(event));
     });
     speech.abort = base::BindRepeating([](int session_id) {
+      gfx::AcceleratedWidget widget = gfx::kNullAcceleratedWidget;
+      if (auto it = SpeechSessionWidgets().find(session_id);
+          it != SpeechSessionWidgets().end()) {
+        widget = it->second;
+      }
       base::DictValue event;
       event.Set("event", "speechRecognitionAbort");
       event.Set("requestId", session_id);
-      DispatchRuntimeEvent(std::move(event));
+      DispatchRuntimeEvent(widget, std::move(event));
     });
     content::SetOhosSpeechRecognitionHandler(std::move(speech));
   }
@@ -6259,9 +6470,29 @@ void NotifyAuraShellBrowserStarted() {
   if (pending_shutdown) {
     ui_task_runner->PostTask(FROM_HERE, base::BindOnce(&ShutdownOnUiThread));
   }
+  ohos_accessibility::SetProviderQueriedCallback(base::BindPostTask(
+      ui_task_runner,
+      base::BindRepeating(&chrome::ohos::NotifyShellAccessibilityQueried)));
 }
 
 void EnsureAuraShellSystemPermissions() {
+  if (base::CommandLine::InitializedForCurrentProcess()) {
+    const std::string scheme =
+        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+            "ohos-color-scheme");
+    if (!scheme.empty()) {
+      const ui::NativeTheme::PreferredColorScheme preferred_scheme =
+          scheme == "dark" ? ui::NativeTheme::PreferredColorScheme::kDark
+                           : ui::NativeTheme::PreferredColorScheme::kLight;
+      if (ui::NativeTheme* native_theme =
+              ui::NativeTheme::GetInstanceForNativeUi()) {
+        native_theme->set_preferred_color_scheme(preferred_scheme);
+      }
+      if (ui::NativeTheme* web_theme = ui::NativeTheme::GetInstanceForWeb()) {
+        web_theme->set_preferred_color_scheme(preferred_scheme);
+      }
+    }
+  }
 #if BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
   // Before the first profile, not at PostBrowserStart. Building a profile
   // builds its PermissionManager, and GeolocationPermissionContextSystem's
@@ -6283,6 +6514,29 @@ void NotifyAuraShellBrowserStopped() {
   content::SetOhosSpeechRecognitionHandler({});
   ui::CancelAllOhosSelectFileDialogs();
   GetPwaMenuSessions().clear();
+  AnchorStore().clear();
+  SurfaceOffsetStore().clear();
+  for (auto& [id, chooser] : DateTimePickerRequests()) {
+    if (chooser) {
+      chooser->CloseDateTimeDialog();
+    }
+  }
+  DateTimePickerRequests().clear();
+  for (auto& [id, remote] : SelectPopupRequests()) {
+    if (remote.is_bound()) {
+      remote->DidCancel();
+    }
+  }
+  SelectPopupRequests().clear();
+  std::map<int, std::unique_ptr<ContactsPickerEntry>> contacts;
+  contacts.swap(ContactsPickerRequests());
+  for (auto& [id, entry] : contacts) {
+    if (entry && entry->done) {
+      std::move(entry->done).Run(std::nullopt);
+    }
+  }
+  SpeechSessionWidgets().clear();
+  g_open_shell_pickers.store(0);
   RuntimeBridgeState& state = GetState();
   base::AutoLock lock(state.lock);
   state.ui_task_runner.reset();
@@ -6293,6 +6547,7 @@ void NotifyAuraShellBrowserStopped() {
   state.window_visibility.clear();
   state.window_focus.clear();
   state.observed_browser_widgets.clear();
+  state.browser_controls.clear();
   state.app_focus_applied = false;
   state.default_browser_state_callback.Reset();
   state.is_default_browser.reset();
@@ -6633,6 +6888,38 @@ void RestoreAuraShellPopupWindow(gfx::AcceleratedWidget widget) {
                      widget));
 }
 
+gfx::AcceleratedWidget GetAuraShellWindowOwnerWidget(
+    gfx::AcceleratedWidget widget) {
+  if (!content::BrowserThread::CurrentlyOn(content::BrowserThread::UI)) {
+    return gfx::kNullAcceleratedWidget;
+  }
+  aura::WindowTreeHost* host =
+      aura::WindowTreeHost::GetForAcceleratedWidget(widget);
+  if (host && host->window()) {
+    for (views::Widget* candidate :
+         views::Widget::GetAllChildWidgets(host->window())) {
+      if (candidate != candidate->GetTopLevelWidget()) {
+        continue;
+      }
+      views::Widget* parent = candidate->parent();
+      views::Widget* top_parent = parent ? parent->GetTopLevelWidget() : nullptr;
+      aura::Window* native_parent =
+          top_parent ? top_parent->GetNativeWindow() : nullptr;
+      if (native_parent && native_parent->GetHost()) {
+        const gfx::AcceleratedWidget owner =
+            native_parent->GetHost()->GetAcceleratedWidget();
+        if (owner != gfx::kNullAcceleratedWidget && owner != widget) {
+          return owner;
+        }
+      }
+    }
+  }
+  const gfx::AcceleratedWidget active_widget =
+      GetBrowserWidget(GetActiveBrowser());
+  return active_widget != widget ? active_widget
+                                 : gfx::kNullAcceleratedWidget;
+}
+
 std::optional<AuraShellWindowMetadata> GetAuraShellWindowMetadata(
     gfx::AcceleratedWidget widget) {
   // An ArkUI listener registration can synchronously replay visible windows
@@ -6921,15 +7208,16 @@ void UpdateAuraShellPrintOutputDirectory(const std::string& output_directory) {
   state.print_output_directory = output_directory;
 }
 
+gfx::AcceleratedWidget GetAuraShellWidgetForContents(
+    content::WebContents* contents) {
+  BrowserWindowInterface* browser =
+      contents ? FindBrowserForWebContents(contents) : nullptr;
+  return browser ? GetBrowserWidget(browser) : gfx::kNullAcceleratedWidget;
+}
+
 std::string GetAuraShellComponentIdForContents(content::WebContents* contents) {
-  if (!contents) {
-    return std::string();
-  }
-  BrowserWindowInterface* browser = FindBrowserForWebContents(contents);
-  if (!browser) {
-    return std::string();
-  }
-  const gfx::AcceleratedWidget widget = GetBrowserWidget(browser);
+  const gfx::AcceleratedWidget widget =
+      GetAuraShellWidgetForContents(contents);
   return widget == gfx::kNullAcceleratedWidget
              ? std::string()
              : ui::GetOhosComponentIdForWidget(widget);
@@ -6981,12 +7269,17 @@ bool RequestAuraShellSystemPrint(content::WebContents* contents) {
     return true;
   }
 
+  static std::atomic<uint64_t> pdf_sequence{0};
   const base::FilePath path =
       base::FilePath(output_directory)
-          .AppendASCII("chromium-print-" +
-                       base::NumberToString(
-                           base::Time::Now().InMillisecondsSinceUnixEpoch()) +
-                       ".pdf");
+          .AppendASCII(
+              "chromium-print-" +
+              base::NumberToString(
+                  base::Time::Now().InMillisecondsSinceUnixEpoch()) +
+              "-" +
+              base::NumberToString(
+                  pdf_sequence.fetch_add(1, std::memory_order_relaxed)) +
+              ".pdf");
   manager->PrintToPdf(contents->GetPrimaryMainFrame(), "",
                       std::get<printing::mojom::PrintPagesParamsPtr>(
                           std::move(params_or_error)),
@@ -6996,9 +7289,18 @@ bool RequestAuraShellSystemPrint(content::WebContents* contents) {
   return true;
 }
 
-void DispatchAuraShellRuntimeEventToWidget(gfx::AcceleratedWidget widget,
+bool DispatchAuraShellRuntimeEventToWidget(gfx::AcceleratedWidget widget,
                                            base::DictValue event) {
-  DispatchRuntimeEvent(widget, std::move(event));
+  return DispatchRuntimeEvent(widget, std::move(event));
+}
+
+bool DispatchAuraShellRuntimeEventToActiveWidget(base::DictValue event) {
+  gfx::AcceleratedWidget widget = GetBrowserWidget(GetActiveBrowser());
+  if (widget != gfx::kNullAcceleratedWidget &&
+      DispatchRuntimeEvent(widget, event.Clone())) {
+    return true;
+  }
+  return DispatchRuntimeEvent(gfx::kNullAcceleratedWidget, std::move(event));
 }
 
 void DispatchAuraShellRuntimeEventToProfile(Profile* profile,
@@ -7086,6 +7388,9 @@ void RequestAuraShellExternalUrl(content::WebContents* contents,
            base::SplitString(spec.substr(hash + std::string_view("#Intent;").size()),
                              ";", base::KEEP_WHITESPACE,
                              base::SPLIT_WANT_NONEMPTY)) {
+        if (part == "end") {
+          break;
+        }
         if (part.starts_with("scheme=")) {
           scheme = part.substr(std::string_view("scheme=").size());
         } else if (part.starts_with("S.browser_fallback_url=")) {
@@ -7100,6 +7405,23 @@ void RequestAuraShellExternalUrl(content::WebContents* contents,
     app_url = scheme.empty() ? std::string() : scheme + ":" + target;
     if (!GURL(fallback_url).SchemeIsHTTPOrHTTPS()) {
       fallback_url.clear();
+    }
+  }
+  if (!app_url.empty()) {
+    const GURL parsed(app_url);
+    constexpr std::string_view kBlockedSchemes[] = {
+        "http",       "https",           "file",         "javascript",
+        "data",       "blob",            "about",        "chrome",
+        "chrome-extension", "chrome-untrusted", "devtools", "view-source",
+        "filesystem", "content",         "intent",       "ftp",
+        "ws",         "wss",
+    };
+    const bool blocked =
+        !parsed.is_valid() ||
+        std::ranges::contains(kBlockedSchemes, parsed.scheme()) ||
+        app_url.find_first_of("\r\n\0", 0, 3) != std::string::npos;
+    if (blocked) {
+      app_url.clear();
     }
   }
   if (app_url.empty() && fallback_url.empty()) {
@@ -7126,10 +7448,10 @@ void RequestAuraShellExternalUrl(content::WebContents* contents,
   event.Set("url", app_url);
   event.Set("fallbackUrl", fallback_url);
   event.Set("initiator", initiator);
-  DispatchRuntimeEvent(
+  const gfx::AcceleratedWidget widget =
       contents ? GetBrowserWidget(FindBrowserForWebContents(contents))
-               : gfx::kNullAcceleratedWidget,
-      std::move(event));
+               : GetBrowserWidget(GetActiveBrowser());
+  DispatchRuntimeEvent(widget, std::move(event));
 }
 
 void NotifyAuraShellPopupBlocked(content::WebContents* contents,
@@ -7656,6 +7978,7 @@ class ShellDateTimeChooser
     }
     type_ = value->dialog_type;
     callback_ = std::move(callback);
+    widget_ = GetBrowserWidget(browser);
     request_id_ = NextShellPickerRequestId();
     DateTimePickerRequests()[request_id_] = weak_factory_.GetWeakPtr();
     ++g_open_shell_pickers;
@@ -7667,18 +7990,21 @@ class ShellDateTimeChooser
     event.Set("value", DateTimeToShell(type_, value->dialog_value));
     event.Set("min", DateTimeToShell(type_, value->minimum));
     event.Set("max", DateTimeToShell(type_, value->maximum));
-    DispatchRuntimeEvent(GetBrowserWidget(browser), std::move(event));
+    if (!DispatchRuntimeEvent(widget_, std::move(event))) {
+      Finish(false, 0);
+    }
   }
 
   // The page closed the picker itself (the input lost focus or went away).
   void CloseDateTimeDialog() override {
     const int request_id = request_id_;
+    const gfx::AcceleratedWidget widget = widget_;
     Finish(false, 0);
     if (request_id) {
       base::DictValue event;
       event.Set("event", "dateTimePickerClosed");
       event.Set("requestId", request_id);
-      DispatchRuntimeEvent(std::move(event));
+      DispatchRuntimeEvent(widget, std::move(event));
     }
   }
 
@@ -7706,12 +8032,13 @@ class ShellDateTimeChooser
   }
 
  private:
-  ~ShellDateTimeChooser() override { Finish(false, 0); }
+  ~ShellDateTimeChooser() override { CloseDateTimeDialog(); }
 
   void Finish(bool success, double value) {
     if (request_id_) {
       DateTimePickerRequests().erase(request_id_);
       request_id_ = 0;
+      widget_ = gfx::kNullAcceleratedWidget;
       --g_open_shell_pickers;
     }
     if (callback_) {
@@ -7721,6 +8048,7 @@ class ShellDateTimeChooser
 
   ui::TextInputType type_ = ui::TEXT_INPUT_TYPE_NONE;
   int request_id_ = 0;
+  gfx::AcceleratedWidget widget_ = gfx::kNullAcceleratedWidget;
   OpenDateTimeDialogCallback callback_;
   base::WeakPtrFactory<ShellDateTimeChooser> weak_factory_{this};
 };
@@ -7787,18 +8115,19 @@ void ShowShellSelectPopup(
     return;
   }
   const int request_id = NextShellPickerRequestId();
+  const gfx::AcceleratedWidget widget = GetBrowserWidget(browser);
   // The page took the menu back (the <select> went away or lost focus).
   remote.set_disconnect_handler(base::BindOnce(
-      [](int request_id) {
+      [](int request_id, gfx::AcceleratedWidget widget) {
         if (SelectPopupRequests().erase(request_id)) {
           --g_open_shell_pickers;
           base::DictValue event;
           event.Set("event", "selectPopupClosed");
           event.Set("requestId", request_id);
-          DispatchRuntimeEvent(std::move(event));
+          DispatchRuntimeEvent(widget, std::move(event));
         }
       },
-      request_id));
+      request_id, widget));
   SelectPopupRequests()[request_id] = std::move(remote);
   ++g_open_shell_pickers;
 
@@ -7817,14 +8146,53 @@ void ShowShellSelectPopup(
   event.Set("selectedIndex", selected_item);
   event.Set("multiple", allow_multiple_selection);
   event.Set("options", std::move(list));
-  DispatchRuntimeEvent(GetBrowserWidget(browser), std::move(event));
+  if (!DispatchRuntimeEvent(widget, std::move(event))) {
+    auto it = SelectPopupRequests().find(request_id);
+    if (it != SelectPopupRequests().end()) {
+      mojo::Remote<blink::mojom::PopupMenuClient> failed = std::move(it->second);
+      SelectPopupRequests().erase(it);
+      --g_open_shell_pickers;
+      failed->DidCancel();
+    }
+  }
 }
 
 using ContactsPickerDone = base::OnceCallback<void(
     std::optional<std::vector<blink::mojom::ContactInfoPtr>>)>;
 
-std::map<int, ContactsPickerDone>& ContactsPickerRequests() {
-  static base::NoDestructor<std::map<int, ContactsPickerDone>> requests;
+struct ContactsPickerEntry;
+std::map<int, std::unique_ptr<ContactsPickerEntry>>& ContactsPickerRequests();
+
+struct ContactsPickerEntry : public content::WebContentsObserver {
+  ContactsPickerEntry(int id, content::WebContents* contents, ContactsPickerDone cb)
+      : content::WebContentsObserver(contents),
+        request_id(id),
+        done(std::move(cb)) {}
+
+  void WebContentsDestroyed() override { Cancel(); }
+  void PrimaryPageChanged(content::Page&) override { Cancel(); }
+
+  void Cancel() {
+    auto& requests = ContactsPickerRequests();
+    auto it = requests.find(request_id);
+    if (it == requests.end()) {
+      return;
+    }
+    std::unique_ptr<ContactsPickerEntry> self = std::move(it->second);
+    requests.erase(it);
+    --g_open_shell_pickers;
+    if (self->done) {
+      std::move(self->done).Run(std::nullopt);
+    }
+  }
+
+  int request_id = 0;
+  ContactsPickerDone done;
+};
+
+std::map<int, std::unique_ptr<ContactsPickerEntry>>& ContactsPickerRequests() {
+  static base::NoDestructor<std::map<int, std::unique_ptr<ContactsPickerEntry>>>
+      requests;
   return *requests;
 }
 
@@ -7845,7 +8213,8 @@ void ShowShellContactsPicker(content::RenderFrameHost* frame,
     return;
   }
   const int request_id = NextShellPickerRequestId();
-  ContactsPickerRequests()[request_id] = std::move(done);
+  ContactsPickerRequests()[request_id] = std::make_unique<ContactsPickerEntry>(
+      request_id, contents, std::move(done));
   ++g_open_shell_pickers;
 
   base::ListValue properties;
@@ -7869,7 +8238,12 @@ void ShowShellContactsPicker(content::RenderFrameHost* frame,
   event.Set("requestId", request_id);
   event.Set("multiple", multiple);
   event.Set("properties", std::move(properties));
-  DispatchRuntimeEvent(GetBrowserWidget(browser), std::move(event));
+  if (!DispatchRuntimeEvent(GetBrowserWidget(browser), std::move(event))) {
+    if (auto it = ContactsPickerRequests().find(request_id);
+        it != ContactsPickerRequests().end()) {
+      it->second->Cancel();
+    }
+  }
 }
 
 std::optional<std::vector<std::string>> ReadStrings(const base::DictValue& dict,
@@ -7899,7 +8273,8 @@ void CompleteShellContactsPicker(const base::DictValue& command) {
   if (it == ContactsPickerRequests().end()) {
     return;
   }
-  ContactsPickerDone done = std::move(it->second);
+  std::unique_ptr<ContactsPickerEntry> entry = std::move(it->second);
+  ContactsPickerDone done = std::move(entry->done);
   ContactsPickerRequests().erase(it);
   --g_open_shell_pickers;
   std::vector<blink::mojom::ContactInfoPtr> contacts;
@@ -8077,6 +8452,16 @@ void ExportShellWebAppIcon(gfx::AcceleratedWidget widget,
   const std::string* app_id = command.FindString("appId");
   const std::string* directory = command.FindString("directory");
   web_app::WebAppProvider* provider = ShellWebAppProvider();
+  if (provider && !provider->on_registry_ready().is_signaled()) {
+    provider->on_registry_ready().Post(
+        FROM_HERE, base::BindOnce(
+                       [](gfx::AcceleratedWidget widget,
+                          base::DictValue command) {
+                         ExportShellWebAppIcon(widget, command);
+                       },
+                       widget, command.Clone()));
+    return;
+  }
   auto reply = [](gfx::AcceleratedWidget widget, int request_id,
                   std::string app_id, std::string title, std::string path) {
     base::DictValue event;
@@ -8605,13 +8990,24 @@ void StartShellSpeechRecognition(int session_id,
                                           std::u16string(), false, 0, 0);
     return;
   }
+  const gfx::AcceleratedWidget widget = GetBrowserWidget(browser);
   base::DictValue event;
   event.Set("event", "speechRecognitionRequested");
   event.Set("requestId", session_id);
   event.Set("language", language);
   event.Set("continuous", continuous);
   event.Set("interimResults", interim_results);
-  DispatchRuntimeEvent(GetBrowserWidget(browser), std::move(event));
+  SpeechSessionWidgets()[session_id] = widget;
+  if (!DispatchRuntimeEvent(widget, std::move(event))) {
+    SpeechSessionWidgets().erase(session_id);
+    content::OnOhosSpeechRecognitionEvent(
+        session_id, content::OhosSpeechEvent::kError, std::u16string(), false,
+        0,
+        static_cast<int>(media::mojom::SpeechRecognitionErrorCode::kAborted));
+    content::OnOhosSpeechRecognitionEvent(session_id,
+                                          content::OhosSpeechEvent::kEnd,
+                                          std::u16string(), false, 0, 0);
+  }
 }
 
 // speechRecognitionEvent { requestId, speechEvent, transcript?, isFinal?,
@@ -8655,6 +9051,9 @@ void ForwardShellSpeechEvent(const base::DictValue& command) {
     }
   }
   const std::string* transcript = command.FindString("transcript");
+  if (event->second == Event::kEnd) {
+    SpeechSessionWidgets().erase(*request_id);
+  }
   content::OnOhosSpeechRecognitionEvent(
       *request_id, event->second,
       transcript ? base::UTF8ToUTF16(*transcript) : std::u16string(),

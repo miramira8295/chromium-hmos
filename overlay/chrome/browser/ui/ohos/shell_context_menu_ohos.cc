@@ -216,6 +216,37 @@ gfx::Point PointInWindow(content::WebContents* web_contents,
 
 // One long press the shell is drawing. A new press replaces it, as a new
 // native menu would; the page going away drops it.
+void NotifyContextMenuDismissed(content::WebContents* web_contents,
+                                int request_id) {
+  if (!web_contents) {
+    return;
+  }
+  base::DictValue event;
+  event.Set("event", "contextMenuDismissed");
+  event.Set("requestId", request_id);
+  DispatchAuraShellRuntimeEvent(web_contents, std::move(event));
+}
+
+base::ListValue BuildSupportedActions(RenderViewContextMenuBase& menu) {
+  base::ListValue supported;
+  for (const ShellAction& action : kShellActions) {
+    if (IsOffered(menu, action.command_id)) {
+      supported.Append(std::string(action.name));
+    }
+  }
+  const content::ContextMenuParams& params = menu.params();
+  if (params.link_url.is_valid()) {
+    supported.Append(std::string(kShareLinkAction));
+  }
+  // Only when the renderer actually has the picture. Without this the shell
+  // would offer "share image" on an image that failed to load and get an
+  // empty path back.
+  if (params.has_image_contents && params.src_url.is_valid()) {
+    supported.Append(std::string(kImageToFileAction));
+  }
+  return supported;
+}
+
 class ShellContextMenuSession : public content::WebContentsObserver {
  public:
   ShellContextMenuSession(int request_id,
@@ -259,6 +290,7 @@ class ShellContextMenuSession : public content::WebContentsObserver {
 
   // content::WebContentsObserver:
   void WebContentsDestroyed() override {
+    NotifyContextMenuDismissed(web_contents(), request_id_);
     menu_.reset();
     Observe(nullptr);
   }
@@ -288,21 +320,7 @@ base::DictValue BuildRequestEvent(int request_id,
   const content::ContextMenuParams& params = menu.params();
   const gfx::Point point = PointInWindow(web_contents, params);
 
-  base::ListValue supported;
-  for (const ShellAction& action : kShellActions) {
-    if (IsOffered(menu, action.command_id)) {
-      supported.Append(std::string(action.name));
-    }
-  }
-  if (params.link_url.is_valid()) {
-    supported.Append(std::string(kShareLinkAction));
-  }
-  // Only when the renderer actually has the picture. Without this the shell
-  // would offer "share image" on an image that failed to load and get an
-  // empty path back.
-  if (params.has_image_contents && params.src_url.is_valid()) {
-    supported.Append(std::string(kImageToFileAction));
-  }
+  base::ListValue supported = BuildSupportedActions(menu);
 
   base::DictValue event;
   event.Set("event", "contextMenuRequested");
@@ -369,12 +387,7 @@ void NotifyShellContextMenuChanged(const RenderViewContextMenuBase* menu) {
       !session->web_contents_for_action()) {
     return;
   }
-  base::ListValue supported;
-  for (const ShellAction& action : kShellActions) {
-    if (IsOffered(*session->menu(), action.command_id)) {
-      supported.Append(std::string(action.name));
-    }
-  }
+  base::ListValue supported = BuildSupportedActions(*session->menu());
   base::DictValue event;
   event.Set("event", "contextMenuActionsChanged");
   event.Set("systemPasteAllowed", AllowsSystemPaste(*session->menu()));
@@ -401,6 +414,10 @@ bool HandOffContextMenuToShell(
                << !menu->params().selection_text.empty()
                << " actions=" << (offered ? offered->size() : 0u);
   // Replacing the session closes the menu the shell was still showing.
+  if (std::unique_ptr<ShellContextMenuSession>& previous = CurrentSession()) {
+    NotifyContextMenuDismissed(previous->web_contents_for_action(),
+                                 previous->request_id());
+  }
   CurrentSession() = std::make_unique<ShellContextMenuSession>(
       request_id, web_contents, menu->params().src_url, std::move(menu));
   if (!DispatchAuraShellRuntimeEvent(web_contents, std::move(event))) {

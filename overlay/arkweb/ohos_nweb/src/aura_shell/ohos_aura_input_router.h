@@ -20,6 +20,11 @@ struct OhosNativeTouchEvent {
   float y = 0.0f;
   float root_x = 0.0f;
   float root_y = 0.0f;
+  bool root_window_relative = false;
+  int tool_type = 0;
+  float force = 0.0f;
+  float tilt_x = 0.0f;
+  float tilt_y = 0.0f;
   int64_t timestamp_ns = 0;
   gfx::AcceleratedWidget target_widget = gfx::kNullAcceleratedWidget;
 };
@@ -32,6 +37,7 @@ class OhosAuraInputRouter {
   ~OhosAuraInputRouter();
 
   void SetFocused(bool focused);
+  void SetHasNativeAxisCallback(bool enabled);
   void ResetPointerState();
   void DispatchNativeTouchEvent(const OhosNativeTouchEvent& event);
   void DispatchPointerEvent(const std::string& event_json);
@@ -83,6 +89,7 @@ class OhosAuraInputRouter {
     int key_code = -1;
     base::TimeTicks time;
     bool matched = false;
+    bool had_text = false;
   };
 
   bool IsDuplicatePointerEvent(const std::string& pointer_type,
@@ -94,11 +101,16 @@ class OhosAuraInputRouter {
                                double y);
   bool IsDuplicateKeyEvent(const std::string& dispatch_source,
                            int action,
-                           int key_code);
+                           int key_code,
+                           bool has_text,
+                           bool* recovered_text = nullptr);
   gfx::AcceleratedWidget GetBoundWidget() const;
 
   const std::string component_id_;
   bool focused_ = false;
+  bool has_native_axis_callback_ = false;
+  bool pinch_active_ = false;
+  double last_pinch_scale_ = 1.0;
   int event_flags_ = 0;
   int mouse_button_flags_ = 0;
   std::string last_pointer_type_;

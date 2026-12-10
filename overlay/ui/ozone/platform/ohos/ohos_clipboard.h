@@ -56,8 +56,13 @@ class OhosClipboard : public PlatformClipboard {
   SEQUENCE_CHECKER(sequence_checker_);
 
   OH_Pasteboard* pasteboard_ = nullptr;
+  OH_PasteboardObserver* observer_ = nullptr;
   // The pasteboard's change count right after our last write.
   std::optional<uint32_t> owned_change_count_;
+  // True when Chromium owns an in-memory-only clipboard entry (such as
+  // internal IME-bridge writes or custom formats not mirrored to OHOS).
+  bool owns_in_memory_only_ = false;
+  std::optional<uint32_t> in_memory_base_change_count_;
   ClipboardDataChangedCallback data_changed_callback_;
 
   base::WeakPtrFactory<OhosClipboard> weak_factory_{this};

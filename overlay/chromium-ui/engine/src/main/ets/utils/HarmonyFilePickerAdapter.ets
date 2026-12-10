@@ -28,7 +28,9 @@ export class HarmonyFilePickerAdapter {
       // (phones may not write outside the app's own Download/<bundle>), a 0 B
       // file would be left behind. The URI then also carries create and
       // delete permission.
-      options.autoCreateEmptyFile = false;
+      if (canIUse('SystemCapability.FileManagement.UserFileService.FolderSelection')) {
+        options.autoCreateEmptyFile = false;
+      }
       if (request.defaultName && request.defaultName.length > 0) {
         options.newFileNames = [request.defaultName];
       }

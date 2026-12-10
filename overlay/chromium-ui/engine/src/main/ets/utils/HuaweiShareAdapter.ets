@@ -30,9 +30,8 @@ export class HuaweiShareAdapter {
     const record: systemShare.SharedRecord = {
       utd: 'general.hyperlink',
       content: url,
-      uri: url,
       title: displayTitle,
-      label: displayTitle,
+      label: 'HYPERLINK',
       description: url
     };
     return new systemShare.SharedData(record);
@@ -61,7 +60,7 @@ export class HuaweiKnockShareSession {
     this.state = state;
   }
 
-  async start(context: common.UIAbilityContext): Promise<void> {
+  async start(context: common.UIAbilityContext, explicitWindow?: window.Window): Promise<void> {
     if (this.listening || this.starting ||
       !canIUse('SystemCapability.Collaboration.HarmonyShare')) {
       return;
@@ -73,7 +72,7 @@ export class HuaweiKnockShareSession {
       const windowScoped = deviceInfo.deviceType === '2in1' ||
         deviceInfo.deviceType === 'tablet';
       if (windowScoped) {
-        const hostWindow = await window.getLastWindow(context);
+        const hostWindow = explicitWindow ?? await window.getLastWindow(context);
         if (revision !== this.lifecycleRevision) {
           return;
         }

@@ -25,8 +25,7 @@ void RequestShellFileOpen(const base::FilePath& path, const char* action) {
   event.Set("event", "fileOpenRequested");
   event.Set("path", path.value());
   event.Set("action", action);
-  chrome::ohos::DispatchAuraShellRuntimeEventToWidget(
-      gfx::kNullAcceleratedWidget, std::move(event));
+  chrome::ohos::DispatchAuraShellRuntimeEventToActiveWidget(std::move(event));
 }
 
 }  // namespace

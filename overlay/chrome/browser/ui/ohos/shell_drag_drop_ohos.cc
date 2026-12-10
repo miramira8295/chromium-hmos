@@ -13,6 +13,7 @@
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/path_service.h"
+#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/thread_pool.h"
@@ -214,6 +215,29 @@ void FinishPageDragOut(gfx::AcceleratedWidget widget,
 // Written on this thread on purpose. StartDrag is about to block waiting for
 // the drag to finish, so the file has to exist before it returns -- and a
 // page's image is a few hundred kilobytes, not a download.
+std::string SanitizeDraggedImageName(const std::string& name) {
+  std::string base =
+      base::FilePath::FromUTF8Unsafe(name).BaseName().AsUTF8Unsafe();
+  std::string out;
+  out.reserve(base.size());
+  for (unsigned char c : base) {
+    if (c < 0x20 || c == '/' || c == '\\' || c == ':' || c == '*' ||
+        c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
+      out.push_back('_');
+    } else {
+      out.push_back(static_cast<char>(c));
+    }
+  }
+  base::TrimString(out, " .", &out);
+  if (out.empty() || out == "." || out == "..") {
+    return "image";
+  }
+  if (out.size() > 120) {
+    out.resize(120);
+  }
+  return out;
+}
+
 std::string WriteDraggedImage(const std::string& name,
                               base::span<const uint8_t> contents) {
   const base::FilePath dir = DroppedFileDirectory();
@@ -223,7 +247,7 @@ std::string WriteDraggedImage(const std::string& name,
   static int sequence = 0;
   const base::FilePath target =
       dir.AppendASCII(base::StringPrintf("out-%d", ++sequence))
-          .Append(base::FilePath::FromUTF8Unsafe(name).BaseName());
+          .Append(base::FilePath::FromUTF8Unsafe(SanitizeDraggedImageName(name)));
   if (!base::CreateDirectory(target.DirName()) ||
       !base::WriteFile(target, contents)) {
     LOG(WARNING) << "OHOS drag: could not write the dragged image to "
@@ -245,14 +269,8 @@ void WatchPageDragsOut() {
         event.Set("url", request.url);
         event.Set("html", request.html);
         event.Set("operation", OperationName(request.operations));
-        DispatchAuraShellRuntimeEventToWidget(request.widget,
-                                              std::move(event));
-        // Always true: the event went to the window's shell, and if nothing
-        // is listening the drag simply ends with nothing taken -- reported
-        // through pageDragFinished like any other ending. Returning false
-        // here would leave Chromium believing the drag never started while
-        // the page had already been told it had.
-        return true;
+        return DispatchAuraShellRuntimeEventToWidget(request.widget,
+                                                     std::move(event));
       }));
 }
 

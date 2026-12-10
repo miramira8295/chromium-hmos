@@ -177,6 +177,8 @@ class NotificationPlatformBridgeOhos : public NotificationPlatformBridge {
   NotificationPlatformBridgeOhos() {
     events_ = ohos_system_service::SubscribeToEvents(
         kService, base::BindRepeating(&NotificationPlatformBridgeOhos::OnEvent));
+    ohos_system_service::Call(kService, "drainClicks", base::DictValue(),
+                              base::DoNothing());
   }
   ~NotificationPlatformBridgeOhos() override = default;
 
@@ -249,7 +251,28 @@ class NotificationPlatformBridgeOhos : public NotificationPlatformBridge {
     std::move(callback).Run(true);
   }
 
-  void DisplayServiceShutDown(Profile* profile) override {}
+  void DisplayServiceShutDown(Profile* profile) override {
+    if (!profile || !profile->IsOffTheRecord()) {
+      return;
+    }
+    const std::string profile_id = GetProfileId(profile);
+    ohos_system_service::Call(
+        kService, "displayed", base::DictValue(),
+        base::BindOnce(
+            [](std::string profile_id, ohos_system_service::Reply reply) {
+              for (const std::string& encoded : IdsFrom(reply)) {
+                std::optional<RoutingKey> key = DecodeKey(encoded);
+                if (key && key->incognito && key->profile_id == profile_id) {
+                  base::DictValue args;
+                  args.Set("id", encoded);
+                  ohos_system_service::Call(
+                      kService, "close", std::move(args),
+                      base::BindOnce(&LogFailure, "close"));
+                }
+              }
+            },
+            profile_id));
+  }
 
  private:
   static std::vector<std::string> IdsFrom(

@@ -96,9 +96,11 @@ class OhosInputMethod : public InputMethodMinimal {
   void HandleExtend(InputMethod_ExtendAction action);
   void HandlePreviewText(std::u16string text, int32_t start, int32_t end);
   void HandleFinishPreview();
+  void HandleKeyboardStatus(InputMethod_KeyboardStatus status);
 
   bool focused_ = false;
   const gfx::AcceleratedWidget widget_;
+  size_t last_text_range_start_ = 0;
   InputMethod_TextEditorProxy* text_editor_proxy_ = nullptr;
   InputMethod_AttachOptions* attach_options_ = nullptr;
   InputMethod_InputMethodProxy* input_method_proxy_ = nullptr;

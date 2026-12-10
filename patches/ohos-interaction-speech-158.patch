@@ -1,0 +1,77 @@
+diff --git a/content/browser/speech/speech_recognition_manager_impl.cc b/content/browser/speech/speech_recognition_manager_impl.cc
+index ab92ee2..3f5c1f5 100644
+--- a/content/browser/speech/speech_recognition_manager_impl.cc
++++ b/content/browser/speech/speech_recognition_manager_impl.cc
+@@ -61,6 +61,7 @@
+ 
+ #if BUILDFLAG(IS_OHOS)
+ #include "base/no_destructor.h"
++#include "base/synchronization/lock.h"
+ #include "content/public/browser/ohos_speech_recognizer.h"  // nogncheck
+ #include "media/mojo/mojom/speech_recognition_error.mojom.h"
+ #include "media/mojo/mojom/speech_recognition_result.mojom.h"
+@@ -82,11 +83,21 @@ SpeechRecognitionManager* SpeechRecognitionManager::manager_for_tests_;
+ #if BUILDFLAG(IS_OHOS)
+ namespace {
+ 
+-OhosSpeechRecognitionHandler& GetOhosSpeechRecognitionHandler() {
++base::Lock& GetOhosSpeechHandlerLock() {
++  static base::NoDestructor<base::Lock> lock;
++  return *lock;
++}
++
++OhosSpeechRecognitionHandler& MutableOhosSpeechRecognitionHandler() {
+   static base::NoDestructor<OhosSpeechRecognitionHandler> handler;
+   return *handler;
+ }
+ 
++OhosSpeechRecognitionHandler CopyOhosSpeechRecognitionHandler() {
++  base::AutoLock lock(GetOhosSpeechHandlerLock());
++  return MutableOhosSpeechRecognitionHandler();
++}
++
+ class SpeechRecognizerImplOhos;
+ 
+ // Live recognizers by session, on the IO thread.
+@@ -122,8 +133,8 @@ class SpeechRecognizerImplOhos : public SpeechRecognizer {
+         base::BindOnce(
+             [](int session_id, GlobalRenderFrameHostId frame,
+                std::string language, bool continuous, bool interim) {
+-              const OhosSpeechRecognitionHandler& handler =
+-                  GetOhosSpeechRecognitionHandler();
++              const OhosSpeechRecognitionHandler handler =
++                  CopyOhosSpeechRecognitionHandler();
+               if (handler.start) {
+                 handler.start.Run(session_id, frame, language, continuous,
+                                   interim);
+@@ -245,8 +256,9 @@ class SpeechRecognizerImplOhos : public SpeechRecognizer {
+                        [](base::RepeatingCallback<void(int)>
+                               OhosSpeechRecognitionHandler::*which,
+                           int session_id) {
+-                         const auto& callback =
+-                             GetOhosSpeechRecognitionHandler().*which;
++                         const OhosSpeechRecognitionHandler handler =
++                             CopyOhosSpeechRecognitionHandler();
++                         const auto& callback = handler.*which;
+                          if (callback) {
+                            callback.Run(session_id);
+                          }
+@@ -261,7 +273,8 @@ class SpeechRecognizerImplOhos : public SpeechRecognizer {
+ }  // namespace
+ 
+ void SetOhosSpeechRecognitionHandler(OhosSpeechRecognitionHandler handler) {
+-  GetOhosSpeechRecognitionHandler() = std::move(handler);
++  base::AutoLock lock(GetOhosSpeechHandlerLock());
++  MutableOhosSpeechRecognitionHandler() = std::move(handler);
+ }
+ 
+ void OnOhosSpeechRecognitionEvent(int session_id,
+@@ -1046,7 +1059,7 @@ SpeechRecognitionManagerImpl* g_speech_recognition_manager_impl;
+   // The system recognizer, through the shell, for a page's own
+   // SpeechRecognition. Chromium's network engine needs Google's speech
+   // service and an API key, and there is no SODA here.
+-  if (GetOhosSpeechRecognitionHandler().start &&
++  if (CopyOhosSpeechRecognitionHandler().start &&
+       !audio_forwarder_config.has_value()) {
+     session->recognizer = new SpeechRecognizerImplOhos(
+         this, session_id, config.initial_context.global_id);

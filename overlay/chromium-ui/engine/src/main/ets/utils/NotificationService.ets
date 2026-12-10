@@ -40,8 +40,15 @@ const TAG: string = 'WebNotification';
 
 // Clicks that arrive before the engine is up, e.g. a tap that launched the
 // app from cold. Delivered as soon as a service is registered.
-let activeService: NotificationService | null = null;
+const activeServices: Set<NotificationService> = new Set();
 const pendingClicks: Record<string, Object>[] = [];
+
+function primaryNotificationService(): NotificationService | null {
+  for (const service of activeServices) {
+    return service;
+  }
+  return null;
+}
 
 // The shell calls this from EntryAbility.onCreate and onNewWant. Returns true
 // when the want was a notification tap, which the shell can then treat as
@@ -56,8 +63,9 @@ export function handleNotificationWant(want: Want): boolean {
   if (typeof action === 'number' && action >= 0) {
     click['action'] = action;
   }
-  if (activeService) {
-    activeService.reportClick(click);
+  const target = primaryNotificationService();
+  if (target) {
+    target.reportClick(click);
   } else {
     pendingClicks.push(click);
   }
@@ -76,6 +84,8 @@ export function numericId(id: string): number {
 
 export class NotificationService implements SystemServiceHandler {
   private permissionAsked: boolean = false;
+  private enablingPromise: Promise<void> | undefined = undefined;
+  private disposed: boolean = false;
   private readonly context: common.UIAbilityContext;
   private readonly emit: SystemServiceEmitter;
   // Per bundle, so two browsers built from this engine hear only their own.
@@ -86,19 +96,35 @@ export class NotificationService implements SystemServiceHandler {
     this.context = context;
     this.emit = emit;
     this.removedEvent = `${context.abilityInfo.bundleName}.WEB_NOTIFICATION_REMOVED`;
-    activeService = this;
-    const queued = pendingClicks.splice(0, pendingClicks.length);
-    queued.forEach((click: Record<string, Object>): void => this.reportClick(click));
+    activeServices.add(this);
     this.listenForRemoval();
   }
 
+  dispose(): void {
+    this.disposed = true;
+    activeServices.delete(this);
+    const subscriber = this.removedSubscriber;
+    this.removedSubscriber = undefined;
+    if (subscriber) {
+      try {
+        commonEventManager.unsubscribe(subscriber);
+      } catch {
+      }
+    }
+  }
+
   reportClick(click: Record<string, Object>): void {
-    this.emit('click', click);
+    if (!this.disposed) {
+      this.emit('click', click);
+    }
   }
 
   private async listenForRemoval(): Promise<void> {
     try {
       const subscriber = await commonEventManager.createSubscriber({ events: [this.removedEvent] });
+      if (this.disposed) {
+        return;
+      }
       this.removedSubscriber = subscriber;
       commonEventManager.subscribe(subscriber, (error: BusinessError, data: commonEventManager.CommonEventData): void => {
         if (error) {
@@ -120,6 +146,11 @@ export class NotificationService implements SystemServiceHandler {
 
   async handle(method: string, args: Record<string, Object>): Promise<Object | undefined> {
     switch (method) {
+      case 'drainClicks': {
+        const queued = pendingClicks.splice(0, pendingClicks.length);
+        queued.forEach((click: Record<string, Object>): void => this.reportClick(click));
+        return undefined;
+      }
       case 'publish':
         await this.publish(args);
         return undefined;
@@ -150,10 +181,13 @@ export class NotificationService implements SystemServiceHandler {
     await this.ensureEnabled();
     const id = String(args['id'] ?? '');
     const origin = String(args['origin'] ?? '');
+    const silent = args['silent'] === true;
     const request: notificationManager.NotificationRequest = {
       id: numericId(id),
       label: id,
-      notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
+      notificationSlotType: silent
+        ? notificationManager.SlotType.CONTENT_INFORMATION
+        : notificationManager.SlotType.SOCIAL_COMMUNICATION,
       content: {
         notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
         normal: {
@@ -173,19 +207,32 @@ export class NotificationService implements SystemServiceHandler {
     if (buttons.length > 0) {
       request.actionButtons = buttons;
     }
-    if (args['silent'] === true) {
+    if (silent) {
       request.isAlertOnce = true;
     }
     const icon = await this.iconFrom(args['icon'] as Record<string, Object> | undefined);
     if (icon) {
       request.largeIcon = icon;
     }
-    await notificationManager.publish(request);
+    try {
+      await notificationManager.publish(request);
+    } finally {
+      if (icon) {
+        try {
+          await icon.release();
+        } catch {
+        }
+      }
+    }
   }
 
   // The system asks the user once; after a refusal publish() fails, and the
   // failure goes back to Chromium as this call's error.
   private async ensureEnabled(): Promise<void> {
+    if (this.enablingPromise) {
+      await this.enablingPromise;
+      return;
+    }
     if (await notificationManager.isNotificationEnabled()) {
       return;
     }
@@ -193,7 +240,11 @@ export class NotificationService implements SystemServiceHandler {
       throw new Error('Notifications are turned off for this app');
     }
     this.permissionAsked = true;
-    await notificationManager.requestEnableNotification(this.context);
+    this.enablingPromise = notificationManager.requestEnableNotification(this.context)
+      .finally((): void => {
+        this.enablingPromise = undefined;
+      });
+    await this.enablingPromise;
   }
 
   // `action` is the button's index, or -1 for the notification itself. Each
@@ -204,9 +255,12 @@ export class NotificationService implements SystemServiceHandler {
     if (action >= 0) {
       parameters[ACTION_KEY] = action;
     }
+    const targetAbility = this.context.abilityInfo.name === 'TabWindowAbility'
+      ? 'EntryAbility'
+      : this.context.abilityInfo.name;
     const want: Want = {
       bundleName: this.context.abilityInfo.bundleName,
-      abilityName: this.context.abilityInfo.name,
+      abilityName: targetAbility,
       parameters: parameters
     };
     const info: wantAgent.WantAgentInfo = {

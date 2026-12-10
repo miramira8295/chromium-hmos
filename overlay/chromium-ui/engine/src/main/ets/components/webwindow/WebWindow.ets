@@ -14,6 +14,7 @@
  */
 
 import display from '@ohos.display';
+import accessibility from '@ohos.accessibility';
 import { common } from '@kit.AbilityKit';
 import { dragController, promptAction, window, NodeContent } from '@kit.ArkUI';
 import { unifiedDataChannel, uniformTypeDescriptor } from '@kit.ArkData';
@@ -135,6 +136,7 @@ export struct WebWindow {
   // Native window events arrive even when the shell's reactive appVisible
   // update is deferred in the background. Both gates must allow presentation.
   private hostWindowVisible: boolean = true;
+  private pwaWindowActive: boolean = false;
   private readonly hostWindowEvent = (event: window.WindowEventType): void => {
     this.handleWindowEvent(event);
   };
@@ -180,6 +182,13 @@ export struct WebWindow {
   // path of ours. Emptied on every launch by the engine.
   private droppedFileDir: string = '';
   private droppedFileSequence: number = 0;
+  private destroyed: boolean = false;
+  private pageDragOutActive: boolean = false;
+  private activeTouchPointerId: number = 0;
+  private accessibilityListening: boolean = false;
+  private readonly onAccessibilityStateChange = (): void => {
+    this.syncSystemAccessibilityState();
+  };
   // What the drag preview says while the page's own drag is out. HarmonyOS
   // draws the preview from this component, so it has to be a real one.
   @Local dragOutLabel: string = '';
@@ -195,6 +204,11 @@ export struct WebWindow {
   }
 
   aboutToDisappear() {
+    this.destroyed = true;
+    this.removeAccessibilityListener();
+    if (this.pageDragOutActive) {
+      this.finishPageDragOut(false);
+    }
     this.destroyNativeContext();
     this.removeWindowListeners();
   }
@@ -300,8 +314,13 @@ export struct WebWindow {
           this.initWindowListeners();
           this.configureSurfaceRotation();
           this.initNativeContext();
+          this.initAccessibilityListener();
+          this.syncSystemAccessibilityState();
         })
         .onDestroy(() => {
+          if (this.pageDragOutActive) {
+            this.finishPageDragOut(false);
+          }
           this.destroyNativeContext();
         })
         .onFocus(() => {
@@ -312,6 +331,16 @@ export struct WebWindow {
         })
         .onAxisEvent((event: AxisEvent) => {
           this.dispatchAxisEvent(event);
+        })
+        .onTouch((event: TouchEvent) => {
+          if (event.type === TouchType.Down || event.type === TouchType.Move) {
+            const activeTouch = event.changedTouches.length > 0
+              ? event.changedTouches[0]
+              : (event.touches.length > 0 ? event.touches[0] : undefined);
+            if (activeTouch) {
+              this.activeTouchPointerId = activeTouch.id;
+            }
+          }
         })
         // Without allowDrop the system shows a no-entry badge and onDrop
         // never fires. These are the types a page can do something with; a
@@ -390,7 +419,8 @@ export struct WebWindow {
         (action: string): void => this.handleWindowAction(action),
         (stateJson: string): void => this.handleBrowserState(stateJson),
         (stateJson: string): void => this.handleAuxiliaryWindowState(stateJson),
-        (): window.Window | null => this.activeWindow
+        (): window.Window | null => this.activeWindow,
+        this.getUIContext()
       );
       this.executePendingBrowserCommand();
       this.executePendingAuxiliaryDismiss();
@@ -599,13 +629,27 @@ export struct WebWindow {
         return leafName.endsWith('.pak') ? leafName.substring(0, leafName.length - 4) : leafName;
       })
       .filter((locale: string): boolean => !locale.includes('_'));
-    const systemLocale = i18n.System.getSystemLanguage().replace('_', '-');
+    const systemLocale = i18n.System.getSystemLanguage().replace(/_/g, '-');
     const candidates: string[] = [ systemLocale ];
-    if (systemLocale.startsWith('zh-Hans')) {
-      candidates.push('zh-CN');
-    } else if (systemLocale.startsWith('zh-Hant')) {
-      candidates.push('zh-TW');
+    const parsed = /^([a-zA-Z]{2,3})(?:-([a-zA-Z]{4}))?(?:-([a-zA-Z]{2}|\d{3}))?(?:-|$)/.exec(systemLocale);
+    const lang = parsed?.[1]?.toLowerCase() ?? systemLocale.split('-')[0].toLowerCase();
+    const script = parsed?.[2]
+      ? parsed[2].charAt(0).toUpperCase() + parsed[2].substring(1).toLowerCase()
+      : '';
+    const region = parsed?.[3]?.toUpperCase() ?? '';
+    if (lang && region) {
+      candidates.push(`${lang}-${region}`);
     }
+    if (lang === 'zh' && script === 'Hans') {
+      candidates.push('zh-CN');
+    } else if (lang === 'zh' && script === 'Hant') {
+      candidates.push('zh-TW');
+    } else if (lang === 'pt' && region !== 'PT') {
+      candidates.push('pt-BR');
+    } else if (lang === 'en' && region !== 'GB') {
+      candidates.push('en-US');
+    }
+    candidates.push(lang);
     candidates.push(systemLocale.split('-')[0]);
     candidates.push('en-US');
 
@@ -684,7 +728,7 @@ export struct WebWindow {
       const win = window.findWindow(windowName);
       this.activeWindow = win;
       this.lastPwaWindowActive = -1;
-      this.applyPwaWindowDecor(Boolean(AppStorage.get('auraPwaWindowActive') ?? false));
+      this.applyPwaWindowDecor(this.pwaWindowActive);
       this.notifyWindowId();
       this.notifyCurrentBounds();
       this.notifyWindowStatus();
@@ -741,6 +785,48 @@ export struct WebWindow {
       }
     } catch (error) {
     }
+  }
+
+  private initAccessibilityListener(): void {
+    if (this.accessibilityListening) {
+      return;
+    }
+    this.accessibilityListening = true;
+    try {
+      accessibility.on('accessibilityStateChange', this.onAccessibilityStateChange);
+      accessibility.on('screenReaderStateChange', this.onAccessibilityStateChange);
+    } catch (error) {
+    }
+  }
+
+  private removeAccessibilityListener(): void {
+    if (!this.accessibilityListening) {
+      return;
+    }
+    this.accessibilityListening = false;
+    try {
+      accessibility.off('accessibilityStateChange', this.onAccessibilityStateChange);
+      accessibility.off('screenReaderStateChange', this.onAccessibilityStateChange);
+    } catch (error) {
+    }
+  }
+
+  private syncSystemAccessibilityState(): void {
+    if (!this.nativeContext) {
+      return;
+    }
+    let enabled = true;
+    try {
+      const open = accessibility.isOpenAccessibilitySync();
+      const reader = typeof accessibility.isScreenReaderOpenSync === 'function'
+        ? accessibility.isScreenReaderOpenSync()
+        : false;
+      enabled = open || reader;
+    } catch (error) {
+      enabled = true;
+    }
+    this.nativeContext.ExecuteBrowserCommand(
+      JSON.stringify({ command: 'setAccessibilityEnabled', enabled }));
   }
 
   private removeWindowListeners(): void {
@@ -1042,8 +1128,11 @@ export struct WebWindow {
     if (!this.manageWindowDecor) {
       return;
     }
+    this.pwaWindowActive = active;
     const marker = active ? 1 : 0;
-    AppStorage.setOrCreate('auraPwaWindowActive', active);
+    if (this.xComponentId === 'aura_shell') {
+      AppStorage.setOrCreate('auraPwaWindowActive', active);
+    }
     if (!this.activeWindow || this.lastPwaWindowActive === marker) {
       return;
     }
@@ -1289,7 +1378,15 @@ export struct WebWindow {
     if (files.some((file: DroppedFileRef) => this.needsTranscoding(file))) {
       this.transcodeForViewing(files)
         .then(() => {
-          this.nativeContext?.ExecuteBrowserCommand(JSON.stringify(payload));
+          if (!this.destroyed) {
+            this.nativeContext?.ExecuteBrowserCommand(JSON.stringify(payload));
+          }
+        })
+        .catch((error: Object) => {
+          console.error(`WebWindow: HEIC transcode failed: ${this.normalizeError(error).message}`);
+          if (!this.destroyed) {
+            this.nativeContext?.ExecuteBrowserCommand(JSON.stringify(payload));
+          }
         });
     } else {
       this.nativeContext.ExecuteBrowserCommand(JSON.stringify(payload));
@@ -1298,7 +1395,7 @@ export struct WebWindow {
     // separate question, answered by the dropNotHandled event -- telling the
     // system it failed here would only play the snap-back animation at a
     // reader whose file we did in fact accept.
-    event.setResult(DragResult.DROP_ENABLED);
+    event.setResult(DragResult.DRAG_SUCCESSFUL);
   }
 
   // Chromium has no HEIC decoder in any build -- the format is patented and
@@ -1464,6 +1561,7 @@ export struct WebWindow {
   // draw the preview from -- so it asked us, and is now blocked waiting for
   // the answer. Every path out of here ends in finishPageDragOut.
   private startPageDragOut(event: BrowserRuntimeEvent): void {
+    this.pageDragOutActive = true;
     const text: string = event.text ?? '';
     const url: string = event.url ?? '';
     const html: string = event.html ?? '';
@@ -1507,12 +1605,12 @@ export struct WebWindow {
     }
 
     this.dragOutImage =
-      filePath.length > 0 ? `file://${filePath}` : '';
+      filePath.length > 0 ? fileUri.getUriFromPath(filePath) : '';
     this.dragOutLabel = url.length > 0 ? url : text;
     const info: dragController.DragInfo = {
-      // The first finger: the one that has been held down since the long
-      // press that started this. A mouse reports 0 too.
-      pointerId: 0,
+      // Track the active touch finger id so multi-touch/secondary finger drags
+      // start cleanly instead of failing with hardcoded pointerId 0.
+      pointerId: this.activeTouchPointerId,
       data: data
     };
     try {
@@ -1534,6 +1632,10 @@ export struct WebWindow {
   }
 
   private finishPageDragOut(dropped: boolean): void {
+    if (!this.pageDragOutActive) {
+      return;
+    }
+    this.pageDragOutActive = false;
     this.dragOutLabel = '';
     this.dragOutImage = '';
     const payload: BrowserCommandPayload = {
@@ -1568,8 +1670,9 @@ export struct WebWindow {
       rootX: Number(event.globalDisplayX ?? event.displayX),
       rootY: Number(event.globalDisplayY ?? event.displayY),
       rootWindowRelative: false,
-      deltaX: Number(event.getHorizontalAxisValue()),
+      deltaX: -Number(event.getHorizontalAxisValue()),
       deltaY: -Number(event.getVerticalAxisValue()),
+      pinchScale: Number(event.getPinchAxisScaleValue?.() ?? 0),
       timestamp: Number(event.timestamp)
     };
     this.nativeContext.DispatchPointerEvent(payload);

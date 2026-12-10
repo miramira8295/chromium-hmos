@@ -4,8 +4,11 @@
 
 #include "third_party/blink/renderer/platform/fonts/ohos/font_cache_ohos.h"
 
+#include <atomic>
 #include <string>
 
+#include "base/no_destructor.h"
+#include "base/synchronization/lock.h"
 #include "skia/ext/font_utils.h"
 #include "third_party/blink/renderer/platform/font_family_names.h"
 #include "third_party/blink/renderer/platform/fonts/font_cache.h"
@@ -21,41 +24,81 @@ namespace blink {
 
 namespace {
 
-AtomicString DefaultFontFamily() {
+std::string DefaultFontFamilyName() {
   sk_sp<SkTypeface> typeface =
       skia::DefaultFontMgr()->legacyMakeTypeface(nullptr, SkFontStyle());
   if (typeface) {
     SkString family_name;
     typeface->getFamilyName(&family_name);
     if (!family_name.isEmpty()) {
-      return ToAtomicString(family_name);
+      return std::string(family_name.c_str(), family_name.size());
     }
   }
-  return font_family_names::kSans;
+  return font_family_names::kSans.Utf8();
 }
 
-AtomicString& MutableSystemFontFamily() {
-  DEFINE_THREAD_SAFE_STATIC_LOCAL(AtomicString, system_font_family,
-                                  (DefaultFontFamily()));
-  return system_font_family;
+struct SystemFontFamilyState {
+  base::Lock lock;
+  bool initialized = false;
+  std::string family;
+  std::atomic<uint64_t> generation{1};
+};
+
+SystemFontFamilyState& SharedSystemFontFamilyState() {
+  static base::NoDestructor<SystemFontFamilyState> state;
+  return *state;
+}
+
+std::pair<std::string, uint64_t> ReadSystemFontFamilySnapshot() {
+  SystemFontFamilyState& state = SharedSystemFontFamilyState();
+  base::AutoLock lock(state.lock);
+  if (!state.initialized) {
+    state.family = DefaultFontFamilyName();
+    state.initialized = true;
+  }
+  return {state.family, state.generation.load(std::memory_order_acquire)};
 }
 
 }  // namespace
 
 // static
 const AtomicString& FontCache::SystemFontFamily() {
-  return MutableSystemFontFamily();
+  thread_local uint64_t cached_generation = 0;
+  thread_local AtomicString cached_family;
+  SystemFontFamilyState& state = SharedSystemFontFamilyState();
+  const uint64_t current = state.generation.load(std::memory_order_acquire);
+  if (cached_generation != current || cached_family.empty()) {
+    auto [family, snapshot_gen] = ReadSystemFontFamilySnapshot();
+    cached_family = AtomicString::FromUTF8(family);
+    if (cached_family.empty()) {
+      cached_family = font_family_names::kSans;
+    }
+    cached_generation = snapshot_gen;
+  }
+  return cached_family;
 }
 
 // static
 void FontCache::SetSystemFontFamily(const AtomicString& family_name) {
-  if (!family_name.empty()) {
-    MutableSystemFontFamily() = family_name;
+  if (family_name.empty()) {
+    return;
   }
+  SystemFontFamilyState& state = SharedSystemFontFamilyState();
+  base::AutoLock lock(state.lock);
+  state.family = family_name.Utf8();
+  state.initialized = true;
+  state.generation.fetch_add(1, std::memory_order_release);
 }
 
 void ReloadOhosThemeFontCache() {
-  MutableSystemFontFamily() = DefaultFontFamily();
+  const std::string resolved = DefaultFontFamilyName();
+  {
+    SystemFontFamilyState& state = SharedSystemFontFamilyState();
+    base::AutoLock lock(state.lock);
+    state.family = resolved;
+    state.initialized = true;
+    state.generation.fetch_add(1, std::memory_order_release);
+  }
   FontCache::Get().Invalidate();
 }
 

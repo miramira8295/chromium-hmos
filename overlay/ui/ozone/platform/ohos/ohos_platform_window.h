@@ -18,10 +18,12 @@ class OhosPlatformWindow : public StubWindow,
                            public WmMoveLoopHandler,
                            public WmMoveResizeHandler {
  public:
-  OhosPlatformWindow(PlatformWindowDelegate* delegate,
-                     const gfx::Rect& bounds,
-                     bool expects_native_surface,
-                     bool anchored);
+  OhosPlatformWindow(
+      PlatformWindowDelegate* delegate,
+      const gfx::Rect& bounds,
+      bool expects_native_surface,
+      bool anchored,
+      gfx::AcceleratedWidget parent_widget = gfx::kNullAcceleratedWidget);
   ~OhosPlatformWindow() override;
 
   void Show(bool inactive) override;

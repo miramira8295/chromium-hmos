@@ -57,7 +57,12 @@ struct Snapshot {
 
 using ActionCallback =
     base::RepeatingCallback<void(int64_t, Action, const std::string&)>;
+using ArkUiEventPoster = base::RepeatingCallback<void(base::OnceClosure)>;
+using ProviderQueriedCallback =
+    base::RepeatingCallback<void(const std::string&)>;
 
+void SetArkUiEventPoster(ArkUiEventPoster poster);
+void SetProviderQueriedCallback(ProviderQueriedCallback callback);
 bool RegisterProvider(const std::string& component_id,
                       OH_NativeXComponent* component, void* window);
 void UnregisterProvider(const std::string& component_id, void* window);

@@ -21,6 +21,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "ui/base/clipboard/clipboard_buffer.h"
 #include "ui/base/clipboard/clipboard_constants.h"
+#include "ui/ozone/platform/ohos/ohos_native_window_registry.h"
 
 namespace ui {
 
@@ -179,19 +180,52 @@ OhosClipboard::OhosClipboard() : pasteboard_(OH_Pasteboard_Create()) {
   if (OH_PasteboardObserver_SetData(observer, relay, &ChangeRelay::OnChanged,
                                     &ChangeRelay::OnFinalize) != ERR_OK) {
     LOG(ERROR) << "Pasteboard observer rejected its context; not listening";
+    delete relay;
     OH_PasteboardObserver_Destroy(observer);
     return;
   }
+  observer_ = observer;
   OH_Pasteboard_Subscribe(pasteboard_, NOTIFY_LOCAL_DATA_CHANGE, observer);
   OH_Pasteboard_Subscribe(pasteboard_, NOTIFY_REMOTE_DATA_CHANGE, observer);
 }
 
-OhosClipboard::~OhosClipboard() = default;
+OhosClipboard::~OhosClipboard() {
+  if (pasteboard_ && observer_) {
+    OH_Pasteboard_Unsubscribe(pasteboard_, NOTIFY_LOCAL_DATA_CHANGE, observer_);
+    OH_Pasteboard_Unsubscribe(pasteboard_, NOTIFY_REMOTE_DATA_CHANGE, observer_);
+  }
+  if (observer_) {
+    OH_PasteboardObserver_Destroy(observer_);
+    observer_ = nullptr;
+  }
+  if (pasteboard_) {
+    OH_Pasteboard_Destroy(pasteboard_);
+    pasteboard_ = nullptr;
+  }
+}
 
 void OhosClipboard::OfferClipboardData(ClipboardBuffer buffer,
                                        const DataMap& data_map) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (buffer != ClipboardBuffer::kCopyPaste || !pasteboard_) {
+  if (buffer != ClipboardBuffer::kCopyPaste) {
+    return;
+  }
+  if (data_map.empty()) {
+    if (pasteboard_) {
+      OH_Pasteboard_ClearData(pasteboard_);
+    }
+    owned_change_count_ = std::nullopt;
+    owns_in_memory_only_ = false;
+    in_memory_base_change_count_ = std::nullopt;
+    return;
+  }
+  if (IsOhosClipboardSystemWriteSuppressed()) {
+    owned_change_count_ = std::nullopt;
+    owns_in_memory_only_ = true;
+    in_memory_base_change_count_ =
+        pasteboard_ ? std::optional<uint32_t>(
+                          OH_Pasteboard_GetChangeCount(pasteboard_))
+                    : std::nullopt;
     return;
   }
   std::optional<std::string> text = ReadString(data_map, kMimeTypePlainText);
@@ -212,8 +246,24 @@ void OhosClipboard::OfferClipboardData(ClipboardBuffer buffer,
   if (!text && !html && !image) {
     // Files and custom formats stay inside the browser for now.
     owned_change_count_ = std::nullopt;
+    owns_in_memory_only_ = true;
+    in_memory_base_change_count_ =
+        pasteboard_ ? std::optional<uint32_t>(
+                          OH_Pasteboard_GetChangeCount(pasteboard_))
+                    : std::nullopt;
     return;
   }
+  if (!pasteboard_) {
+    if (image) {
+      OH_PixelmapNative_Release(image);
+    }
+    owned_change_count_ = std::nullopt;
+    owns_in_memory_only_ = false;
+    in_memory_base_change_count_ = std::nullopt;
+    return;
+  }
+  owns_in_memory_only_ = false;
+  in_memory_base_change_count_ = std::nullopt;
   const bool written = WriteToPasteboard(pasteboard_, text, html, image);
   if (image) {
     OH_PixelmapNative_Release(image);
@@ -262,12 +312,19 @@ void OhosClipboard::OnPasteboardChanged() {
     return;
   }
   owned_change_count_ = std::nullopt;
+  owns_in_memory_only_ = false;
+  in_memory_base_change_count_ = std::nullopt;
   if (data_changed_callback_) {
     data_changed_callback_.Run(ClipboardBuffer::kCopyPaste);
   }
 }
 
 bool OhosClipboard::OwnsPasteboard() const {
+  if (owns_in_memory_only_) {
+    return !pasteboard_ || !in_memory_base_change_count_ ||
+           OH_Pasteboard_GetChangeCount(pasteboard_) ==
+               *in_memory_base_change_count_;
+  }
   return owned_change_count_ && pasteboard_ &&
          OH_Pasteboard_GetChangeCount(pasteboard_) == *owned_change_count_;
 }

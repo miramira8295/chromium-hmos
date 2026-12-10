@@ -3,6 +3,8 @@
 
 #include "ohos_nweb/src/aura_shell/ohos_aura_shell_napi.h"
 
+#include <dlfcn.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <limits>
@@ -15,7 +17,9 @@
 
 #include "ace/xcomponent/native_interface_xcomponent.h"
 #include "arkui/native_node_napi.h"
+#include "arkui/ui_input_event.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/location.h"
@@ -99,6 +103,12 @@ std::mutex& AuxiliaryWindowEventFunctionsMutex() {
 AuxiliaryWindowEventFunctionMap& AuxiliaryWindowEventFunctions() {
   static base::NoDestructor<AuxiliaryWindowEventFunctionMap> functions;
   return *functions;
+}
+
+std::map<gfx::AcceleratedWidget, std::string>& AuxiliaryWindowTargets() {
+  static base::NoDestructor<std::map<gfx::AcceleratedWidget, std::string>>
+      targets;
+  return *targets;
 }
 
 std::mutex& BluetoothFunctionsMutex() {
@@ -228,13 +238,6 @@ void DispatchWindowAction(std::shared_ptr<WindowActionEntry> entry,
 void RegisterWindowActionFunction(napi_env env,
                                   const std::string& component_id,
                                   napi_value callback) {
-  {
-    std::lock_guard<std::mutex> lock(WindowActionFunctionsMutex());
-    if (WindowActionFunctions().contains(component_id)) {
-      return;
-    }
-  }
-
   napi_valuetype callback_type = napi_undefined;
   if (napi_typeof(env, callback, &callback_type) != napi_ok ||
       callback_type != napi_function) {
@@ -254,19 +257,29 @@ void RegisterWindowActionFunction(napi_env env,
   }
 
   napi_unref_threadsafe_function(env, function);
-  auto entry = std::make_shared<WindowActionEntry>();
-  entry->function = function;
+  std::shared_ptr<WindowActionEntry> entry;
+  napi_threadsafe_function previous = nullptr;
   {
     std::lock_guard<std::mutex> lock(WindowActionFunctionsMutex());
-    if (WindowActionFunctions().contains(component_id)) {
-      napi_release_threadsafe_function(function, napi_tsfn_abort);
-      return;
+    auto it = WindowActionFunctions().find(component_id);
+    if (it != WindowActionFunctions().end()) {
+      entry = it->second;
+      std::lock_guard<std::mutex> entry_lock(entry->mutex);
+      previous = entry->function;
+      entry->function = function;
+    } else {
+      entry = std::make_shared<WindowActionEntry>();
+      entry->function = function;
+      WindowActionFunctions()[component_id] = entry;
     }
-    WindowActionFunctions()[component_id] = entry;
   }
-  ui::SetOhosWindowActionCallback(
-      component_id,
-      base::BindRepeating(&DispatchWindowAction, std::move(entry)));
+  if (previous) {
+    napi_release_threadsafe_function(previous, napi_tsfn_abort);
+  } else {
+    ui::SetOhosWindowActionCallback(
+        component_id,
+        base::BindRepeating(&DispatchWindowAction, std::move(entry)));
+  }
 }
 
 void ReleaseWindowActionFunction(const std::string& component_id) {
@@ -310,7 +323,7 @@ void CallJsBrowserEvent(napi_env env,
   napi_call_function(env, receiver, callback, 1, &argument, nullptr);
 }
 
-void DispatchBrowserEvent(gfx::AcceleratedWidget widget,
+bool DispatchBrowserEvent(gfx::AcceleratedWidget widget,
                           const std::string& state_json) {
   std::lock_guard<std::mutex> lock(BrowserEventFunctionsMutex());
   napi_threadsafe_function function = nullptr;
@@ -341,26 +354,23 @@ void DispatchBrowserEvent(gfx::AcceleratedWidget widget,
     }
   }
   if (!function) {
-    return;
+    return false;
   }
   auto state_copy = std::make_unique<std::string>(state_json);
   if (napi_call_threadsafe_function(function, state_copy.get(),
                                     napi_tsfn_nonblocking) == napi_ok) {
     state_copy.release();
+    return true;
   } else {
     WVLOG_W("AuraShell dropped browser state for component=%{public}s",
             target_component.c_str());
+    return false;
   }
 }
 
 void RegisterBrowserEventFunction(napi_env env,
                                   const std::string& component_id,
                                   napi_value callback) {
-  std::lock_guard<std::mutex> lock(BrowserEventFunctionsMutex());
-  if (BrowserEventFunctions().contains(component_id)) {
-    return;
-  }
-
   napi_valuetype callback_type = napi_undefined;
   if (napi_typeof(env, callback, &callback_type) != napi_ok ||
       callback_type != napi_function) {
@@ -379,21 +389,36 @@ void RegisterBrowserEventFunction(napi_env env,
     return;
   }
   napi_unref_threadsafe_function(env, function);
-  BrowserEventFunctions()[component_id] = function;
+  napi_threadsafe_function previous = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(BrowserEventFunctionsMutex());
+    auto [it, inserted] = BrowserEventFunctions().emplace(component_id, function);
+    if (!inserted) {
+      previous = it->second;
+      it->second = function;
+    }
+  }
+  if (previous) {
+    napi_release_threadsafe_function(previous, napi_tsfn_abort);
+  }
   GetOhosChromeMainRunner().SetBrowserStateCallback(
       base::BindRepeating(&DispatchBrowserEvent));
 }
 
 void ReleaseBrowserEventFunction(const std::string& component_id) {
   bool callbacks_remain = false;
+  napi_threadsafe_function released = nullptr;
   {
     std::lock_guard<std::mutex> lock(BrowserEventFunctionsMutex());
     auto it = BrowserEventFunctions().find(component_id);
     if (it != BrowserEventFunctions().end()) {
-      napi_release_threadsafe_function(it->second, napi_tsfn_abort);
+      released = it->second;
       BrowserEventFunctions().erase(it);
     }
     callbacks_remain = !BrowserEventFunctions().empty();
+  }
+  if (released) {
+    napi_release_threadsafe_function(released, napi_tsfn_abort);
   }
   if (!callbacks_remain) {
     GetOhosChromeMainRunner().SetBrowserStateCallback({});
@@ -443,15 +468,19 @@ void RegisterBluetoothFunction(napi_env env,
     return;
   }
   napi_unref_threadsafe_function(env, function);
+  napi_threadsafe_function previous = nullptr;
   {
     std::lock_guard<std::mutex> lock(BluetoothFunctionsMutex());
     auto it = BluetoothFunctions().find(component_id);
     if (it != BluetoothFunctions().end()) {
-      napi_release_threadsafe_function(it->second, napi_tsfn_abort);
+      previous = it->second;
       it->second = function;
     } else {
       BluetoothFunctions().emplace(component_id, function);
     }
+  }
+  if (previous) {
+    napi_release_threadsafe_function(previous, napi_tsfn_abort);
   }
   device::SetBluetoothCommandCallbackOhos(
       base::BindRepeating(&DispatchBluetoothCommand));
@@ -459,14 +488,18 @@ void RegisterBluetoothFunction(napi_env env,
 
 void ReleaseBluetoothFunction(const std::string& component_id) {
   bool callbacks_remain = false;
+  napi_threadsafe_function released = nullptr;
   {
     std::lock_guard<std::mutex> lock(BluetoothFunctionsMutex());
     auto it = BluetoothFunctions().find(component_id);
     if (it != BluetoothFunctions().end()) {
-      napi_release_threadsafe_function(it->second, napi_tsfn_abort);
+      released = it->second;
       BluetoothFunctions().erase(it);
     }
     callbacks_remain = !BluetoothFunctions().empty();
+  }
+  if (released) {
+    napi_release_threadsafe_function(released, napi_tsfn_abort);
   }
   if (!callbacks_remain) {
     device::SetBluetoothCommandCallbackOhos(
@@ -595,6 +628,8 @@ void DispatchAuxiliaryWindowEvent(const ui::OhosLogicalWindowState& state) {
       picture_in_picture.value_or(false)) {
     event.Set("pictureInPicture", true);
   }
+  std::string window_role = "auxiliary";
+  bool is_devtools = false;
   const std::optional<chrome::ohos::AuraShellWindowMetadata> metadata =
       chrome::ohos::GetAuraShellWindowMetadata(state.widget);
   if (metadata) {
@@ -602,12 +637,14 @@ void DispatchAuxiliaryWindowEvent(const ui::OhosLogicalWindowState& state) {
     event.Set("browserPopup", metadata->is_web_popup);
   }
   if (metadata && metadata->is_devtools) {
+    is_devtools = true;
     event.Set("devTools", true);
     event.Set("devToolsOwner", static_cast<double>(metadata->devtools_owner));
     event.Set("title", metadata->title);
     event.Set("url", metadata->url);
   } else if (metadata && metadata->is_pwa) {
-    event.Set("windowRole", "pwa");
+    window_role = "pwa";
+    event.Set("windowRole", window_role);
     event.Set("pwaAppId", metadata->app_id);
     event.Set("title", metadata->title);
     event.Set("url", metadata->url);
@@ -616,11 +653,23 @@ void DispatchAuxiliaryWindowEvent(const ui::OhosLogicalWindowState& state) {
     // A browser window of its own, including desktop window.open() popups.
     // Keep its system-window surface and input routing out of the auxiliary
     // layout, which clamps notification bars to a fraction of the screen.
-    event.Set("windowRole", "browser");
+    window_role = "browser";
+    event.Set("windowRole", window_role);
     event.Set("componentId", std::string(kBrowserSurfacePrefix) +
                                  base::NumberToString(state.widget));
     event.Set("title", metadata->title);
     event.Set("url", metadata->url);
+  }
+
+  gfx::AcceleratedWidget owner_widget = state.owner_widget;
+  if (is_devtools && metadata->devtools_owner != gfx::kNullAcceleratedWidget) {
+    owner_widget = metadata->devtools_owner;
+  } else if (window_role == "auxiliary" &&
+             owner_widget == gfx::kNullAcceleratedWidget && !state.destroyed) {
+    owner_widget = chrome::ohos::GetAuraShellWindowOwnerWidget(state.widget);
+  }
+  if (owner_widget != gfx::kNullAcceleratedWidget) {
+    event.Set("ownerWidget", static_cast<double>(owner_widget));
   }
 
   std::string state_json;
@@ -628,16 +677,67 @@ void DispatchAuxiliaryWindowEvent(const ui::OhosLogicalWindowState& state) {
     return;
   }
 
+  std::string owner_component;
+  if (window_role == "auxiliary" && !is_devtools &&
+      owner_widget != gfx::kNullAcceleratedWidget) {
+    owner_component = ui::GetOhosComponentIdForWidget(owner_widget);
+  }
+
   std::lock_guard<std::mutex> lock(AuxiliaryWindowEventFunctionsMutex());
-  for (const auto& [component_id, function] : AuxiliaryWindowEventFunctions()) {
+  const auto& functions = AuxiliaryWindowEventFunctions();
+  if (functions.empty()) {
+    return;
+  }
+
+  std::vector<std::string> targets;
+  if (state.destroyed) {
+    auto recorded = AuxiliaryWindowTargets().find(state.widget);
+    if (recorded != AuxiliaryWindowTargets().end()) {
+      if (functions.contains(recorded->second)) {
+        targets.push_back(recorded->second);
+      }
+      AuxiliaryWindowTargets().erase(recorded);
+    } else if (window_role == "browser" || window_role == "pwa" ||
+               is_devtools) {
+      if (functions.contains("aura_shell")) {
+        targets.emplace_back("aura_shell");
+      } else {
+        targets.push_back(functions.begin()->first);
+      }
+    } else {
+      for (const auto& [component_id, function] : functions) {
+        (void)function;
+        targets.push_back(component_id);
+      }
+    }
+  } else {
+    std::string chosen;
+    if (window_role == "browser" || window_role == "pwa" || is_devtools) {
+      chosen = functions.contains("aura_shell") ? "aura_shell"
+                                                : functions.begin()->first;
+    } else if (!owner_component.empty() && functions.contains(owner_component)) {
+      chosen = owner_component;
+    } else {
+      chosen = functions.contains("aura_shell") ? "aura_shell"
+                                                : functions.begin()->first;
+    }
+    AuxiliaryWindowTargets()[state.widget] = chosen;
+    targets.push_back(std::move(chosen));
+  }
+
+  for (const std::string& target_component : targets) {
+    auto fn_it = functions.find(target_component);
+    if (fn_it == functions.end()) {
+      continue;
+    }
     auto state_copy = std::make_unique<std::string>(state_json);
-    if (napi_call_threadsafe_function(function, state_copy.get(),
+    if (napi_call_threadsafe_function(fn_it->second, state_copy.get(),
                                       napi_tsfn_nonblocking) == napi_ok) {
       state_copy.release();
     } else {
       WVLOG_W(
           "AuraShell dropped auxiliary window state for component=%{public}s",
-          component_id.c_str());
+          target_component.c_str());
     }
   }
 }
@@ -663,28 +763,45 @@ void RegisterAuxiliaryWindowEventFunction(napi_env env,
     return;
   }
   napi_unref_threadsafe_function(env, function);
+  napi_threadsafe_function previous = nullptr;
+  bool should_register_callback = false;
   {
     std::lock_guard<std::mutex> lock(AuxiliaryWindowEventFunctionsMutex());
-    if (AuxiliaryWindowEventFunctions().contains(component_id)) {
-      napi_release_threadsafe_function(function, napi_tsfn_abort);
-      return;
+    const bool was_empty = AuxiliaryWindowEventFunctions().empty();
+    auto [it, inserted] =
+        AuxiliaryWindowEventFunctions().emplace(component_id, function);
+    if (!inserted) {
+      previous = it->second;
+      it->second = function;
     }
-    AuxiliaryWindowEventFunctions()[component_id] = function;
+    should_register_callback = was_empty || component_id == "aura_shell";
   }
-  ui::SetOhosLogicalWindowStateCallback(
-      base::BindRepeating(&DispatchAuxiliaryWindowEvent));
+  if (previous) {
+    napi_release_threadsafe_function(previous, napi_tsfn_abort);
+  }
+  if (should_register_callback) {
+    ui::SetOhosLogicalWindowStateCallback(
+        base::BindRepeating(&DispatchAuxiliaryWindowEvent));
+  }
 }
 
 void ReleaseAuxiliaryWindowEventFunction(const std::string& component_id) {
   bool callbacks_remain = false;
+  napi_threadsafe_function released = nullptr;
   {
     std::lock_guard<std::mutex> lock(AuxiliaryWindowEventFunctionsMutex());
     auto it = AuxiliaryWindowEventFunctions().find(component_id);
     if (it != AuxiliaryWindowEventFunctions().end()) {
-      napi_release_threadsafe_function(it->second, napi_tsfn_abort);
+      released = it->second;
       AuxiliaryWindowEventFunctions().erase(it);
     }
     callbacks_remain = !AuxiliaryWindowEventFunctions().empty();
+    if (!callbacks_remain) {
+      AuxiliaryWindowTargets().clear();
+    }
+  }
+  if (released) {
+    napi_release_threadsafe_function(released, napi_tsfn_abort);
   }
   if (!callbacks_remain) {
     ui::SetOhosLogicalWindowStateCallback({});
@@ -784,6 +901,12 @@ void NativeSurfaceDestroyed(OH_NativeXComponent* component, void* window) {
   }
 }
 
+std::atomic<bool> g_has_native_axis_callback{false};
+
+void NativeDispatchAxisEvent(OH_NativeXComponent* component,
+                             ArkUI_UIInputEvent* axis_event,
+                             ArkUI_UIInputEvent_Type type);
+
 void NativeDispatchTouchEvent(OH_NativeXComponent* component, void* window) {
   std::optional<std::string> component_id = ReadNativeComponentId(component);
   if (!component_id || !window) {
@@ -841,15 +964,66 @@ void NativeDispatchTouchEvent(OH_NativeXComponent* component, void* window) {
       !IsAuxiliaryComponentId(*component_id)) {
     host->OnFocusChanged(true);
   }
-  host->DispatchNativeTouchEvent(
-      {.action = static_cast<int>(touch_event.type),
-       .pointer_id = touch_event.id,
-       .x = touch_event.x,
-       .y = touch_event.y,
-       .root_x = touch_event.screenX,
-       .root_y = touch_event.screenY,
-       .timestamp_ns = touch_event.timeStamp,
-       .target_widget = GetComponentEventTarget(*component_id)});
+
+  const gfx::AcceleratedWidget target_widget =
+      GetComponentEventTarget(*component_id);
+  const auto dispatch_point = [&](uint32_t idx, int action, int32_t pointer_id,
+                                  float x, float y, float win_x, float win_y,
+                                  float force, int64_t ts) {
+    float display_x = 0.0f;
+    float display_y = 0.0f;
+    const bool has_display =
+        OH_NativeXComponent_GetTouchPointDisplayX(component, idx, &display_x) ==
+            OH_NATIVEXCOMPONENT_RESULT_SUCCESS &&
+        OH_NativeXComponent_GetTouchPointDisplayY(component, idx, &display_y) ==
+            OH_NATIVEXCOMPONENT_RESULT_SUCCESS;
+    OH_NativeXComponent_TouchPointToolType point_tool = tool_type;
+    OH_NativeXComponent_GetTouchPointToolType(component, idx, &point_tool);
+    float tilt_x = 0.0f;
+    float tilt_y = 0.0f;
+    OH_NativeXComponent_GetTouchPointTiltX(component, idx, &tilt_x);
+    OH_NativeXComponent_GetTouchPointTiltY(component, idx, &tilt_y);
+    host->DispatchNativeTouchEvent({
+        .action = action,
+        .pointer_id = pointer_id,
+        .x = x,
+        .y = y,
+        .root_x = has_display ? display_x : win_x,
+        .root_y = has_display ? display_y : win_y,
+        .root_window_relative = !has_display,
+        .tool_type = static_cast<int>(point_tool),
+        .force = force,
+        .tilt_x = tilt_x,
+        .tilt_y = tilt_y,
+        .timestamp_ns = ts,
+        .target_widget = target_widget,
+    });
+  };
+
+  const uint32_t point_count = std::min<uint32_t>(
+      touch_event.numPoints, OH_NATIVE_XCOMPONENT_MAX_TOUCH_POINTS_NUMBER);
+  if ((touch_event.type == OH_NATIVEXCOMPONENT_MOVE ||
+       touch_event.type == OH_NATIVEXCOMPONENT_CANCEL) &&
+      point_count > 0) {
+    bool dispatched_any = false;
+    for (uint32_t i = 0; i < point_count; ++i) {
+      const OH_NativeXComponent_TouchPoint& pt = touch_event.touchPoints[i];
+      if (touch_event.type == OH_NATIVEXCOMPONENT_MOVE &&
+          pt.type != OH_NATIVEXCOMPONENT_MOVE) {
+        continue;
+      }
+      dispatch_point(i, static_cast<int>(touch_event.type), pt.id, pt.x, pt.y,
+                     pt.screenX, pt.screenY, pt.force, pt.timeStamp);
+      dispatched_any = true;
+    }
+    if (dispatched_any) {
+      return;
+    }
+  }
+
+  dispatch_point(point_index, static_cast<int>(touch_event.type), touch_event.id,
+                 touch_event.x, touch_event.y, touch_event.screenX,
+                 touch_event.screenY, touch_event.force, touch_event.timeStamp);
 }
 
 int NormalizeNativeMouseAction(OH_NativeXComponent_MouseEventAction action) {
@@ -926,6 +1100,23 @@ void NativeDispatchMouseEvent(OH_NativeXComponent* component, void* window) {
   event.Set("rootWindowRelative", false);
   event.Set("physicalPixels", true);
   event.Set("timestamp", static_cast<double>(mouse_event.timestamp));
+  using GetExtraMouseFn = int32_t (*)(OH_NativeXComponent*, void**);
+  using GetMouseModFn = int32_t (*)(void*, uint64_t*);
+  static const auto get_extra_mouse = reinterpret_cast<GetExtraMouseFn>(
+      dlsym(RTLD_DEFAULT, "OH_NativeXComponent_GetExtraMouseEventInfo"));
+  static const auto get_mouse_mods = reinterpret_cast<GetMouseModFn>(
+      dlsym(RTLD_DEFAULT, "OH_NativeXComponent_GetMouseEventModifierKeyStates"));
+  if (get_extra_mouse && get_mouse_mods) {
+    void* extra_info = nullptr;
+    uint64_t mod_states = 0;
+    if (get_extra_mouse(component, &extra_info) ==
+            OH_NATIVEXCOMPONENT_RESULT_SUCCESS &&
+        extra_info &&
+        get_mouse_mods(extra_info, &mod_states) ==
+            OH_NATIVEXCOMPONENT_RESULT_SUCCESS) {
+      event.Set("modifierStates", static_cast<double>(mod_states));
+    }
+  }
   AddComponentEventTarget(*component_id, &event);
 
   std::string event_json;
@@ -943,8 +1134,92 @@ void NativeDispatchMouseEvent(OH_NativeXComponent* component, void* window) {
 }
 
 void NativeDispatchHoverEvent(OH_NativeXComponent* component, bool is_hover) {
-  (void)component;
-  (void)is_hover;
+  if (is_hover) {
+    return;
+  }
+  std::optional<std::string> component_id = ReadNativeComponentId(component);
+  if (!component_id) {
+    return;
+  }
+  HostPtr host = FindHost(*component_id);
+  if (!host) {
+    return;
+  }
+  base::DictValue event;
+  event.Set("action", 14);
+  event.Set("pointerType", "hover_exit");
+  event.Set("dispatchSource", "native");
+  event.Set("pointerId", 0);
+  event.Set("button", -1);
+  event.Set("x", 0.0);
+  event.Set("y", 0.0);
+  event.Set("physicalPixels", true);
+  AddComponentEventTarget(*component_id, &event);
+  std::string event_json;
+  if (base::JSONWriter::Write(event, &event_json)) {
+    host->DispatchPointerEvent(event_json);
+  }
+}
+
+void NativeDispatchAxisEvent(OH_NativeXComponent* component,
+                             ArkUI_UIInputEvent* axis_event,
+                             ArkUI_UIInputEvent_Type type) {
+  if (type != ARKUI_UIINPUTEVENT_TYPE_AXIS || !axis_event) {
+    return;
+  }
+  std::optional<std::string> component_id = ReadNativeComponentId(component);
+  if (!component_id) {
+    return;
+  }
+  HostPtr host = FindHost(*component_id);
+  if (!host) {
+    return;
+  }
+  using GetAxisActionFn = int32_t (*)(const ArkUI_UIInputEvent*);
+  using GetModKeysFn = int32_t (*)(const ArkUI_UIInputEvent*, uint64_t*);
+  static const auto get_axis_action = reinterpret_cast<GetAxisActionFn>(
+      dlsym(RTLD_DEFAULT, "OH_ArkUI_AxisEvent_GetAxisAction"));
+  static const auto get_ui_mods = reinterpret_cast<GetModKeysFn>(
+      dlsym(RTLD_DEFAULT, "OH_ArkUI_UIInputEvent_GetModifierKeyStates"));
+
+  const int32_t axis_action = get_axis_action ? get_axis_action(axis_event) : 2;
+  const float x = OH_ArkUI_PointerEvent_GetX(axis_event);
+  const float y = OH_ArkUI_PointerEvent_GetY(axis_event);
+  const float display_x = OH_ArkUI_PointerEvent_GetDisplayX(axis_event);
+  const float display_y = OH_ArkUI_PointerEvent_GetDisplayY(axis_event);
+  const double vert = OH_ArkUI_AxisEvent_GetVerticalAxisValue(axis_event);
+  const double horiz = OH_ArkUI_AxisEvent_GetHorizontalAxisValue(axis_event);
+  const double pinch = OH_ArkUI_AxisEvent_GetPinchAxisScaleValue(axis_event);
+  const int64_t timestamp = OH_ArkUI_UIInputEvent_GetEventTime(axis_event);
+
+  base::DictValue event;
+  event.Set("action", axis_action);
+  event.Set("axisAction", axis_action);
+  event.Set("pointerType", "wheel");
+  event.Set("dispatchSource", "native");
+  event.Set("pointerId", 0);
+  event.Set("button", 0);
+  event.Set("x", static_cast<double>(x));
+  event.Set("y", static_cast<double>(y));
+  event.Set("rootX", static_cast<double>(display_x));
+  event.Set("rootY", static_cast<double>(display_y));
+  event.Set("rootWindowRelative", false);
+  event.Set("physicalPixels", true);
+  event.Set("deltaX", -horiz);
+  event.Set("deltaY", -vert);
+  event.Set("pinchScale", pinch);
+  event.Set("timestamp", static_cast<double>(timestamp));
+  if (get_ui_mods) {
+    uint64_t mod_states = 0;
+    if (get_ui_mods(axis_event, &mod_states) == 0) {
+      event.Set("modifierStates", static_cast<double>(mod_states));
+    }
+  }
+  AddComponentEventTarget(*component_id, &event);
+  std::string event_json;
+  if (base::JSONWriter::Write(event, &event_json)) {
+    host->DispatchPointerEvent(event_json);
+  }
 }
 
 void NativeFocusEvent(OH_NativeXComponent* component, void* window) {
@@ -1001,6 +1276,13 @@ bool NativeDispatchKeyEvent(OH_NativeXComponent* component, void* window) {
   OH_NativeXComponent_GetKeyEventSourceType(key_event, &source_type);
   OH_NativeXComponent_GetKeyEventTimestamp(key_event, &timestamp);
 
+  using GetKeyModFn = int32_t (*)(OH_NativeXComponent_KeyEvent*, uint64_t*);
+  using GetKeyCapsFn = int32_t (*)(OH_NativeXComponent_KeyEvent*, bool*);
+  static const auto get_key_mods = reinterpret_cast<GetKeyModFn>(
+      dlsym(RTLD_DEFAULT, "OH_NativeXComponent_GetKeyEventModifierKeyStates"));
+  static const auto get_key_caps = reinterpret_cast<GetKeyCapsFn>(
+      dlsym(RTLD_DEFAULT, "OH_NativeXComponent_GetKeyEventCapsLockState"));
+
   base::DictValue event;
   event.Set("action", static_cast<int>(action));
   event.Set("keyCode", static_cast<int>(key_code));
@@ -1008,6 +1290,20 @@ bool NativeDispatchKeyEvent(OH_NativeXComponent* component, void* window) {
   event.Set("dispatchSource", "native");
   event.Set("sourceTool", static_cast<int>(source_type));
   event.Set("timestamp", static_cast<double>(timestamp));
+  if (get_key_mods) {
+    uint64_t mod_states = 0;
+    if (get_key_mods(key_event, &mod_states) ==
+        OH_NATIVEXCOMPONENT_RESULT_SUCCESS) {
+      event.Set("modifierStates", static_cast<double>(mod_states));
+    }
+  }
+  if (get_key_caps) {
+    bool caps_lock = false;
+    if (get_key_caps(key_event, &caps_lock) ==
+        OH_NATIVEXCOMPONENT_RESULT_SUCCESS) {
+      event.Set("capsLock", caps_lock);
+    }
+  }
 
   std::string event_json;
   if (!base::JSONWriter::Write(event, &event_json)) {
@@ -1098,6 +1394,17 @@ void RegisterNativeXComponentCallbacks(napi_env env, napi_value exports) {
         "AuraShell failed to enable the XComponent soft keyboard "
         "result=%{public}d",
         keyboard_result);
+  }
+
+  const int32_t axis_result = OH_NativeXComponent_RegisterUIInputEventCallback(
+      native_component, NativeDispatchAxisEvent, ARKUI_UIINPUTEVENT_TYPE_AXIS);
+  if (axis_result == OH_NATIVEXCOMPONENT_RESULT_SUCCESS) {
+    g_has_native_axis_callback.store(true, std::memory_order_relaxed);
+  } else {
+    WVLOG_W(
+        "AuraShell failed to register XComponent axis callback "
+        "result=%{public}d",
+        axis_result);
   }
 }
 
@@ -1331,6 +1638,9 @@ HostPtr EnsureHost(const std::string& component_id) {
                       std::make_shared<OhosAuraShellHost>(component_id))
              .first;
   }
+  if (g_has_native_axis_callback.load(std::memory_order_relaxed)) {
+    it->second->SetHasNativeAxisCallback(true);
+  }
   return it->second;
 }
 
@@ -1430,10 +1740,14 @@ napi_value OnSurfaceChanged(napi_env env, napi_callback_info info) {
   }
 
   const std::string component_id = ReadString(env, args[0]);
-  EnsureHost(component_id)
-      ->OnSurfaceChanged(ReadNumber(env, args[1]), ReadNumber(env, args[2]),
-                         ReadNumber(env, args[3]), ReadNumber(env, args[4]),
-                         ReadNumber(env, args[5]));
+  HostPtr host = IsAuxiliaryComponentId(component_id)
+                     ? FindHost(component_id)
+                     : EnsureHost(component_id);
+  if (host) {
+    host->OnSurfaceChanged(ReadNumber(env, args[1]), ReadNumber(env, args[2]),
+                           ReadNumber(env, args[3]), ReadNumber(env, args[4]),
+                           ReadNumber(env, args[5]));
+  }
   return MakeUndefined(env);
 }
 
@@ -1446,6 +1760,7 @@ napi_value OnSurfaceDestroyed(napi_env env, napi_callback_info info) {
   }
 
   const std::string component_id = ReadString(env, args[0]);
+  ohos_accessibility::UnregisterProvider(component_id, nullptr);
   if (HostPtr host = FindHost(component_id)) {
     host->OnSurfaceDestroyed();
   }
@@ -1461,7 +1776,12 @@ napi_value OnVisibilityChanged(napi_env env, napi_callback_info info) {
   }
 
   const std::string component_id = ReadString(env, args[0]);
-  EnsureHost(component_id)->OnVisibilityChanged(ReadBool(env, args[1]));
+  HostPtr host = IsAuxiliaryComponentId(component_id)
+                     ? FindHost(component_id)
+                     : EnsureHost(component_id);
+  if (host) {
+    host->OnVisibilityChanged(ReadBool(env, args[1]));
+  }
   return MakeUndefined(env);
 }
 
@@ -1518,7 +1838,12 @@ napi_value OnFocusChanged(napi_env env, napi_callback_info info) {
   }
 
   const std::string component_id = ReadString(env, args[0]);
-  EnsureHost(component_id)->OnFocusChanged(ReadBool(env, args[1]));
+  HostPtr host = IsAuxiliaryComponentId(component_id)
+                     ? FindHost(component_id)
+                     : EnsureHost(component_id);
+  if (host) {
+    host->OnFocusChanged(ReadBool(env, args[1]));
+  }
   return MakeUndefined(env);
 }
 
@@ -1532,7 +1857,12 @@ napi_value OnThemeFontChanged(napi_env env, napi_callback_info info) {
 
   const std::string component_id = ReadString(env, args[0]);
   const std::string font_id = ReadString(env, args[1]);
-  EnsureHost(component_id)->OnThemeFontChanged(font_id);
+  HostPtr host = IsAuxiliaryComponentId(component_id)
+                     ? FindHost(component_id)
+                     : EnsureHost(component_id);
+  if (host) {
+    host->OnThemeFontChanged(font_id);
+  }
   return MakeUndefined(env);
 }
 
@@ -1580,7 +1910,12 @@ napi_value DispatchPointerEvent(napi_env env, napi_callback_info info) {
 
   const std::string component_id = ReadString(env, args[0]);
   const std::string event_json = ReadString(env, args[1]);
-  EnsureHost(component_id)->DispatchPointerEvent(event_json);
+  HostPtr host = IsAuxiliaryComponentId(component_id)
+                     ? FindHost(component_id)
+                     : EnsureHost(component_id);
+  if (host) {
+    host->DispatchPointerEvent(event_json);
+  }
   return MakeUndefined(env);
 }
 
@@ -1594,8 +1929,10 @@ napi_value DispatchKeyEvent(napi_env env, napi_callback_info info) {
 
   const std::string component_id = ReadString(env, args[0]);
   const std::string event_json = ReadString(env, args[1]);
-  return MakeBoolean(env,
-                     EnsureHost(component_id)->DispatchKeyEvent(event_json));
+  HostPtr host = IsAuxiliaryComponentId(component_id)
+                     ? FindHost(component_id)
+                     : EnsureHost(component_id);
+  return MakeBoolean(env, host ? host->DispatchKeyEvent(event_json) : false);
 }
 
 napi_value Navigate(napi_env env, napi_callback_info info) {
@@ -1608,7 +1945,12 @@ napi_value Navigate(napi_env env, napi_callback_info info) {
 
   const std::string component_id = ReadString(env, args[0]);
   const std::string url = ReadString(env, args[1]);
-  EnsureHost(component_id)->Navigate(url);
+  HostPtr host = IsAuxiliaryComponentId(component_id)
+                     ? FindHost(component_id)
+                     : EnsureHost(component_id);
+  if (host) {
+    host->Navigate(url);
+  }
   return MakeUndefined(env);
 }
 
@@ -1797,6 +2139,14 @@ napi_value ExecuteBrowserCommand(napi_env env, napi_callback_info info) {
 
   const std::string component_id = ReadString(env, args[0]);
   const std::string command_json = ReadString(env, args[1]);
+  if (IsAuxiliaryComponentId(component_id)) {
+    HostPtr host = FindHost(component_id);
+    const bool accepted =
+        host ? host->ExecuteBrowserCommand(command_json)
+             : GetOhosChromeMainRunner().ExecuteBrowserCommand(component_id,
+                                                               command_json);
+    return MakeBoolean(env, accepted);
+  }
   return MakeBoolean(
       env, EnsureHost(component_id)->ExecuteBrowserCommand(command_json));
 }
@@ -1841,6 +2191,7 @@ napi_value Shutdown(napi_env env, napi_callback_info info) {
   }
 
   const std::string component_id = ReadString(env, args[0]);
+  ohos_accessibility::UnregisterProvider(component_id, nullptr);
   HostPtr host = TakeHost(component_id);
   if (host) {
     host->Shutdown();
@@ -1856,10 +2207,73 @@ napi_value Shutdown(napi_env env, napi_callback_info info) {
   return MakeUndefined(env);
 }
 
+napi_value A11yNoopCallback(napi_env env, napi_callback_info info) {
+  (void)info;
+  return MakeUndefined(env);
+}
+
+void CallJsA11yEvent(napi_env env,
+                     napi_value callback,
+                     void* context,
+                     void* data) {
+  (void)callback;
+  (void)context;
+  std::unique_ptr<base::OnceClosure> task(
+      static_cast<base::OnceClosure*>(data));
+  if (!env || !task || !*task) {
+    return;
+  }
+  std::move(*task).Run();
+}
+
+void EnsureA11yEventPoster(napi_env env) {
+  static std::mutex tsfn_mutex;
+  static napi_threadsafe_function g_a11y_tsfn = nullptr;
+  std::lock_guard<std::mutex> lock(tsfn_mutex);
+  if (g_a11y_tsfn) {
+    return;
+  }
+  napi_value noop_fn = nullptr;
+  if (napi_create_function(env, "A11yDispatch", NAPI_AUTO_LENGTH,
+                           A11yNoopCallback, nullptr, &noop_fn) != napi_ok ||
+      !noop_fn) {
+    return;
+  }
+  napi_value resource_name = nullptr;
+  napi_create_string_utf8(env, "ChromiumA11yEvent", NAPI_AUTO_LENGTH,
+                          &resource_name);
+  napi_threadsafe_function tsfn = nullptr;
+  if (napi_create_threadsafe_function(env, noop_fn, nullptr, resource_name, 0,
+                                      1, nullptr, nullptr, nullptr,
+                                      CallJsA11yEvent, &tsfn) != napi_ok ||
+      !tsfn) {
+    return;
+  }
+  napi_unref_threadsafe_function(env, tsfn);
+  g_a11y_tsfn = tsfn;
+  ohos_accessibility::SetArkUiEventPoster(base::BindRepeating(
+      [](base::OnceClosure task) {
+        napi_threadsafe_function fn = nullptr;
+        {
+          std::lock_guard<std::mutex> inner_lock(tsfn_mutex);
+          fn = g_a11y_tsfn;
+        }
+        if (!fn) {
+          return;
+        }
+        auto heap_task = std::make_unique<base::OnceClosure>(std::move(task));
+        if (napi_call_threadsafe_function(fn, heap_task.get(),
+                                          napi_tsfn_nonblocking) == napi_ok) {
+          heap_task.release();
+        }
+      }));
+}
+
 }  // namespace
 
 napi_value InitAuraShellNapi(napi_env env, napi_value exports) {
   RegisterNativeXComponentCallbacks(env, exports);
+  EnsureA11yEventPoster(env);
   napi_property_descriptor desc[] = {
       {"AttachOverlayContent", nullptr, AttachOverlayContent, nullptr, nullptr,
        nullptr, napi_default, nullptr},

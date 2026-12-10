@@ -201,6 +201,11 @@ void OhosAuraShellHost::OnThemeFontChanged(const std::string& font_id) {
   GetOhosChromeMainRunner().OnThemeFontChanged(font_id);
 }
 
+void OhosAuraShellHost::SetHasNativeAxisCallback(bool enabled) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  input_router_.SetHasNativeAxisCallback(enabled);
+}
+
 void OhosAuraShellHost::DispatchNativeTouchEvent(
     const OhosNativeTouchEvent& event) {
   std::lock_guard<std::recursive_mutex> lock(mutex_);

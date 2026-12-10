@@ -57,6 +57,12 @@ std::map<int, int>& PendingRestoredOpeners() {
   return *map;
 }
 
+void PruneExpiredOpenerEntries() {
+  std::erase_if(Openers(), [](const auto& entry) { return !entry.second; });
+  std::erase_if(RestoredByFormerId(),
+                [](const auto& entry) { return !entry.second; });
+}
+
 int SessionIdOf(content::WebContents* contents) {
   if (!contents) {
     return 0;
@@ -216,6 +222,7 @@ void NoteRestoredPageOpener(
   if (!id || !former_id.is_valid()) {
     return;
   }
+  PruneExpiredOpenerEntries();
   RestoredByFormerId()[former_id.id()] = restored->GetWeakPtr();
   auto stored = extra.find(kOhosOpenerSessionKey);
   int former_opener = 0;

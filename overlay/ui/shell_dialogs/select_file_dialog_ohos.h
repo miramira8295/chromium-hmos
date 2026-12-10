@@ -25,6 +25,7 @@ struct SHELL_DIALOGS_EXPORT OhosSelectFileDialogRequest {
   // whether it asked to capture rather than pick (the capture attribute).
   std::vector<std::string> accept_types;
   bool use_media_capture = false;
+  gfx::NativeWindow owning_window = nullptr;
 };
 
 using OhosSelectFileDialogRequestCallback =

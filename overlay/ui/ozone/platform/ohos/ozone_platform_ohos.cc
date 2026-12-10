@@ -71,7 +71,8 @@ class OzonePlatformOhos : public OzonePlatform {
     const bool expects_native_surface =
         anchored || properties.type == PlatformWindowType::kWindow;
     return std::make_unique<OhosPlatformWindow>(
-        delegate, properties.bounds, expects_native_surface, anchored);
+        delegate, properties.bounds, expects_native_surface, anchored,
+        properties.parent_widget);
   }
   bool IsWindowCompositingSupported() const override { return true; }
 

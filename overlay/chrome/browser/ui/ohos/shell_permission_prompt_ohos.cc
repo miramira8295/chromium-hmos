@@ -19,6 +19,7 @@
 #include "components/permissions/request_type.h"
 #include "content/public/browser/web_contents.h"
 #include "net/base/is_potentially_trustworthy.h"
+#include "ui/gfx/native_ui_types.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
@@ -85,10 +86,10 @@ std::map<int, ShellPermissionPrompt*>& PendingPrompts() {
 
 class ShellPermissionPrompt : public permissions::PermissionPrompt {
  public:
-  ShellPermissionPrompt(content::WebContents* web_contents,
+  ShellPermissionPrompt(gfx::AcceleratedWidget widget,
                         Delegate* delegate,
                         std::vector<std::string_view> permissions)
-      : web_contents_(web_contents),
+      : widget_(widget),
         delegate_(delegate),
         request_id_(++NextRequestId()) {
     PendingPrompts()[request_id_] = this;
@@ -112,8 +113,13 @@ class ShellPermissionPrompt : public permissions::PermissionPrompt {
                     url::Origin::Create(origin)));
     }
     event.Set("webPermissions", std::move(names));
-    DispatchAuraShellRuntimeEvent(web_contents_, std::move(event));
+    delivered_ = DispatchAuraShellRuntimeEventToWidget(widget_, std::move(event));
+    if (!delivered_) {
+      PendingPrompts().erase(request_id_);
+    }
   }
+
+  bool delivered() const { return delivered_; }
 
   ShellPermissionPrompt(const ShellPermissionPrompt&) = delete;
   ShellPermissionPrompt& operator=(const ShellPermissionPrompt&) = delete;
@@ -127,7 +133,7 @@ class ShellPermissionPrompt : public permissions::PermissionPrompt {
     base::DictValue event;
     event.Set("event", kCancelledEvent);
     event.Set("requestId", request_id_);
-    DispatchAuraShellRuntimeEvent(web_contents_, std::move(event));
+    DispatchAuraShellRuntimeEventToWidget(widget_, std::move(event));
   }
 
   // Answers the delegate and stops waiting. Destroys this object by way of
@@ -157,10 +163,9 @@ class ShellPermissionPrompt : public permissions::PermissionPrompt {
   // permissions::PermissionPrompt:
   bool UpdateAnchor() override { return true; }
   TabSwitchingBehavior GetTabSwitchingBehavior() override {
-    // The shell hangs its sheet on the window, not on the tab, and hides it
-    // with the tab. Keeping the prompt keeps the request and the sheet in
-    // step; destroying it would cancel a question the user can still see.
-    return TabSwitchingBehavior::kKeepPromptAlive;
+    // Destroy the modal sheet on tab switch while keeping the request pending
+    // so switching tabs never leaves Tab A's sheet floating over Tab B.
+    return TabSwitchingBehavior::kDestroyPromptButKeepRequestPending;
   }
   permissions::PermissionPromptDisposition GetPromptDisposition()
       const override {
@@ -181,9 +186,10 @@ class ShellPermissionPrompt : public permissions::PermissionPrompt {
   }
 
  private:
-  const raw_ptr<content::WebContents> web_contents_;
+  const gfx::AcceleratedWidget widget_;
   const raw_ptr<Delegate> delegate_;
   const int request_id_;
+  bool delivered_ = false;
 };
 
 }  // namespace
@@ -201,14 +207,23 @@ std::unique_ptr<permissions::PermissionPrompt> CreateShellPermissionPrompt(
   if (!web_contents || !delegate) {
     return nullptr;
   }
+  const gfx::AcceleratedWidget widget =
+      GetAuraShellWidgetForContents(web_contents);
+  if (widget == gfx::kNullAcceleratedWidget) {
+    return nullptr;
+  }
   std::vector<std::string_view> permissions = ShellPermissionNames(delegate);
   if (permissions.empty()) {
     // Something the shell has no sheet for. Chromium's own UI is a worse fit
     // here but it is a real one, and silence would leave the page waiting.
     return nullptr;
   }
-  return std::make_unique<ShellPermissionPrompt>(web_contents, delegate,
-                                                 std::move(permissions));
+  auto prompt = std::make_unique<ShellPermissionPrompt>(widget, delegate,
+                                                        std::move(permissions));
+  if (!prompt->delivered()) {
+    return nullptr;
+  }
+  return prompt;
 }
 
 void ResolveShellPermissionRequest(int request_id, std::string_view decision) {

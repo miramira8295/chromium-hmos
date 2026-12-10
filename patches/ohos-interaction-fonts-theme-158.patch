@@ -1,0 +1,369 @@
+diff --git a/chrome/browser/ui/prefs/prefs_tab_helper.cc b/chrome/browser/ui/prefs/prefs_tab_helper.cc
+index 8dfaad6..49a62bf 100644
+--- a/chrome/browser/ui/prefs/prefs_tab_helper.cc
++++ b/chrome/browser/ui/prefs/prefs_tab_helper.cc
+@@ -84,11 +84,15 @@ namespace {
+ 
+ #if BUILDFLAG(IS_OHOS)
+ constexpr char kHarmonyOsSansFamily[] = "HarmonyOS Sans";
++constexpr char kHarmonyOsSerifFamily[] = "Noto Serif";
+ constexpr char kHarmonyOsFixedFamily[] = "Noto Sans Mono";
+ constexpr char kHarmonyOsMathFamily[] = "Noto Sans Math";
+ 
+ std::string GetOhosDefaultFontFamily(const char* pref_name) {
+   const std::string_view name(pref_name);
++  if (name == prefs::kWebKitSerifFontFamily) {
++    return kHarmonyOsSerifFamily;
++  }
+   if (name == prefs::kWebKitFixedFontFamily) {
+     return kHarmonyOsFixedFamily;
+   }
+diff --git a/skia/ext/font_utils.cc b/skia/ext/font_utils.cc
+index 443c7bd..9054631 100644
+--- a/skia/ext/font_utils.cc
++++ b/skia/ext/font_utils.cc
+@@ -22,6 +22,8 @@
+ #include "base/files/file_util.h"
+ #include "base/logging.h"
+ #include "base/pickle.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
+ #include "base/strings/string_view_util.h"
+ #include "build/build_config.h"
+ #include "skia/ext/codec_utils.h"
+@@ -73,6 +75,8 @@
+ 
+ #if BUILDFLAG(IS_OHOS)
+ #include <dlfcn.h>
++#include <errno.h>
++#include <unistd.h>
+ #include <native_drawing/drawing_font_collection.h>
+ #include <native_drawing/drawing_text_typography.h>
+ 
+@@ -256,6 +260,7 @@ std::vector<sk_sp<SkData>> ReadOhosNativeThemeFontData(bool* bridge_available) {
+       OhosNativeSharedReference (*)(const OhosNativeTypeface*);
+   using GetDataFunction = const void* (*)(const OhosNativeData*);
+   using GetDataSizeFunction = size_t (*)(const OhosNativeData*);
++  using ReleaseSharedFunction = void (*)(void*);
+ 
+   auto get_global_collection = reinterpret_cast<GetGlobalCollectionFunction>(
+       ResolveOhosNativeSymbol(native_drawing, native_drawing,
+@@ -280,12 +285,34 @@ std::vector<sk_sp<SkData>> ReadOhosNativeThemeFontData(bool* bridge_available) {
+   auto get_data_size =
+       reinterpret_cast<GetDataSizeFunction>(ResolveOhosNativeSymbol(
+           graphics, native_drawing, "_ZNK4OHOS5Rosen7Drawing4Data7GetSizeEv"));
++  auto release_shared =
++      reinterpret_cast<ReleaseSharedFunction>(ResolveOhosNativeSymbol(
++          graphics, rosen_text,
++          "_ZNSt3__h19__shared_weak_count16__release_sharedEv"));
++  if (!release_shared) {
++    release_shared =
++        reinterpret_cast<ReleaseSharedFunction>(ResolveOhosNativeSymbol(
++            graphics, rosen_text,
++            "_ZNSt4__n119__shared_weak_count16__release_sharedEv"));
++  }
++  struct ScopedSharedRelease {
++    OhosNativeSharedReference* ref = nullptr;
++    ReleaseSharedFunction release = nullptr;
++    ~ScopedSharedRelease() {
++      if (ref && ref->control_block && release) {
++        release(ref->control_block);
++        ref->control_block = nullptr;
++        ref->instance = nullptr;
++      }
++    }
++  };
+ 
+   if (get_global_collection && get_font_manager && match_family_style &&
+       is_theme_typeface && serialize_typeface && get_data && get_data_size) {
+     OH_Drawing_FontCollection* collection = get_global_collection();
+     OhosNativeSharedReference font_manager =
+         collection ? get_font_manager(collection) : OhosNativeSharedReference();
++    ScopedSharedRelease font_manager_guard{&font_manager, release_shared};
+     if (font_manager.instance) {
+       *bridge_available = true;
+       const OhosNativeFontStyle normal_style;
+@@ -303,6 +330,7 @@ std::vector<sk_sp<SkData>> ReadOhosNativeThemeFontData(bool* bridge_available) {
+ 
+         OhosNativeSharedReference serialized =
+             serialize_typeface(native_typeface);
++        ScopedSharedRelease serialized_guard{&serialized, release_shared};
+         if (!serialized.instance) {
+           continue;
+         }
+@@ -419,8 +447,40 @@ std::vector<sk_sp<SkData>> ReadCachedOhosThemeFontData(
+   std::vector<sk_sp<SkData>> fonts;
+   const base::FilePath cache_path = GetOhosThemeFontCachePath();
+   std::string cache_bytes;
+-  if (cache_path.empty() || !base::ReadFileToString(cache_path, &cache_bytes) ||
+-      cache_bytes.size() > kMaxThemeFontCacheSize) {
++  bool loaded = !cache_path.empty() &&
++                base::ReadFileToString(cache_path, &cache_bytes);
++  if (!loaded) {
++    cache_bytes.clear();
++    if (const char* env_fd = getenv("OHOS_THEME_FONT_CACHE_FD")) {
++      int fd = -1;
++      if (base::StringToInt(env_fd, &fd) && fd >= 0) {
++        char buffer[32768];
++        off_t offset = 0;
++        while (cache_bytes.size() <= kMaxThemeFontCacheSize) {
++          const ssize_t n = pread(fd, buffer, sizeof(buffer), offset);
++          if (n == 0) {
++            loaded = !cache_bytes.empty();
++            break;
++          }
++          if (n < 0) {
++            if (errno == EINTR) {
++              continue;
++            }
++            cache_bytes.clear();
++            break;
++          }
++          if (cache_bytes.size() + static_cast<size_t>(n) >
++              kMaxThemeFontCacheSize) {
++            cache_bytes.clear();
++            break;
++          }
++          cache_bytes.append(buffer, static_cast<size_t>(n));
++          offset += n;
++        }
++      }
++    }
++  }
++  if (!loaded || cache_bytes.size() > kMaxThemeFontCacheSize) {
+     return fonts;
+   }
+ 
+@@ -500,11 +560,93 @@ class OhosFontManager final : public SkFontMgr {
+                   const std::vector<std::string>& emoji_files)
+       : theme_(std::move(theme)),
+         system_(std::move(system)),
+-        emoji_typefaces_(FindEmojiTypefaces(*system_, emoji_files)) {}
++        emoji_typefaces_(FindEmojiTypefaces(*system_, emoji_files)),
++        emoji_families_(BuildEmojiFamilies(*system_, emoji_typefaces_)) {}
+ 
+  private:
++  class EmojiStyleSet final : public SkFontStyleSet {
++   public:
++    explicit EmojiStyleSet(std::vector<sk_sp<SkTypeface>> typefaces)
++        : typefaces_(std::move(typefaces)) {}
++
++    int count() override { return static_cast<int>(typefaces_.size()); }
++
++    void getStyle(int index, SkFontStyle* style, SkString* name) override {
++      if (index < 0 || index >= count()) {
++        return;
++      }
++      if (style) {
++        *style = typefaces_[index]->fontStyle();
++      }
++      if (name) {
++        name->reset();
++      }
++    }
++
++    sk_sp<SkTypeface> createTypeface(int index) override {
++      if (index < 0 || index >= count()) {
++        return nullptr;
++      }
++      return typefaces_[index];
++    }
++
++    sk_sp<SkTypeface> matchStyle(const SkFontStyle& pattern) override {
++      return typefaces_.empty() ? nullptr : typefaces_.front();
++    }
++
++   private:
++    std::vector<sk_sp<SkTypeface>> typefaces_;
++  };
++
++  using EmojiFamilyEntry = std::pair<SkString, sk_sp<SkFontStyleSet>>;
++
++  static std::vector<EmojiFamilyEntry> BuildEmojiFamilies(
++      const SkFontMgr& system,
++      const std::vector<sk_sp<SkTypeface>>& typefaces) {
++    std::vector<EmojiFamilyEntry> entries;
++    std::vector<std::pair<SkString, std::vector<sk_sp<SkTypeface>>>> grouped;
++    for (const sk_sp<SkTypeface>& typeface : typefaces) {
++      SkString family_name;
++      typeface->getFamilyName(&family_name);
++      if (family_name.isEmpty()) {
++        family_name = "HMOS Color Emoji";
++      }
++      if (HasFontStyles(system.matchFamily(family_name.c_str()))) {
++        continue;
++      }
++      auto it = std::find_if(
++          grouped.begin(), grouped.end(),
++          [&](const auto& item) { return item.first == family_name; });
++      if (it == grouped.end()) {
++        grouped.push_back({family_name, {typeface}});
++      } else {
++        it->second.push_back(typeface);
++      }
++    }
++    for (auto& [name, list] : grouped) {
++      entries.emplace_back(
++          name, sk_make_sp<EmojiStyleSet>(std::move(list)));
++    }
++    return entries;
++  }
++
++  sk_sp<SkFontStyleSet> MatchEmojiFamily(const char family[]) const {
++    if (!family || !family[0]) {
++      return nullptr;
++    }
++    const std::string_view target(family);
++    for (const auto& [name, style_set] : emoji_families_) {
++      if (base::EqualsCaseInsensitiveASCII(
++              target, std::string_view(name.c_str(), name.size()))) {
++        return style_set;
++      }
++    }
++    return nullptr;
++  }
++
+   int onCountFamilies() const override {
+-    return theme_->countFamilies() + system_->countFamilies();
++    return theme_->countFamilies() + system_->countFamilies() +
++           static_cast<int>(emoji_families_.size());
+   }
+ 
+   void onGetFamilyName(int index, SkString* family_name) const override {
+@@ -513,13 +655,37 @@ class OhosFontManager final : public SkFontMgr {
+       theme_->getFamilyName(index, family_name);
+       return;
+     }
+-    system_->getFamilyName(index - theme_count, family_name);
++    const int system_index = index - theme_count;
++    const int system_count = system_->countFamilies();
++    if (system_index < system_count) {
++      system_->getFamilyName(system_index, family_name);
++      return;
++    }
++    const int emoji_index = system_index - system_count;
++    if (emoji_index >= 0 &&
++        emoji_index < static_cast<int>(emoji_families_.size())) {
++      *family_name = emoji_families_[emoji_index].first;
++      return;
++    }
++    family_name->reset();
+   }
+ 
+   sk_sp<SkFontStyleSet> onCreateStyleSet(int index) const override {
+     const int theme_count = theme_->countFamilies();
+-    return index < theme_count ? theme_->createStyleSet(index)
+-                               : system_->createStyleSet(index - theme_count);
++    if (index < theme_count) {
++      return theme_->createStyleSet(index);
++    }
++    const int system_index = index - theme_count;
++    const int system_count = system_->countFamilies();
++    if (system_index < system_count) {
++      return system_->createStyleSet(system_index);
++    }
++    const int emoji_index = system_index - system_count;
++    if (emoji_index >= 0 &&
++        emoji_index < static_cast<int>(emoji_families_.size())) {
++      return emoji_families_[emoji_index].second;
++    }
++    return nullptr;
+   }
+ 
+   sk_sp<SkFontStyleSet> onMatchFamily(const char family[]) const override {
+@@ -533,6 +699,9 @@ class OhosFontManager final : public SkFontMgr {
+       if (HasFontStyles(theme_styles)) {
+         return theme_styles;
+       }
++      if (sk_sp<SkFontStyleSet> emoji_styles = MatchEmojiFamily(family)) {
++        return emoji_styles;
++      }
+     }
+     return system_->matchFamily(family);
+   }
+@@ -545,10 +714,17 @@ class OhosFontManager final : public SkFontMgr {
+               theme_->matchFamilyStyle(nullptr, style)) {
+         return typeface;
+       }
+-    } else if (HasFontStyles(theme_->matchFamily(family))) {
+-      if (sk_sp<SkTypeface> typeface =
+-              theme_->matchFamilyStyle(family, style)) {
+-        return typeface;
++    } else {
++      if (HasFontStyles(theme_->matchFamily(family))) {
++        if (sk_sp<SkTypeface> typeface =
++                theme_->matchFamilyStyle(family, style)) {
++          return typeface;
++        }
++      }
++      if (sk_sp<SkFontStyleSet> emoji_styles = MatchEmojiFamily(family)) {
++        if (sk_sp<SkTypeface> typeface = emoji_styles->matchStyle(style)) {
++          return typeface;
++        }
+       }
+     }
+     return system_->matchFamilyStyle(family, style);
+@@ -589,8 +765,12 @@ class OhosFontManager final : public SkFontMgr {
+             nullptr, style, bcp47, bcp47_count, character)) {
+       return theme_typeface;
+     }
+-    return system_->matchFamilyStyleCharacter(family, style, bcp47, bcp47_count,
+-                                              character);
++    if (sk_sp<SkTypeface> system_typeface =
++            system_->matchFamilyStyleCharacter(family, style, bcp47,
++                                               bcp47_count, character)) {
++      return system_typeface;
++    }
++    return MatchEmoji(style, character);
+   }
+ 
+   sk_sp<SkTypeface> onMakeFromData(sk_sp<SkData> data,
+@@ -621,10 +801,17 @@ class OhosFontManager final : public SkFontMgr {
+               theme_->legacyMakeTypeface(nullptr, style)) {
+         return typeface;
+       }
+-    } else if (HasFontStyles(theme_->matchFamily(family))) {
+-      if (sk_sp<SkTypeface> typeface =
+-              theme_->legacyMakeTypeface(family, style)) {
+-        return typeface;
++    } else {
++      if (HasFontStyles(theme_->matchFamily(family))) {
++        if (sk_sp<SkTypeface> typeface =
++                theme_->legacyMakeTypeface(family, style)) {
++          return typeface;
++        }
++      }
++      if (sk_sp<SkFontStyleSet> emoji_styles = MatchEmojiFamily(family)) {
++        if (sk_sp<SkTypeface> typeface = emoji_styles->matchStyle(style)) {
++          return typeface;
++        }
+       }
+     }
+     return system_->legacyMakeTypeface(family, style);
+@@ -693,6 +880,7 @@ class OhosFontManager final : public SkFontMgr {
+   // The colour emoji fonts ("HMOS Color Emoji" on a phone), found once: the
+   // font list does not change.
+   const std::vector<sk_sp<SkTypeface>> emoji_typefaces_;
++  const std::vector<EmojiFamilyEntry> emoji_families_;
+ };
+ 
+ sk_sp<SkFontMgr> MakeOhosFontManager(
+@@ -743,10 +931,16 @@ sk_sp<SkFontMgr> MakeOhosFontManager(
+   for (const std::string& directory : config.directories) {
+     base::FileEnumerator files(base::FilePath(directory), /*recursive=*/false,
+                                base::FileEnumerator::FILES,
+-                               FILE_PATH_LITERAL("*Emoji*"));
++                               FILE_PATH_LITERAL("*"));
+     for (base::FilePath file = files.Next(); !file.empty();
+          file = files.Next()) {
+-      emoji_files.push_back(file.value());
++      const std::string base_lower =
++          base::ToLowerASCII(file.BaseName().value());
++      if (base_lower.find("emoji") != std::string::npos &&
++          (base_lower.ends_with(".ttf") || base_lower.ends_with(".otf") ||
++           base_lower.ends_with(".ttc"))) {
++        emoji_files.push_back(file.value());
++      }
+     }
+   }
+   sk_sp<SkFontMgr> theme_manager;

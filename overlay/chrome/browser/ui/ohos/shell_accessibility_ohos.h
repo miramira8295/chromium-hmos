@@ -1,6 +1,8 @@
 #ifndef CHROME_BROWSER_UI_OHOS_SHELL_ACCESSIBILITY_OHOS_H_
 #define CHROME_BROWSER_UI_OHOS_SHELL_ACCESSIBILITY_OHOS_H_
 
+#include <string>
+
 #include "ui/gfx/native_ui_types.h"
 
 namespace content {
@@ -11,6 +13,8 @@ namespace chrome::ohos {
 
 void UpdateShellAccessibility(gfx::AcceleratedWidget widget,
                               content::WebContents* contents);
+void NotifyShellAccessibilityQueried(const std::string& component_id);
+void SetShellAccessibilityEnabled(bool enabled);
 
 }
 

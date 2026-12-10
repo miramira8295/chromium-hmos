@@ -393,12 +393,10 @@ bool OhosChromeMainRunner::EnsureStarted(const AuraStartupConfig& config) {
         AURA_LOG_E("AuraShell process mode switch requires a cold app restart");
         return false;
       }
-      if (started_) {
-        chrome::ohos::UpdateAuraShellUiFamily(config.ui_family);
-        chrome::ohos::UpdateAuraShellColorScheme(config.color_scheme);
-        chrome::ohos::UpdateAuraShellPrintOutputDirectory(
-            config.print_output_dir);
-      }
+      chrome::ohos::UpdateAuraShellUiFamily(config.ui_family);
+      chrome::ohos::UpdateAuraShellColorScheme(config.color_scheme);
+      chrome::ohos::UpdateAuraShellPrintOutputDirectory(
+          config.print_output_dir);
       return true;
     }
 
@@ -539,7 +537,7 @@ bool OhosChromeMainRunner::ExecuteBrowserCommand(
 }
 
 void OhosChromeMainRunner::SetBrowserStateCallback(
-    base::RepeatingCallback<void(gfx::AcceleratedWidget, const std::string&)>
+    base::RepeatingCallback<bool(gfx::AcceleratedWidget, const std::string&)>
         callback) {
   chrome::ohos::SetAuraShellBrowserStateCallback(std::move(callback));
 }

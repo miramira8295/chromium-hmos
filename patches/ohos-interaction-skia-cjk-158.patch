@@ -1,0 +1,93 @@
+diff --git a/src/ports/SkFontMgr_custom.cpp b/src/ports/SkFontMgr_custom.cpp
+index 71e7e4d..c3d9919 100644
+--- a/src/ports/SkFontMgr_custom.cpp
++++ b/src/ports/SkFontMgr_custom.cpp
+@@ -192,20 +192,53 @@ __PAD_189__
+ 
+ namespace {
+ 
++char ascii_lower(char c) {
++    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
++}
++
++bool subtag_delimiter(char c) {
++    return c == '\0' || c == '-' || c == '_';
++}
++
++bool matches_lang_prefix(const char* tag, const char* lang2) {
++    return ascii_lower(tag[0]) == lang2[0] && ascii_lower(tag[1]) == lang2[1] &&
++           subtag_delimiter(tag[2]);
++}
++
++bool has_subtag_ci(const char* tag, const char* needle) {
++    const size_t nlen = strlen(needle);
++    for (const char* p = tag; *p; ++p) {
++        if (p != tag && *p != '-' && *p != '_') {
++            continue;
++        }
++        const char* s = (*p == '-' || *p == '_') ? p + 1 : p;
++        size_t i = 0;
++        while (i < nlen && ascii_lower(s[i]) == ascii_lower(needle[i])) {
++            ++i;
++        }
++        if (i == nlen && subtag_delimiter(s[i])) {
++            return true;
++        }
++    }
++    return false;
++}
++
+ // Family-name suffix of the CJK variant preferred for a BCP 47 language tag.
+ const char* cjk_family_suffix(const char* tag) {
+-    if (!tag) {
++    if (!tag || !tag[0] || !tag[1]) {
+         return nullptr;
+     }
+-    if (strncmp(tag, "zh", 2) == 0) {
+-        const bool traditional = strstr(tag, "Hant") || strstr(tag, "-TW") ||
+-                                 strstr(tag, "-HK") || strstr(tag, "-MO");
++    if (matches_lang_prefix(tag, "zh")) {
++        const bool traditional = has_subtag_ci(tag, "hant") ||
++                                 has_subtag_ci(tag, "tw") ||
++                                 has_subtag_ci(tag, "hk") ||
++                                 has_subtag_ci(tag, "mo");
+         return traditional ? " TC" : " SC";
+     }
+-    if (strncmp(tag, "ja", 2) == 0) {
++    if (matches_lang_prefix(tag, "ja")) {
+         return " JP";
+     }
+-    if (strncmp(tag, "ko", 2) == 0) {
++    if (matches_lang_prefix(tag, "ko")) {
+         return " KR";
+     }
+     return nullptr;
+@@ -253,14 +286,14 @@ sk_sp<SkTypeface> SkFontMgr_Custom::onMatchFamilyStyleCharacter(
+             }
+             if (sk_sp<SkTypeface> typeface =
+                         this->matchCharacterInFamily(family.get(), style, character)) {
+-                fLastFallbackFamily = family.get();
+                 return typeface;
+             }
+         }
+     }
+ 
+-    // Consecutive characters usually come from the same script.
+-    if (fLastFallbackFamily) {
++    // Only reuse the cached fallback when no BCP 47 locale tag was
++    // supplied so a CJK-tagged page cannot poison untagged tabs.
++    if (bcp47Count == 0 && fLastFallbackFamily) {
+         if (sk_sp<SkTypeface> typeface =
+                     this->matchCharacterInFamily(fLastFallbackFamily, style, character)) {
+             return typeface;
+@@ -270,7 +303,9 @@ sk_sp<SkTypeface> SkFontMgr_Custom::onMatchFamilyStyleCharacter(
+     for (const sk_sp<SkFontStyleSet_Custom>& family : fFamilies) {
+         if (sk_sp<SkTypeface> typeface =
+                     this->matchCharacterInFamily(family.get(), style, character)) {
+-            fLastFallbackFamily = family.get();
++            if (bcp47Count == 0) {
++                fLastFallbackFamily = family.get();
++            }
+             return typeface;
+         }
+     }

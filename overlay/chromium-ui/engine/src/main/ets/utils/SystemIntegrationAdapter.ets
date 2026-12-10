@@ -11,7 +11,8 @@ export type ChromiumSystemAction =
 export class SystemIntegrationAdapter {
   static async handle(
     context: common.UIAbilityContext,
-    action: ChromiumSystemAction
+    action: ChromiumSystemAction,
+    uiContext?: UIContext
   ): Promise<void> {
     switch (action) {
       case 'huaweiAccount':
@@ -24,7 +25,7 @@ export class SystemIntegrationAdapter {
         await SystemIntegrationAdapter.openDefaultBrowserSettings(context);
         return;
       case 'checkForUpdates':
-        await SystemIntegrationAdapter.checkForUpdates(context);
+        await SystemIntegrationAdapter.checkForUpdates(context, uiContext);
         return;
       case 'appSettings':
         await SystemIntegrationAdapter.openAppSettings(context);
@@ -92,14 +93,18 @@ export class SystemIntegrationAdapter {
     }
   }
 
-  private static async checkForUpdates(context: common.UIAbilityContext): Promise<void> {
+  private static async checkForUpdates(context: common.UIAbilityContext,
+    uiContext?: UIContext): Promise<void> {
     try {
       const result = await updateManager.checkAppUpdate(context);
       if (result.updateAvailable === updateManager.UpdateAvailableCode.LATER_VERSION_EXIST) {
-        AlertDialog.show({
+        if (!uiContext) {
+          await updateManager.showUpdateDialog(context);
+          return;
+        }
+        uiContext.showAlertDialog({
           title: '\u53d1\u73b0\u65b0\u7248\u672c',
-          message: '\u6709\u65b0\u7248\u672c\u66f4\u65b0\u4e86\uff0c\u8bf7\u524d\u5f80 AppGallery \u66f4\u65b0\u3002' +
-            'Chromium \u4e0d\u4f1a\u7ed5\u8fc7\u7cfb\u7edf\u6267\u884c\u6eda\u52a8\u66f4\u65b0\u3002',
+          message: '\u6709\u65b0\u7248\u672c\u66f4\u65b0\u4e86\uff0c\u8bf7\u524d\u5f80 AppGallery \u66f4\u65b0\u3002',
           primaryButton: {
             value: '\u524d\u5f80\u66f4\u65b0',
             action: (): void => {
@@ -116,7 +121,7 @@ export class SystemIntegrationAdapter {
         return;
       }
 
-      AlertDialog.show({
+      uiContext?.showAlertDialog({
         title: '\u5df2\u662f\u6700\u65b0\u7248\u672c',
         message: 'AppGallery \u6682\u672a\u53d1\u73b0\u53ef\u7528\u7684\u65b0\u7248\u672c\u3002',
         confirm: {
@@ -126,7 +131,7 @@ export class SystemIntegrationAdapter {
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      AlertDialog.show({
+      uiContext?.showAlertDialog({
         title: '\u6682\u65f6\u65e0\u6cd5\u68c0\u67e5\u66f4\u65b0',
         message: `\u65e0\u6cd5\u8fde\u63a5 AppGallery\uff1a${message}`,
         confirm: {

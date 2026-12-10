@@ -129,7 +129,15 @@ class SelectFileDialogOhos final : public SelectFileDialog {
     return request_id_ != 0;
   }
 
-  void ListenerDestroyed() override { listener_ = nullptr; }
+  void ListenerDestroyed() override {
+    listener_ = nullptr;
+    if (request_id_ != 0) {
+      OhosFileDialogState& state = GetOhosFileDialogState();
+      base::AutoLock lock(state.lock);
+      state.pending.erase(request_id_);
+      request_id_ = 0;
+    }
+  }
 
  private:
   ~SelectFileDialogOhos() override = default;
@@ -152,14 +160,22 @@ class SelectFileDialogOhos final : public SelectFileDialog {
     request.default_name = default_path.BaseName().value();
     request.suffix_filters = BuildSuffixFilters(file_types);
     request.file_type_index = file_type_index;
+    request.owning_window = owning_window;
 
     OhosSelectFileDialogRequestCallback callback;
     {
       OhosFileDialogState& state = GetOhosFileDialogState();
       base::AutoLock lock(state.lock);
+      if (request_id_ != 0) {
+        state.pending.erase(request_id_);
+      }
       request.request_id = state.next_request_id++;
-      request.accept_types.swap(state.next_accept_types);
-      request.use_media_capture = state.next_use_media_capture;
+      if (type == SELECT_OPEN_FILE || type == SELECT_OPEN_MULTI_FILE) {
+        request.accept_types.swap(state.next_accept_types);
+        request.use_media_capture = state.next_use_media_capture;
+      } else {
+        state.next_accept_types.clear();
+      }
       state.next_use_media_capture = false;
       request_id_ = request.request_id;
       state.pending.emplace(request.request_id, this);

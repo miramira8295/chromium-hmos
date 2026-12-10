@@ -57,6 +57,8 @@ export interface PointerEventPayload {
   rootWindowRelative?: boolean;
   deltaX: number;
   deltaY: number;
+  pinchScale?: number;
+  modifierStates?: number;
   timestamp: number;
 }
 
@@ -66,6 +68,7 @@ export interface KeyEventPayload {
   keyText: string;
   dispatchSource?: string;
   sourceTool: number;
+  modifierStates?: number;
   timestamp: number;
 }
 
@@ -844,7 +847,8 @@ export class NativeContext {
     onWindowAction: (action: string) => void,
     onBrowserState: (stateJson: string) => void,
     onAuxiliaryWindowState: (stateJson: string) => void,
-    resolveWindow?: () => window.Window | null
+    resolveWindow?: () => window.Window | null,
+    uiContext?: UIContext
   ): void {
     this.nativeContext = context;
     this.displayBrightnessBridge = new DisplayBrightnessBridge(context);
@@ -855,7 +859,7 @@ export class NativeContext {
     this.bluetoothBridge = new BluetoothBridge(abilityContext, this.xComponentId, context);
     this.usbBridge = new UsbBridge(this.xComponentId, context);
     this.systemServiceBridge = new SystemServiceBridge(this.xComponentId, context);
-    registerSystemServices(this.systemServiceBridge, abilityContext, resolveWindow);
+    registerSystemServices(this.systemServiceBridge, abilityContext, resolveWindow, uiContext);
     this.callVoid('Initialize', () => {
       this.nativeContext!.Initialize(this.xComponentId, JSON.stringify(config), this.onWindowAction);
       this.nativeContext!.SetBrowserEventCallback(this.xComponentId, this.onBrowserState);

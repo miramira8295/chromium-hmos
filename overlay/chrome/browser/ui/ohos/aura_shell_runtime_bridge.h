@@ -50,7 +50,7 @@ struct AuraShellWindowMetadata {
 };
 
 using AuraShellBrowserStateCallback =
-    base::RepeatingCallback<void(gfx::AcceleratedWidget widget,
+    base::RepeatingCallback<bool(gfx::AcceleratedWidget widget,
                                  const std::string& state_json)>;
 using AuraShellDefaultBrowserStateCallback =
     base::RepeatingCallback<void(std::optional<bool> is_default)>;
@@ -93,6 +93,8 @@ std::optional<bool> IsAuraShellPictureInPictureWindow(
     gfx::AcceleratedWidget widget);
 
 std::optional<bool> IsAuraShellWindowModal(gfx::AcceleratedWidget widget);
+gfx::AcceleratedWidget GetAuraShellWindowOwnerWidget(
+    gfx::AcceleratedWidget widget);
 std::optional<AuraShellWindowMetadata> GetAuraShellWindowMetadata(
     gfx::AcceleratedWidget widget);
 // Called once when the shell attaches a system window to a desktop web popup.
@@ -173,9 +175,14 @@ std::u16string AuraShellUiMenuLabel();
 void RequestAuraShellBrowserChrome(const std::string& mode);
 bool RequestAuraShellSystemPrint(content::WebContents* contents);
 std::string GetAuraShellComponentIdForContents(content::WebContents* contents);
+gfx::AcceleratedWidget GetAuraShellWidgetForContents(
+    content::WebContents* contents);
 // Sends `event` to the shell window hosting `widget`.
-void DispatchAuraShellRuntimeEventToWidget(gfx::AcceleratedWidget widget,
+bool DispatchAuraShellRuntimeEventToWidget(gfx::AcceleratedWidget widget,
                                            base::DictValue event);
+// Sends `event` to the currently active browser widget, falling back to the
+// default widget.
+bool DispatchAuraShellRuntimeEventToActiveWidget(base::DictValue event);
 // Sends a copy of `event` to every shell window showing `profile`.
 void DispatchAuraShellRuntimeEventToProfile(Profile* profile,
                                             const base::DictValue& event);

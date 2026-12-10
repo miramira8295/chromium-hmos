@@ -48,6 +48,9 @@ function normalizeLang(lang: string): string {
 export class TtsService implements SystemServiceHandler {
   private engine: textToSpeech.TextToSpeechEngine | null = null;
   private engineKey: string = '';
+  private creatingEngine: Promise<textToSpeech.TextToSpeechEngine> | null = null;
+  private stopGeneration: number = 0;
+  private disposed: boolean = false;
   private requestSerial: number = 0;
   // requestId -> utteranceId, so listener callbacks can name the utterance.
   private readonly utterances: Map<string, number> = new Map();
@@ -58,6 +61,21 @@ export class TtsService implements SystemServiceHandler {
     this.emit = emit;
   }
 
+  dispose(): void {
+    this.disposed = true;
+    this.stopGeneration++;
+    this.utterances.clear();
+    if (this.engine) {
+      try {
+        this.engine.shutdown();
+      } catch {
+      }
+      this.engine = null;
+      this.engineKey = '';
+    }
+    this.creatingEngine = null;
+  }
+
   handle(method: string, args: Record<string, Object>): Promise<Object | undefined> {
     switch (method) {
       case 'voices':
@@ -65,6 +83,7 @@ export class TtsService implements SystemServiceHandler {
       case 'speak':
         return this.speak(args);
       case 'stop':
+        this.stopGeneration++;
         this.engine?.stop();
         return Promise.resolve(undefined);
       case 'isSpeaking': {
@@ -80,7 +99,7 @@ export class TtsService implements SystemServiceHandler {
   private async voices(): Promise<Object> {
     let found: VoiceEntry[] = [];
     try {
-      const query: textToSpeech.VoiceQuery = { requestId: `voices-${Date.now()}`, online: 1 };
+      const query: textToSpeech.VoiceQuery = { requestId: `voices${Date.now()}`, online: 1 };
       const infos: textToSpeech.VoiceInfo[] = await textToSpeech.listVoices(query);
       found = infos
         .filter((info: textToSpeech.VoiceInfo): boolean =>
@@ -100,14 +119,24 @@ export class TtsService implements SystemServiceHandler {
   }
 
   private async speak(args: Record<string, Object>): Promise<Object | undefined> {
+    const generation = this.stopGeneration;
     const utteranceId = Number(args['utteranceId'] ?? 0);
     const text = String(args['text'] ?? '');
+    if (text.trim().length === 0) {
+      const data: Record<string, Object> = { 'utteranceId': utteranceId };
+      this.emit('start', data);
+      this.emit('end', data);
+      return undefined;
+    }
     const lang = normalizeLang(String(args['lang'] ?? ''));
     const person = args['person'] !== undefined ? Number(args['person']) :
       (lang === 'en-US' ? 8 : 13);
     const engine = await this.engineFor(lang, person);
+    if (this.disposed || generation !== this.stopGeneration) {
+      return undefined;
+    }
 
-    const requestId = `chromium-${utteranceId}-${++this.requestSerial}`;
+    const requestId = `chromium${utteranceId}n${++this.requestSerial}`;
     this.utterances.set(requestId, utteranceId);
     const extraParams: Record<string, Object> = {
       // Chromium queues utterances itself and sends the next one after "end";
@@ -118,19 +147,36 @@ export class TtsService implements SystemServiceHandler {
       'volume': clamp(Number(args['volume']), 0, 2, 1),
       'languageContext': lang
     };
+    const chunk = text.length > 9000 ? text.slice(0, 9000) : text;
     const params: textToSpeech.SpeakParams = { requestId: requestId, extraParams: extraParams };
-    engine.speak(text, params);
+    try {
+      engine.speak(chunk, params);
+    } catch (error) {
+      this.utterances.delete(requestId);
+      throw (error instanceof Error ? error : new Error(String(error)));
+    }
     return undefined;
   }
 
-  private engineFor(lang: string, person: number): Promise<textToSpeech.TextToSpeechEngine> {
+  private async engineFor(lang: string, person: number): Promise<textToSpeech.TextToSpeechEngine> {
+    while (this.creatingEngine) {
+      try {
+        await this.creatingEngine;
+      } catch {
+      }
+    }
     const key = `${lang}:${person}`;
     if (this.engine && this.engineKey === key) {
-      return Promise.resolve(this.engine);
+      return this.engine;
     }
     if (this.engine) {
-      this.engine.shutdown();
+      try {
+        this.engine.shutdown();
+      } catch {
+      }
       this.engine = null;
+      this.engineKey = '';
+      this.utterances.clear();
     }
     const params: textToSpeech.CreateEngineParams = {
       language: lang,
@@ -138,10 +184,18 @@ export class TtsService implements SystemServiceHandler {
       online: 1,
       extraParams: { 'style': 'interaction-broadcast', 'locate': 'CN', 'name': 'ChromiumTts' }
     };
-    return new Promise((resolve, reject) => {
+    const pending = new Promise<textToSpeech.TextToSpeechEngine>((resolve, reject) => {
       textToSpeech.createEngine(params, (err: BusinessError, engine: textToSpeech.TextToSpeechEngine) => {
         if (err) {
           reject(new Error(`createEngine failed: ${err.message} (code ${err.code})`));
+          return;
+        }
+        if (this.disposed) {
+          try {
+            engine.shutdown();
+          } catch {
+          }
+          reject(new Error('TTS service disposed'));
           return;
         }
         this.engine = engine;
@@ -150,6 +204,14 @@ export class TtsService implements SystemServiceHandler {
         resolve(engine);
       });
     });
+    this.creatingEngine = pending;
+    try {
+      return await pending;
+    } finally {
+      if (this.creatingEngine === pending) {
+        this.creatingEngine = null;
+      }
+    }
   }
 
   private listener(): textToSpeech.SpeakListener {

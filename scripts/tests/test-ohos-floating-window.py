@@ -33,14 +33,19 @@ def extract_function(source, signature):
 origin_method = extract_function(platform, 'void OhosPlatformWindow::OnNativeSurfaceBoundsChanged(')
 origin_stubs = r'''
 #include <cassert>
+#include <cmath>
+#include <optional>
 namespace gfx {
 struct Point {int x=0,y=0; bool operator!=(Point p)const{return x!=p.x||y!=p.y;}};
-struct Size {int width,height;};
+struct Size {int width,height; bool IsEmpty()const{return width<=0||height<=0;}};
 struct Rect {Point p; Size s; Rect(int x,int y,int w,int h):p{x,y},s{w,h}{}
  explicit Rect(Size v):p{},s(v){} bool IsEmpty()const{return s.width<=0||s.height<=0;}
  Point origin()const{return p;} Size size()const{return s;} void set_origin(Point v){p=v;}
 };
 }
+struct OhosDisplayMetrics {gfx::Size pixel_size{1080,2340}; float density=1.5f;};
+std::optional<OhosDisplayMetrics> GetOhosDisplayMetrics(){return OhosDisplayMetrics{};}
+void UpdateOhosDisplayMetrics(const gfx::Size&,float){}
 bool system_callback=false;
 bool HasOhosWindowActionCallback(int){return system_callback;}
 struct Adapter {gfx::Rect bounds{100,200,600,500};

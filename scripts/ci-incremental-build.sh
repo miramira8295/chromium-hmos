@@ -224,6 +224,10 @@ else
       apply_incremental_patch "${repo_root}/patches/ohos-device-sensors-geo-tz-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-device-usb-serial-158.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-device-drm-cdm-158.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-interaction-fonts-theme-158.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-interaction-skia-cjk-158.patch" \
+        "${src}/third_party/skia"
+      apply_incremental_patch "${repo_root}/patches/ohos-interaction-speech-158.patch"
     fi
     bash "${repo_root}/scripts/setup-adblock-rust.sh" || die "Rust toolchain setup failed"
   else

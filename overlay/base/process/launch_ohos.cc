@@ -305,6 +305,10 @@ Process LaunchProcessOhos(const std::vector<std::string>& argv,
     child_command_line.AppendSwitch(kOhosIsolatedRenderer);
     child_command_line.CopySwitchesFrom(*CommandLine::ForCurrentProcess(),
                                        {"ohos-trap-diagnostics"});
+  } else if (process_type == "renderer" &&
+             !child_command_line.HasSwitch("user-data-dir")) {
+    child_command_line.CopySwitchesFrom(*CommandLine::ForCurrentProcess(),
+                                       {"user-data-dir"});
   }
   std::string encoded_params;
   if (!EncodeOhosNativeChildParams(child_command_line.argv(), options,
@@ -407,6 +411,23 @@ Process LaunchProcessOhos(const std::vector<std::string>& argv,
       fd_names.emplace_back(kOhosRendererResourceNames[i]);
       fd_values.push_back(fd.get());
       resource_fds.push_back(std::move(fd));
+    }
+    const FilePath user_data_dir =
+        CommandLine::ForCurrentProcess()->GetSwitchValuePath("user-data-dir");
+    if (user_data_dir.IsAbsolute() && fd_values.size() < 16) {
+      const FilePath theme_cache =
+          user_data_dir.AppendASCII("ohos-theme-font.cache");
+      ScopedFD theme_fd(HANDLE_EINTR(
+          open(theme_cache.value().c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW)));
+      struct stat info = {};
+      constexpr off_t kMaxThemeFontCacheFileSize = 128 * 1024 * 1024;
+      if (theme_fd.is_valid() && fstat(theme_fd.get(), &info) == 0 &&
+          S_ISREG(info.st_mode) && info.st_size > 0 &&
+          info.st_size <= kMaxThemeFontCacheFileSize) {
+        fd_names.emplace_back(kOhosThemeFontCache);
+        fd_values.push_back(theme_fd.get());
+        resource_fds.push_back(std::move(theme_fd));
+      }
     }
   }
 

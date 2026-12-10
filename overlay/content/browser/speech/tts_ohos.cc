@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -74,17 +75,20 @@ class TtsPlatformImplOhos : public TtsPlatformImpl {
              const UtteranceContinuousParameters& params,
              base::OnceCallback<void(bool)> on_speak_finished) override {
     // Markup would be read aloud; strip it the way Android does.
+    const std::string effective_lang = !voice.lang.empty() ? voice.lang : lang;
     TtsController::GetInstance()->StripSSML(
         utterance,
         base::BindOnce(&TtsPlatformImplOhos::SpeakPlainText,
-                       weak_factory_.GetWeakPtr(), utterance_id, lang,
-                       voice.native_voice_identifier, params,
+                       weak_factory_.GetWeakPtr(), utterance_id, effective_lang,
+                       voice.native_voice_identifier, params, stop_generation_,
                        std::move(on_speak_finished)));
   }
 
   bool StopSpeaking() override {
     // TtsController reports the interruption itself.
+    ++stop_generation_;
     speaking_utterance_ = std::nullopt;
+    utterance_lengths_.clear();
     ohos_system_service::Call(kService, "stop", base::DictValue(),
                               base::DoNothing());
     return true;
@@ -162,8 +166,13 @@ class TtsPlatformImplOhos : public TtsPlatformImpl {
                       const std::string& lang,
                       const std::string& voice_identifier,
                       const UtteranceContinuousParameters& params,
+                      uint64_t generation,
                       base::OnceCallback<void(bool)> on_speak_finished,
                       const std::string& text) {
+    if (generation != stop_generation_) {
+      std::move(on_speak_finished).Run(false);
+      return;
+    }
     base::DictValue args;
     args.Set("utteranceId", utterance_id);
     args.Set("text", text);
@@ -177,7 +186,7 @@ class TtsPlatformImplOhos : public TtsPlatformImpl {
     args.Set("pitch", OrDefault(params.pitch));
     // Chromium's 1.0 is full volume; CoreSpeechKit's 1.0 is its normal level.
     args.Set("volume", OrDefault(params.volume));
-    utterance_length_ = static_cast<int>(text.size());
+    utterance_lengths_[utterance_id] = static_cast<int>(text.size());
     speaking_utterance_ = utterance_id;
     ohos_system_service::Call(
         kService, "speak", std::move(args),
@@ -190,6 +199,9 @@ class TtsPlatformImplOhos : public TtsPlatformImpl {
                              << reply.error;
                 if (self && self->speaking_utterance_ == utterance_id) {
                   self->speaking_utterance_ = std::nullopt;
+                }
+                if (self) {
+                  self->utterance_lengths_.erase(utterance_id);
                 }
               }
               std::move(done).Run(reply.ok);
@@ -211,12 +223,19 @@ class TtsPlatformImplOhos : public TtsPlatformImpl {
       if (speaking_utterance_ == *utterance_id) {
         speaking_utterance_ = std::nullopt;
       }
-      controller->OnTtsEvent(*utterance_id, TTS_EVENT_END, utterance_length_,
+      int length = 0;
+      if (auto it = utterance_lengths_.find(*utterance_id);
+          it != utterance_lengths_.end()) {
+        length = it->second;
+        utterance_lengths_.erase(it);
+      }
+      controller->OnTtsEvent(*utterance_id, TTS_EVENT_END, length,
                              0, std::string());
     } else if (event == "error") {
       if (speaking_utterance_ == *utterance_id) {
         speaking_utterance_ = std::nullopt;
       }
+      utterance_lengths_.erase(*utterance_id);
       const std::string* message = data.FindString("message");
       controller->OnTtsEvent(*utterance_id, TTS_EVENT_ERROR, -1, -1,
                              message ? *message : std::string());
@@ -227,7 +246,8 @@ class TtsPlatformImplOhos : public TtsPlatformImpl {
   bool initialized_ = false;
   std::vector<VoiceData> voices_;
   std::optional<int> speaking_utterance_;
-  int utterance_length_ = 0;
+  std::map<int, int> utterance_lengths_;
+  uint64_t stop_generation_ = 0;
   base::TimeDelta retry_delay_;
   base::OneShotTimer retry_timer_;
   std::unique_ptr<ohos_system_service::EventSubscription> events_;

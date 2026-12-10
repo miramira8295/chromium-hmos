@@ -118,8 +118,15 @@ export struct PictureInPictureSurface {
             this.send(this.restoring ? 'restore' : 'close');
           }
         } else if (state === PiPWindow.PiPState.ERROR) {
+          const notify = this.started && !this.disposed && !this.stopping;
+          this.started = false;
           this.systemWindowActive = false;
+          this.clearStateTimer();
+          this.release(controller);
           hilog.warn(0x0000, 'ChromiumPiP', 'system picture-in-picture lifecycle error');
+          if (notify) {
+            this.send('close');
+          }
         }
       });
       controller.on('controlEvent', (event: PiPWindow.ControlEventParam): void => {
@@ -134,17 +141,15 @@ export struct PictureInPictureSurface {
         }
       });
       await controller.startPiP();
-      if (this.pipController !== controller) {
+      if (this.disposed || this.pipController !== controller) {
+        await controller.stopPiP().catch(() => {});
+        this.release(controller);
         return;
       }
       this.started = true;
       this.systemWindowActive = true;
-      if (this.disposed) {
-        this.stop();
-      } else {
-        this.pollState();
-        this.stateTimer = setInterval((): void => { this.pollState(); }, 1000);
-      }
+      this.pollState();
+      this.stateTimer = setInterval((): void => { this.pollState(); }, 1000);
     } catch {
       hilog.warn(0x0000, 'ChromiumPiP', 'system picture-in-picture unavailable; using in-app window');
       this.systemWindowActive = false;
@@ -168,12 +173,12 @@ export struct PictureInPictureSurface {
     this.clearStateTimer();
     try {
       await controller.stopPiP();
-      this.started = false;
-      this.systemWindowActive = false;
-      this.release(controller);
     } catch {
       hilog.warn(0x0000, 'ChromiumPiP', 'system picture-in-picture stop failed');
     } finally {
+      this.started = false;
+      this.systemWindowActive = false;
+      this.release(controller);
       this.stopping = false;
     }
   }

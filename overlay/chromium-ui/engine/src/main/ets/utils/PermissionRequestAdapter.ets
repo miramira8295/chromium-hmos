@@ -72,6 +72,7 @@ export class PermissionRequestAdapter {
 
   private static locationWatcher:
     Callback<abilityAccessCtrl.PermissionStateChangeInfo> | undefined = undefined;
+  private static readonly locationListeners: Set<() => void> = new Set();
 
   /**
    * Follows the permission instead of sampling it. Chromium's copy is only as
@@ -79,9 +80,11 @@ export class PermissionRequestAdapter {
    * while a page is watching it -- nothing else in the shell would notice, and
    * the page would go on being told it may use it.
    *
-   * Idempotent: a repeated subscription with the same arguments throws 12100004.
+   * Supports multiple observers and only removes the OS listener once the last
+   * observer unsubscribes.
    */
   static observeLocation(onChange: () => void): void {
+    PermissionRequestAdapter.locationListeners.add(onChange);
     if (PermissionRequestAdapter.locationWatcher) {
       return;
     }
@@ -89,7 +92,14 @@ export class PermissionRequestAdapter {
       (info: abilityAccessCtrl.PermissionStateChangeInfo): void => {
         hilog.info(0x0000, 'OhosPerm', 'permission %{public}s changed: %{public}d',
           info.permissionName, info.change);
-        onChange();
+        for (const listener of Array.from(PermissionRequestAdapter.locationListeners)) {
+          try {
+            listener();
+          } catch (error) {
+            hilog.warn(0x0000, 'OhosPerm', 'permission observer threw: %{public}s',
+              String(error));
+          }
+        }
       };
     try {
       abilityAccessCtrl.createAtManager().on('selfPermissionStateChange',
@@ -103,7 +113,15 @@ export class PermissionRequestAdapter {
     }
   }
 
-  static stopObservingLocation(): void {
+  static stopObservingLocation(onChange?: () => void): void {
+    if (onChange) {
+      PermissionRequestAdapter.locationListeners.delete(onChange);
+    } else {
+      PermissionRequestAdapter.locationListeners.clear();
+    }
+    if (PermissionRequestAdapter.locationListeners.size > 0) {
+      return;
+    }
     const watcher = PermissionRequestAdapter.locationWatcher;
     if (!watcher) {
       return;

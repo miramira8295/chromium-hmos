@@ -28,9 +28,10 @@ namespace ui {
 OhosPlatformWindow::OhosPlatformWindow(PlatformWindowDelegate* delegate,
                                        const gfx::Rect& bounds,
                                        bool expects_native_surface,
-                                       bool anchored)
+                                       bool anchored,
+                                       gfx::AcceleratedWidget parent_widget)
     : StubWindow(delegate, false, bounds),
-      adapter_(bounds, expects_native_surface, anchored),
+      adapter_(bounds, expects_native_surface, anchored, parent_widget),
       anchored_(anchored) {
   SetWmMoveLoopHandler(this, this);
   SetWmMoveResizeHandler(this, this);

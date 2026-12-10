@@ -15,6 +15,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/json/string_escape.h"
+#include "base/scoped_observation.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
@@ -27,6 +28,7 @@
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host.h"
+#include "content/public/browser/render_widget_host_observer.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -323,6 +325,7 @@ void ReportPosition(content::WebContents* contents,
 class PagePositionWatcher
     : public content::WebContentsObserver,
       public content::RenderWidgetHost::InputEventObserver,
+      public content::RenderWidgetHostObserver,
       public content::WebContentsUserData<PagePositionWatcher> {
  public:
   ~PagePositionWatcher() override { StopWatchingInput(); }
@@ -453,6 +456,12 @@ class PagePositionWatcher
     StartWatchingInput();
   }
 
+  void RenderWidgetHostDestroyed(content::RenderWidgetHost* host) override {
+    if (watched_ == host) {
+      StopWatchingInput();
+    }
+  }
+
   void StartWatchingInput() {
     content::RenderWidgetHost* host = CurrentWidget();
     if (host == watched_) {
@@ -461,11 +470,13 @@ class PagePositionWatcher
     StopWatchingInput();
     if (host) {
       host->AddInputEventObserver(this);
+      rwh_observation_.Observe(host);
       watched_ = host;
     }
   }
 
   void StopWatchingInput() {
+    rwh_observation_.Reset();
     if (watched_) {
       watched_->RemoveInputEventObserver(this);
       watched_ = nullptr;
@@ -538,6 +549,9 @@ class PagePositionWatcher
   }
 
   raw_ptr<content::RenderWidgetHost> watched_ = nullptr;
+  base::ScopedObservation<content::RenderWidgetHost,
+                          content::RenderWidgetHostObserver>
+      rwh_observation_{this};
   base::OneShotTimer settle_timer_;
   base::OneShotTimer final_sample_;
   base::OneShotTimer restore_fallback_;

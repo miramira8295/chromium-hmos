@@ -10,7 +10,7 @@
 import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { SystemServiceBridge, SystemServiceEmitter, SystemServiceHandler,
-  SystemServiceHandlerFactory } from './SystemServiceBridge';
+  SystemServiceHandlerFactory, SystemServiceHostContext } from './SystemServiceBridge';
 import { BackgroundAudioService } from './BackgroundAudioService';
 import { MediaArtworkService } from './MediaArtworkService';
 import { FontScaleService } from './FontScaleService';
@@ -47,10 +47,16 @@ export function registerShellSystemService(service: string,
 
 export function registerSystemServices(bridge: SystemServiceBridge,
   context: common.UIAbilityContext,
-  resolveWindow?: () => window.Window | null): void {
+  resolveWindow?: () => window.Window | null,
+  uiContext?: UIContext): void {
+  const host: SystemServiceHostContext = {
+    context: context,
+    uiContext: uiContext,
+    resolveWindow: resolveWindow
+  };
   // The shell's first, so the engine's own overwrite them on a clash.
   shellServices.forEach((factory: SystemServiceHandlerFactory, name: string) => {
-    bridge.register(name, factory);
+    bridge.register(name, factory, host);
   });
   bridge.register('tts', (emit: SystemServiceEmitter): SystemServiceHandler => new TtsService(emit));
   bridge.register('notification',

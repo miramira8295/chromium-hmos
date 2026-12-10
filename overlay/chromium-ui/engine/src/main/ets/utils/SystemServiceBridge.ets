@@ -13,6 +13,8 @@
 // registered and for a handler that throws: Chromium holds a callback per
 // request and a missing reply is a Web API promise that never settles.
 
+import { common } from '@kit.AbilityKit';
+import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const DOMAIN: number = 0x0000;
@@ -39,7 +41,14 @@ export interface SystemServiceHandler {
   dispose?(): void;
 }
 
-export type SystemServiceHandlerFactory = (emit: SystemServiceEmitter) => SystemServiceHandler;
+export interface SystemServiceHostContext {
+  context: common.UIAbilityContext;
+  uiContext?: UIContext;
+  resolveWindow?: () => window.Window | null;
+}
+
+export type SystemServiceHandlerFactory =
+  (emit: SystemServiceEmitter, host?: SystemServiceHostContext) => SystemServiceHandler;
 
 interface SystemServiceReply {
   id: number;
@@ -75,7 +84,7 @@ export class SystemServiceBridge {
     }
   }
 
-  register(service: string, factory: SystemServiceHandlerFactory): void {
+  register(service: string, factory: SystemServiceHandlerFactory, host?: SystemServiceHostContext): void {
     if (this.disposed) {
       return;
     }
@@ -83,7 +92,7 @@ export class SystemServiceBridge {
       const message: SystemServiceEvent = { service: service, event: event, data: data };
       this.send(message);
     };
-    this.handlers.set(service, factory(emit));
+    this.handlers.set(service, factory(emit, host));
   }
 
   dispose(): void {

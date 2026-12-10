@@ -7,9 +7,15 @@
 
 #include "base/functional/bind.h"
 #include "base/logging.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/supports_user_data.h"
 #include "base/task/bind_post_task.h"
+#include "base/time/time.h"
+#include "base/timer/timer.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/ohos/aura_shell_runtime_bridge.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/ohos_accessibility/accessibility_provider_ohos.h"
 #include "content/public/browser/browser_accessibility_state.h"
 #include "content/public/browser/render_frame_host.h"
@@ -29,6 +35,8 @@ namespace chrome::ohos {
 namespace {
 
 constexpr char kModeKey[] = "ohos-web-accessibility";
+constexpr base::TimeDelta kRefreshDebounce = base::Milliseconds(80);
+bool g_accessibility_enabled = true;
 
 // A node's id across every accessibility tree in the browser. Asked through
 // the delegate interface, where it is public; BrowserAccessibility's own
@@ -61,7 +69,15 @@ class PageMode : public base::SupportsUserData::Data,
     owner_ = ++next_owner;
   }
 
-  void SetProvider(std::string component, uint64_t generation) {
+  ~PageMode() override {
+    refresh_timer_.Stop();
+    Clear();
+  }
+
+  void SetProvider(gfx::AcceleratedWidget widget,
+                   std::string component,
+                   uint64_t generation) {
+    widget_ = widget;
     if (component_ != component || generation_ != generation) Clear();
     component_ = std::move(component);
     generation_ = generation;
@@ -78,23 +94,49 @@ class PageMode : public base::SupportsUserData::Data,
   }
 
   void AccessibilityEventReceived(const ui::AXUpdatesAndEvents&) override {
-    dirty_ = true;
+    ScheduleRefresh();
   }
 
   void AccessibilityLocationChangesReceived(
       const ui::AXTreeID&, ui::AXLocationAndScrollUpdates&) override {
-    dirty_ = true;
+    ScheduleRefresh();
   }
 
-  void PrimaryMainFrameWasResized(bool) override { dirty_ = true; }
+  void PrimaryMainFrameWasResized(bool) override { ScheduleRefresh(); }
   void PrimaryPageChanged(content::Page&) override { Clear(); }
   void OnVisibilityChanged(content::Visibility visibility) override {
     dirty_ = true;
-    if (visibility != content::Visibility::VISIBLE) Clear();
+    if (visibility != content::Visibility::VISIBLE) {
+      refresh_timer_.Stop();
+      Clear();
+    } else {
+      ScheduleRefresh();
+    }
   }
-  void WebContentsDestroyed() override { Clear(); }
+  void WebContentsDestroyed() override {
+    refresh_timer_.Stop();
+    Clear();
+  }
 
  private:
+  void ScheduleRefresh() {
+    dirty_ = true;
+    if (!g_accessibility_enabled ||
+        widget_ == gfx::kNullAcceleratedWidget ||
+        !web_contents() || refresh_timer_.IsRunning()) {
+      return;
+    }
+    refresh_timer_.Start(
+        FROM_HERE, kRefreshDebounce,
+        base::BindOnce(&PageMode::RunRefresh, base::Unretained(this)));
+  }
+
+  void RunRefresh() {
+    if (widget_ != gfx::kNullAcceleratedWidget && web_contents()) {
+      UpdateShellAccessibility(widget_, web_contents());
+    }
+  }
+
   void Clear() {
     dirty_ = true;
     if (!component_.empty()) {
@@ -102,12 +144,14 @@ class PageMode : public base::SupportsUserData::Data,
     }
   }
 
+  gfx::AcceleratedWidget widget_ = gfx::kNullAcceleratedWidget;
   std::string component_;
   uint64_t generation_ = 0;
   uint64_t owner_ = 0;
   bool dirty_ = true;
   gfx::Rect bounds_;
   float density_ = 0.0f;
+  base::OneShotTimer refresh_timer_;
   std::unique_ptr<content::ScopedAccessibilityMode> mode_;
 };
 
@@ -186,6 +230,9 @@ void Perform(gfx::AcceleratedWidget widget,
 
 void UpdateShellAccessibility(gfx::AcceleratedWidget widget,
                               content::WebContents* contents) {
+  if (!g_accessibility_enabled) {
+    return;
+  }
   auto component = ui::GetOhosNativeSurfaceComponentIdForWidget(widget);
   if (!component) return;
   const uint64_t generation =
@@ -202,7 +249,7 @@ void UpdateShellAccessibility(gfx::AcceleratedWidget widget,
     contents->SetUserData(kModeKey, std::make_unique<PageMode>(contents));
   }
   auto* page_mode = static_cast<PageMode*>(contents->GetUserData(kModeKey));
-  page_mode->SetProvider(*component, generation);
+  page_mode->SetProvider(widget, *component, generation);
   page_mode->SetGeometry(surface->bounds, surface->density);
   if (!page_mode->TakeDirty()) return;
   snapshot.owner = page_mode->owner();
@@ -240,11 +287,13 @@ void UpdateShellAccessibility(gfx::AcceleratedWidget widget,
         ax::mojom::StringAttribute::kDescription);
     node.password = accessible->HasState(ax::mojom::State::kProtected);
     if (!node.password) {
-      node.value = accessible->GetStringAttribute(ax::mojom::StringAttribute::kValue);
+      node.value = base::UTF16ToUTF8(accessible->GetValueForControl());
     }
-    node.bounds = accessible->GetBoundsRect(ui::AXCoordinateSystem::kScreenPhysicalPixels,
-                                           ui::AXClippingBehavior::kUnclipped);
+    node.bounds = accessible->GetBoundsRect(
+        ui::AXCoordinateSystem::kScreenPhysicalPixels,
+        ui::AXClippingBehavior::kClipped);
     node.bounds.Offset(-surface->bounds.x(), -surface->bounds.y());
+    node.bounds.Intersect(gfx::Rect(surface->bounds.size()));
     node.visible = !accessible->HasState(ax::mojom::State::kInvisible) &&
                    !node.bounds.IsEmpty();
     const int restriction = accessible->GetIntAttribute(ax::mojom::IntAttribute::kRestriction);
@@ -286,6 +335,49 @@ void UpdateShellAccessibility(gfx::AcceleratedWidget widget,
           base::BindRepeating(&Perform, widget, *component, generation,
                               contents->GetWeakPtr(), tree,
                               std::move(targets))));
+}
+
+void NotifyShellAccessibilityQueried(const std::string& component_id) {
+  if (!g_accessibility_enabled) {
+    return;
+  }
+  const gfx::AcceleratedWidget widget =
+      ui::GetOhosAcceleratedWidgetForNativeSurface(component_id);
+  if (widget == gfx::kNullAcceleratedWidget) {
+    return;
+  }
+  content::WebContents* contents = GetAuraShellAccessibilityContents(widget);
+  if (contents) {
+    if (auto* page_mode =
+            static_cast<PageMode*>(contents->GetUserData(kModeKey))) {
+      page_mode->MarkDirty();
+    }
+  }
+  UpdateShellAccessibility(widget, contents);
+}
+
+void SetShellAccessibilityEnabled(bool enabled) {
+  if (g_accessibility_enabled == enabled) {
+    return;
+  }
+  g_accessibility_enabled = enabled;
+  if (!enabled) {
+    if (GlobalBrowserCollection* browsers =
+            GlobalBrowserCollection::GetInstance()) {
+      browsers->ForEach([](BrowserWindowInterface* browser) {
+        TabStripModel* tabs = browser ? browser->GetTabStripModel() : nullptr;
+        if (!tabs) {
+          return true;
+        }
+        for (int i = 0; i < tabs->count(); ++i) {
+          if (content::WebContents* contents = tabs->GetWebContentsAt(i)) {
+            contents->RemoveUserData(kModeKey);
+          }
+        }
+        return true;
+      });
+    }
+  }
 }
 
 }

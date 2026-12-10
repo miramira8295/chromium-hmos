@@ -34,6 +34,7 @@ inline constexpr char kOhosChrome100Pak[] = "ohos_pak100";
 inline constexpr char kOhosChrome200Pak[] = "ohos_pak200";
 inline constexpr char kOhosResourcesPak[] = "ohos_resources";
 inline constexpr char kOhosV8Snapshot[] = "ohos_v8";
+inline constexpr char kOhosThemeFontCache[] = "ohos_theme_font";
 inline constexpr const char* kOhosRendererResourceNames[] = {
     kOhosIcuData,      kOhosLocalePak,    kOhosChrome100Pak,
     kOhosChrome200Pak, kOhosResourcesPak, kOhosV8Snapshot};

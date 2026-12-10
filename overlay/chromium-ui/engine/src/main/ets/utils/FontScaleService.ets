@@ -27,7 +27,10 @@ const TAG: string = 'FontScale';
 
 const emitScales: Set<SystemServiceEmitter> = new Set();
 let currentScale: number = 1;
+let currentWeightScale: number = 1;
 let watching: boolean = false;
+let watchingContext: common.ApplicationContext | undefined = undefined;
+let callbackId: number = -1;
 
 function validScale(scale: number | undefined): number | undefined {
   return typeof scale === 'number' && isFinite(scale) && scale > 0 ? scale : undefined;
@@ -36,18 +39,31 @@ function validScale(scale: number | undefined): number | undefined {
 class FontScaleWatcher extends EnvironmentCallback {
   onConfigurationUpdated(config: Configuration): void {
     const scale = validScale(config.fontSizeScale);
-    if (scale === undefined || scale === currentScale) {
+    const weightScale = validScale(config.fontWeightScale);
+    const scaleChanged = scale !== undefined && scale !== currentScale;
+    const weightChanged = weightScale !== undefined && weightScale !== currentWeightScale;
+    if (!scaleChanged && !weightChanged) {
       return;
     }
-    currentScale = scale;
-    hilog.info(DOMAIN, TAG, 'system font scale %{public}f', scale);
-    const data: Record<string, Object> = { 'scale': scale };
-    emitScales.forEach((emitter: SystemServiceEmitter): void => {
+    if (scale !== undefined) {
+      currentScale = scale;
+    }
+    if (weightScale !== undefined) {
+      currentWeightScale = weightScale;
+    }
+    hilog.info(DOMAIN, TAG, 'system font scale %{public}f weight %{public}f',
+      currentScale, currentWeightScale);
+    const data: Record<string, Object> = {
+      'scale': currentScale,
+      'fontWeightScale': currentWeightScale,
+    };
+    const primary = emitScales.values().next().value as SystemServiceEmitter | undefined;
+    if (primary) {
       try {
-        emitter('scale', data);
+        primary('scale', data);
       } catch {
       }
-    });
+    }
   }
 
   onMemoryLevel(_level: AbilityConstant.MemoryLevel): void {
@@ -55,17 +71,22 @@ class FontScaleWatcher extends EnvironmentCallback {
 }
 
 export class FontScaleService implements SystemServiceHandler {
+  private readonly context: common.UIAbilityContext;
   private readonly emitter: SystemServiceEmitter;
 
   constructor(context: common.UIAbilityContext, emit: SystemServiceEmitter) {
+    this.context = context;
     this.emitter = emit;
     emitScales.add(emit);
+    currentScale = validScale(context.config.fontSizeScale) ?? currentScale;
+    currentWeightScale = validScale(context.config.fontWeightScale) ?? currentWeightScale;
     if (watching) {
       return;
     }
-    currentScale = validScale(context.config.fontSizeScale) ?? 1;
     try {
-      context.getApplicationContext().on('environment', new FontScaleWatcher());
+      const appContext = context.getApplicationContext();
+      callbackId = appContext.on('environment', new FontScaleWatcher());
+      watchingContext = appContext;
       watching = true;
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'cannot watch the font scale: %{public}s', String(error));
@@ -74,13 +95,27 @@ export class FontScaleService implements SystemServiceHandler {
 
   dispose(): void {
     emitScales.delete(this.emitter);
+    if (emitScales.size === 0 && watching && watchingContext && callbackId >= 0) {
+      try {
+        watchingContext.off('environment', callbackId);
+      } catch {
+      }
+      watching = false;
+      watchingContext = undefined;
+      callbackId = -1;
+    }
   }
 
   async handle(method: string, _args: Record<string, Object>): Promise<Object | undefined> {
     if (method !== 'get') {
       throw new Error(`fontscale has no method ${method}`);
     }
-    const result: Record<string, Object> = { 'scale': currentScale };
+    currentScale = validScale(this.context.config.fontSizeScale) ?? currentScale;
+    currentWeightScale = validScale(this.context.config.fontWeightScale) ?? currentWeightScale;
+    const result: Record<string, Object> = {
+      'scale': currentScale,
+      'fontWeightScale': currentWeightScale,
+    };
     return result;
   }
 }

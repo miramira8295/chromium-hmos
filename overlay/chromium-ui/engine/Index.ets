@@ -76,7 +76,8 @@ export {
 export {
   SystemServiceEmitter,
   SystemServiceHandler,
-  SystemServiceHandlerFactory
+  SystemServiceHandlerFactory,
+  SystemServiceHostContext
 } from './src/main/ets/utils/SystemServiceBridge';
 
 // A tap on a web notification relaunches the app with this want; the shell's

@@ -96,12 +96,13 @@ void OnImageDownloaded(base::WeakPtr<content::WebContents> contents,
     ReplyWithPath(contents, request_id, base::FilePath());
     return;
   }
+  static int sequence = 0;
   // Named after the moment rather than the URL: a site's filename is the
   // site's to choose, and this one becomes a path handed to another app.
   const base::FilePath path = dir.AppendASCII(
       "image-" +
       base::NumberToString(base::Time::Now().InMillisecondsSinceUnixEpoch()) +
-      ".png");
+      "-" + base::NumberToString(++sequence) + ".png");
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
       base::BindOnce(&WritePng, bitmaps.front(), path),

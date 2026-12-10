@@ -33,7 +33,7 @@ class OhosChromeMainRunner {
   bool ExecuteBrowserCommand(const std::string& component_id,
                              const std::string& command_json);
   void SetBrowserStateCallback(
-      base::RepeatingCallback<void(gfx::AcceleratedWidget, const std::string&)>
+      base::RepeatingCallback<bool(gfx::AcceleratedWidget, const std::string&)>
           callback);
   void SetVisible(const std::string& component_id, bool visible);
   void SetFocused(const std::string& component_id, bool focused);

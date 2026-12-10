@@ -51,6 +51,7 @@ struct OhosDisplayMetrics {
 
 struct OhosLogicalWindowState {
   gfx::AcceleratedWidget widget = gfx::kNullAcceleratedWidget;
+  gfx::AcceleratedWidget owner_widget = gfx::kNullAcceleratedWidget;
   gfx::Rect bounds;
   bool visible = false;
   bool auxiliary = false;
@@ -182,9 +183,11 @@ std::optional<OhosNativeSurface> GetPrimaryOhosNativeSurface();
 // Aura menus, bubbles, and popup widgets share the application's XComponent
 // compositor. They still need independent bounds and stacking state for input
 // routing even though they do not own an OHNativeWindow.
-void RegisterOhosLogicalWindow(gfx::AcceleratedWidget widget,
-                               const gfx::Rect& bounds,
-                               bool anchored = false);
+void RegisterOhosLogicalWindow(
+    gfx::AcceleratedWidget widget,
+    const gfx::Rect& bounds,
+    bool anchored = false,
+    gfx::AcceleratedWidget owner_widget = gfx::kNullAcceleratedWidget);
 void UnregisterOhosLogicalWindow(gfx::AcceleratedWidget widget);
 void UpdateOhosLogicalWindowBounds(gfx::AcceleratedWidget widget,
                                    const gfx::Rect& bounds);
@@ -266,6 +269,19 @@ std::vector<OhosGpuChildWidgetState> SnapshotOhosSurfacesForGpuChild();
 using OhosGpuContextLostCallback = base::RepeatingCallback<void(bool)>;
 void SetOhosGpuContextLostCallback(OhosGpuContextLostCallback callback);
 void NotifyOhosGpuContextLost(bool recovered);
+
+// Suppresses mirroring internal Chromium clipboard writes (such as IME-bridge
+// insertText) out to the HarmonyOS system pasteboard.
+class ScopedSuppressOhosClipboardSystemWrite {
+ public:
+  ScopedSuppressOhosClipboardSystemWrite();
+  ScopedSuppressOhosClipboardSystemWrite(
+      const ScopedSuppressOhosClipboardSystemWrite&) = delete;
+  ScopedSuppressOhosClipboardSystemWrite& operator=(
+      const ScopedSuppressOhosClipboardSystemWrite&) = delete;
+  ~ScopedSuppressOhosClipboardSystemWrite();
+};
+bool IsOhosClipboardSystemWriteSuppressed();
 
 }  // namespace ui
 

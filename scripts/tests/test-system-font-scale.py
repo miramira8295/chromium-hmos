@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-patch_path = ROOT / 'patches/migration-157/chromium.patch'
+patch_path = ROOT / 'patches/migration-158/chromium.patch'
 patch = patch_path.read_text()
 bridge = (ROOT / 'overlay/chrome/browser/ui/ohos/aura_shell_runtime_bridge.cc').read_text()
 
@@ -43,7 +43,7 @@ assert 'GetEffectiveDefaultZoomLevel' not in patch
 assert 'ChromeZoomLevelPrefs' not in bridge[bridge.index('class OhosSystemFontScaleWatcher'):bridge.index('// Watches every profile')]
 assert '!base::FeatureList::IsEnabled(kOhosFollowSystemFontSize)' in bridge
 assert 'float scale_ = 1.0f;' in bridge
-manifest = json.loads((ROOT / 'patches/migration-157/manifest.json').read_text())
+manifest = json.loads((ROOT / 'patches/migration-158/manifest.json').read_text())
 assert manifest['repositories'][0]['sha256'] == hashlib.sha256(patch_path.read_bytes()).hexdigest()
 assert manifest['repositories'][0]['bytes'] == len(patch_path.read_bytes())
 

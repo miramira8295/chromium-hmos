@@ -18,6 +18,7 @@
 #include "ohos_nweb/src/nweb_hilog.h"
 #include "ui/events/event.h"
 #include "ui/events/event_constants.h"
+#include "ui/events/gesture_event_details.h"
 #include "ui/events/keycodes/dom/dom_code.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/events/pointer_details.h"
@@ -179,6 +180,15 @@ ui::KeyboardCode ToKeyboardCode(int key_code) {
     return static_cast<ui::KeyboardCode>(ui::VKEY_A + key_code -
                                          ARKUI_KEYCODE_A);
   }
+  if (key_code >= ARKUI_KEYCODE_F1 && key_code <= ARKUI_KEYCODE_F12) {
+    return static_cast<ui::KeyboardCode>(ui::VKEY_F1 + key_code -
+                                         ARKUI_KEYCODE_F1);
+  }
+  if (key_code >= ARKUI_KEYCODE_NUMPAD_0 &&
+      key_code <= ARKUI_KEYCODE_NUMPAD_9) {
+    return static_cast<ui::KeyboardCode>(ui::VKEY_NUMPAD0 + key_code -
+                                         ARKUI_KEYCODE_NUMPAD_0);
+  }
 
   switch (key_code) {
     case ARKUI_KEYCODE_DPAD_UP:
@@ -191,6 +201,7 @@ ui::KeyboardCode ToKeyboardCode(int key_code) {
       return ui::VKEY_RIGHT;
     case ARKUI_KEYCODE_DPAD_CENTER:
     case ARKUI_KEYCODE_ENTER:
+    case ARKUI_KEYCODE_NUMPAD_ENTER:
       return ui::VKEY_RETURN;
     case ARKUI_KEYCODE_TAB:
       return ui::VKEY_TAB;
@@ -232,6 +243,34 @@ ui::KeyboardCode ToKeyboardCode(int key_code) {
       return ui::VKEY_CAPITAL;
     case ARKUI_KEYCODE_SCROLL_LOCK:
       return ui::VKEY_SCROLL;
+    case ARKUI_KEYCODE_NUM_LOCK:
+      return ui::VKEY_NUMLOCK;
+    case ARKUI_KEYCODE_NUMPAD_DIVIDE:
+      return ui::VKEY_DIVIDE;
+    case ARKUI_KEYCODE_NUMPAD_MULTIPLY:
+      return ui::VKEY_MULTIPLY;
+    case ARKUI_KEYCODE_NUMPAD_SUBTRACT:
+      return ui::VKEY_SUBTRACT;
+    case ARKUI_KEYCODE_NUMPAD_ADD:
+      return ui::VKEY_ADD;
+    case ARKUI_KEYCODE_NUMPAD_DOT:
+      return ui::VKEY_DECIMAL;
+    case ARKUI_KEYCODE_MENU:
+      return ui::VKEY_APPS;
+    case ARKUI_KEYCODE_SYSRQ:
+      return ui::VKEY_SNAPSHOT;
+    case ARKUI_KEYCODE_BREAK:
+      return ui::VKEY_PAUSE;
+    case 10:  // OHOS KEYCODE_MEDIA_PLAY_PAUSE
+    case ARKUI_KEYCODE_MEDIA_PLAY:
+    case ARKUI_KEYCODE_MEDIA_PAUSE:
+      return ui::VKEY_MEDIA_PLAY_PAUSE;
+    case 11:  // OHOS KEYCODE_MEDIA_STOP
+      return ui::VKEY_MEDIA_STOP;
+    case 12:  // OHOS KEYCODE_MEDIA_NEXT
+      return ui::VKEY_MEDIA_NEXT_TRACK;
+    case 13:  // OHOS KEYCODE_MEDIA_PREVIOUS
+      return ui::VKEY_MEDIA_PREV_TRACK;
     case ARKUI_KEYCODE_VOLUME_UP:
       return ui::VKEY_VOLUME_UP;
     case ARKUI_KEYCODE_VOLUME_DOWN:
@@ -247,6 +286,7 @@ ui::KeyboardCode ToKeyboardCode(int key_code) {
       return ui::VKEY_OEM_MINUS;
     case ARKUI_KEYCODE_EQUALS:
     case ARKUI_KEYCODE_PLUS:
+    case ARKUI_KEYCODE_NUMPAD_EQUALS:
       return ui::VKEY_OEM_PLUS;
     case ARKUI_KEYCODE_SEMICOLON:
       return ui::VKEY_OEM_1;
@@ -265,6 +305,48 @@ ui::KeyboardCode ToKeyboardCode(int key_code) {
     default:
       return ui::VKEY_UNKNOWN;
   }
+}
+
+bool IsSystemHardwareKey(int raw_key_code) {
+  switch (raw_key_code) {
+    case 1:  // OHOS KEYCODE_HOME
+    case ARKUI_KEYCODE_VOLUME_UP:
+    case ARKUI_KEYCODE_VOLUME_DOWN:
+    case ARKUI_KEYCODE_POWER:
+    case ARKUI_KEYCODE_VOLUME_MUTE:
+    case ARKUI_KEYCODE_MUTE:
+    case ARKUI_KEYCODE_BRIGHTNESS_UP:
+    case ARKUI_KEYCODE_BRIGHTNESS_DOWN:
+      return true;
+    default:
+      return false;
+  }
+}
+
+ui::EventPointerType ToTouchPointerType(int tool_type) {
+  switch (tool_type) {
+    case 2:  // OH_NATIVEXCOMPONENT_TOOL_TYPE_PEN
+    case 5:  // OH_NATIVEXCOMPONENT_TOOL_TYPE_PENCIL
+      return ui::EventPointerType::kPen;
+    case 3:  // OH_NATIVEXCOMPONENT_TOOL_TYPE_RUBBER
+      return ui::EventPointerType::kEraser;
+    default:
+      return ui::EventPointerType::kTouch;
+  }
+}
+
+int ApplyOsModifierMask(int flags, uint64_t mod_mask) {
+  flags &= ~(ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN | ui::EF_ALT_DOWN);
+  if (mod_mask & (1ull << 0)) {
+    flags |= ui::EF_CONTROL_DOWN;
+  }
+  if (mod_mask & (1ull << 1)) {
+    flags |= ui::EF_SHIFT_DOWN;
+  }
+  if (mod_mask & (1ull << 2)) {
+    flags |= ui::EF_ALT_DOWN;
+  }
+  return flags;
 }
 
 int ModifierFlagForKey(ui::KeyboardCode key_code) {
@@ -303,6 +385,8 @@ void OhosAuraInputRouter::SetFocused(bool focused) {
 void OhosAuraInputRouter::ResetPointerState() {
   event_flags_ = 0;
   mouse_button_flags_ = 0;
+  pinch_active_ = false;
+  last_pinch_scale_ = 1.0;
   last_pointer_type_.clear();
   last_pointer_dispatch_source_.clear();
   last_pointer_action_ = -1;
@@ -415,7 +499,12 @@ bool OhosAuraInputRouter::IsDuplicatePointerEvent(
 bool OhosAuraInputRouter::IsDuplicateKeyEvent(
     const std::string& dispatch_source,
     int action,
-    int key_code) {
+    int key_code,
+    bool has_text,
+    bool* recovered_text) {
+  if (recovered_text) {
+    *recovered_text = false;
+  }
   const base::TimeTicks now = base::TimeTicks::Now();
   while (!recent_key_events_.empty() && now - recent_key_events_.front().time >
                                             kCrossSourceDuplicateEventWindow) {
@@ -433,18 +522,26 @@ bool OhosAuraInputRouter::IsDuplicateKeyEvent(
       }
       record->matched = true;
       duplicate = true;
+      if (recovered_text && has_text && !record->had_text) {
+        *recovered_text = true;
+      }
       break;
     }
     recent_key_events_.push_back({.dispatch_source = dispatch_source,
                                   .action = action,
                                   .key_code = key_code,
                                   .time = now,
-                                  .matched = duplicate});
+                                  .matched = duplicate,
+                                  .had_text = has_text});
   }
   if (duplicate) {
     ++suppressed_key_events_;
   }
   return duplicate;
+}
+
+void OhosAuraInputRouter::SetHasNativeAxisCallback(bool enabled) {
+  has_native_axis_callback_ = enabled;
 }
 
 void OhosAuraInputRouter::DispatchNativeTouchEvent(
@@ -465,18 +562,29 @@ void OhosAuraInputRouter::DispatchNativeTouchEvent(
   }
 
   const gfx::PointF location(event.x, event.y);
-  const gfx::PointF root_location(event.root_x, event.root_y);
+  gfx::PointF root_location(event.root_x, event.root_y);
+  if (event.root_window_relative) {
+    if (const std::optional<ui::OhosNativeSurface> surface =
+            ResolvePointerSurface(component_id_)) {
+      root_location.Offset(surface->bounds.x(), surface->bounds.y());
+    }
+  }
   ui::UpdateOhosCursorScreenPoint(gfx::ToRoundedPoint(root_location));
   last_pointer_root_x_ = root_location.x();
   last_pointer_root_y_ = root_location.y();
   last_touch_timestamp_ = ToTouchTimestamp(event.timestamp_ns);
+  ui::PointerDetails details(
+      ToTouchPointerType(event.tool_type), event.pointer_id,
+      kDefaultTouchRadiusDip, kDefaultTouchRadiusDip,
+      event.force > 0.0f ? event.force : kDefaultTouchForce);
+  details.tilt_x = event.tilt_x;
+  details.tilt_y = event.tilt_y;
   auto touch_event = std::make_unique<ui::TouchEvent>(
-      *event_type, location, root_location, last_touch_timestamp_,
-      ui::PointerDetails(ui::EventPointerType::kTouch, event.pointer_id,
-                         kDefaultTouchRadiusDip, kDefaultTouchRadiusDip,
-                         kDefaultTouchForce));
-  if (!ui::OhosEventSource::PostEvent(std::move(touch_event),
-                                      event.target_widget)) {
+      *event_type, location, root_location, last_touch_timestamp_, details);
+  const gfx::AcceleratedWidget target_widget =
+      event.target_widget != gfx::kNullAcceleratedWidget ? event.target_widget
+                                                         : GetBoundWidget();
+  if (!ui::OhosEventSource::PostEvent(std::move(touch_event), target_widget)) {
     WVLOG_W(
         "Aura input router could not post native touch event action=%{public}d "
         "id=%{public}d",
@@ -505,13 +613,21 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
       event->FindString("dispatchSource");
   const std::string dispatch_source =
       dispatch_source_value ? *dispatch_source_value : "unknown";
+  if (has_native_axis_callback_ && *pointer_type == "wheel" &&
+      dispatch_source == "arkui") {
+    return;
+  }
   const bool physical_pixels =
       event->FindBool("physicalPixels").value_or(false);
   const int target_widget_value = event->FindInt("targetWidget").value_or(0);
   const gfx::AcceleratedWidget target_widget =
       target_widget_value > 0
           ? static_cast<gfx::AcceleratedWidget>(target_widget_value)
-          : gfx::kNullAcceleratedWidget;
+          : GetBoundWidget();
+  if (std::optional<double> mod_states = FindNumber(*event, "modifierStates")) {
+    event_flags_ =
+        ApplyOsModifierMask(event_flags_, static_cast<uint64_t>(*mod_states));
+  }
   const std::optional<ui::OhosNativeSurface> pointer_surface =
       ResolvePointerSurface(component_id_);
   const float density = ResolvePointerDensity(pointer_surface);
@@ -567,6 +683,49 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
   }
 
   if (*pointer_type == "wheel") {
+    const int axis_action = event->FindInt("axisAction").value_or(0);
+    const double pinch_scale = FindNumber(*event, "pinchScale").value_or(0.0);
+    const base::TimeTicks now = base::TimeTicks::Now();
+    if (pinch_scale > 0.0 ||
+        (pinch_active_ && (axis_action == 3 || axis_action == 4))) {
+      ui::UpdateOhosCursorScreenPoint(gfx::ToRoundedPoint(root_location));
+      if (!pinch_active_ || axis_action == 1) {
+        ui::GestureEventDetails begin_details(ui::EventType::kGesturePinchBegin);
+        begin_details.set_device_type(ui::GestureDeviceType::DEVICE_TOUCHPAD);
+        auto begin_event = std::make_unique<ui::GestureEvent>(
+            location.x(), location.y(), event_flags_, now, begin_details);
+        begin_event->set_root_location_f(root_location);
+        ui::OhosEventSource::PostEvent(std::move(begin_event), target_widget);
+        pinch_active_ = true;
+        last_pinch_scale_ = pinch_scale > 0.0 ? pinch_scale : 1.0;
+      }
+      if (axis_action == 3 || axis_action == 4) {
+        ui::GestureEventDetails end_details(ui::EventType::kGesturePinchEnd);
+        end_details.set_device_type(ui::GestureDeviceType::DEVICE_TOUCHPAD);
+        auto end_event = std::make_unique<ui::GestureEvent>(
+            location.x(), location.y(), event_flags_, now, end_details);
+        end_event->set_root_location_f(root_location);
+        ui::OhosEventSource::PostEvent(std::move(end_event), target_widget);
+        pinch_active_ = false;
+        last_pinch_scale_ = 1.0;
+      } else if (pinch_scale > 0.0 && axis_action != 1) {
+        const float step =
+            last_pinch_scale_ > 0.0
+                ? static_cast<float>(pinch_scale / last_pinch_scale_)
+                : 1.0f;
+        last_pinch_scale_ = pinch_scale;
+        ui::GestureEventDetails update_details(
+            ui::EventType::kGesturePinchUpdate);
+        update_details.set_device_type(ui::GestureDeviceType::DEVICE_TOUCHPAD);
+        update_details.set_scale(step);
+        auto update_event = std::make_unique<ui::GestureEvent>(
+            location.x(), location.y(), event_flags_, now, update_details);
+        update_event->set_root_location_f(root_location);
+        ui::OhosEventSource::PostEvent(std::move(update_event), target_widget);
+      }
+      return;
+    }
+
     std::optional<double> delta_x = FindNumber(*event, "deltaX");
     std::optional<double> delta_y = FindNumber(*event, "deltaY");
     if (!delta_x || !delta_y || (*delta_x == 0 && *delta_y == 0)) {
@@ -576,8 +735,17 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
     ui::OhosEventSource::PostEvent(
         std::make_unique<ui::MouseWheelEvent>(
             gfx::Vector2d(ToWheelOffset(*delta_x), ToWheelOffset(*delta_y)),
-            location, root_location, base::TimeTicks::Now(),
+            location, root_location, now,
             event_flags_ | mouse_button_flags_, 0),
+        target_widget);
+    return;
+  }
+
+  if (*pointer_type == "hover_exit") {
+    ui::OhosEventSource::PostEvent(
+        std::make_unique<ui::MouseEvent>(
+            ui::EventType::kMouseExited, location, root_location,
+            base::TimeTicks::Now(), event_flags_ | mouse_button_flags_, 0),
         target_widget);
     return;
   }
@@ -654,11 +822,40 @@ bool OhosAuraInputRouter::DispatchKeyEvent(const std::string& event_json) {
     WVLOG_W("Aura input router rejected incomplete key event");
     return false;
   }
+  if (*action != ARKUI_KEY_EVENT_DOWN && *action != ARKUI_KEY_EVENT_UP) {
+    return false;
+  }
+  if (IsSystemHardwareKey(*raw_key_code)) {
+    return false;
+  }
+  const std::string* key_text = event->FindString("keyText");
+  const std::u16string text =
+      key_text ? base::UTF8ToUTF16(*key_text) : std::u16string();
+  const ui::KeyboardCode key_code = ToKeyboardCode(*raw_key_code);
+  const bool has_composed_text = key_code == ui::VKEY_UNKNOWN && key_text &&
+                                 !key_text->empty() &&
+                                 key_text->rfind("KEYCODE_", 0) != 0;
   const std::string* dispatch_source_value =
       event->FindString("dispatchSource");
   const std::string dispatch_source =
       dispatch_source_value ? *dispatch_source_value : "unknown";
-  if (IsDuplicateKeyEvent(dispatch_source, *action, *raw_key_code)) {
+  bool recovered_text = false;
+  const bool is_dup =
+      IsDuplicateKeyEvent(dispatch_source, *action, *raw_key_code,
+                          has_composed_text, &recovered_text);
+  const bool pressed = *action == ARKUI_KEY_EVENT_DOWN;
+  if (is_dup) {
+    if (recovered_text && pressed && !text.empty() &&
+        !(event_flags_ &
+          (ui::EF_CONTROL_DOWN | ui::EF_ALT_DOWN | ui::EF_COMMAND_DOWN))) {
+      const gfx::AcceleratedWidget target = GetBoundWidget();
+      for (char16_t character : text) {
+        ui::OhosEventSource::PostEvent(
+            std::make_unique<ui::KeyEvent>(ui::KeyEvent::FromCharacter(
+                character, key_code, ui::DomCode::NONE, event_flags_)),
+            target);
+      }
+    }
     return true;
   }
   if (!focused_) {
@@ -666,16 +863,30 @@ bool OhosAuraInputRouter::DispatchKeyEvent(const std::string& event_json) {
     focused_ = true;
   }
 
-  const bool pressed = *action == ARKUI_KEY_EVENT_DOWN;
-  const ui::KeyboardCode key_code = ToKeyboardCode(*raw_key_code);
-  const int modifier_flag = ModifierFlagForKey(key_code);
-  if (pressed && key_code == ui::VKEY_CAPITAL) {
-    event_flags_ ^= ui::EF_CAPS_LOCK_ON;
-  }
-  if (pressed) {
-    event_flags_ |= modifier_flag;
+  std::optional<double> mod_states = FindNumber(*event, "modifierStates");
+  std::optional<bool> caps_lock = event->FindBool("capsLock");
+  if (mod_states) {
+    event_flags_ =
+        ApplyOsModifierMask(event_flags_, static_cast<uint64_t>(*mod_states));
+    if (pressed) {
+      event_flags_ |= ModifierFlagForKey(key_code);
+    }
   } else {
-    event_flags_ &= ~modifier_flag;
+    const int modifier_flag = ModifierFlagForKey(key_code);
+    if (pressed) {
+      event_flags_ |= modifier_flag;
+    } else {
+      event_flags_ &= ~modifier_flag;
+    }
+  }
+  if (caps_lock) {
+    if (*caps_lock) {
+      event_flags_ |= ui::EF_CAPS_LOCK_ON;
+    } else {
+      event_flags_ &= ~ui::EF_CAPS_LOCK_ON;
+    }
+  } else if (pressed && key_code == ui::VKEY_CAPITAL) {
+    event_flags_ ^= ui::EF_CAPS_LOCK_ON;
   }
 
   const ui::EventType event_type =
@@ -691,12 +902,6 @@ bool OhosAuraInputRouter::DispatchKeyEvent(const std::string& event_json) {
             *raw_key_code);
   }
 
-  const std::string* key_text = event->FindString("keyText");
-  const std::u16string text =
-      key_text ? base::UTF8ToUTF16(*key_text) : std::u16string();
-  const bool has_composed_text = key_code == ui::VKEY_UNKNOWN && key_text &&
-                                 !key_text->empty() &&
-                                 key_text->rfind("KEYCODE_", 0) != 0;
   if (posted && pressed && has_composed_text && !text.empty() &&
       !(event_flags_ &
         (ui::EF_CONTROL_DOWN | ui::EF_ALT_DOWN | ui::EF_COMMAND_DOWN))) {

@@ -25,6 +25,7 @@ namespace ui {
 namespace {
 
 std::atomic_bool g_application_visible{true};
+std::atomic<int> g_clipboard_system_write_suppression_depth{0};
 
 using ApplicationVisibilityObserverList =
     base::ObserverListThreadSafe<OhosApplicationVisibilityObserver>;
@@ -78,6 +79,7 @@ struct SurfaceRecord {
 
 struct LogicalWindowRecord {
   gfx::Rect bounds;
+  gfx::AcceleratedWidget owner_widget = gfx::kNullAcceleratedWidget;
   bool visible = false;
   bool auxiliary = false;
   bool anchored = false;
@@ -101,6 +103,7 @@ OhosLogicalWindowState MakeLogicalWindowState(gfx::AcceleratedWidget widget,
                                               bool destroyed = false) {
   return {
       .widget = widget,
+      .owner_widget = record.owner_widget,
       .bounds = record.bounds,
       .visible = record.visible,
       .auxiliary = record.auxiliary,
@@ -420,13 +423,15 @@ class NativeWindowRegistry {
 
   void RegisterLogicalWindow(gfx::AcceleratedWidget widget,
                              const gfx::Rect& bounds,
-                             bool anchored) {
+                             bool anchored,
+                             gfx::AcceleratedWidget owner_widget) {
     if (widget == gfx::kNullAcceleratedWidget) {
       return;
     }
     base::AutoLock lock(lock_);
     logical_windows_[widget] = {
         .bounds = bounds,
+        .owner_widget = owner_widget,
         .visible = false,
         .auxiliary = !widget_bindings_.contains(widget),
         .anchored = anchored,
@@ -1089,8 +1094,9 @@ std::optional<OhosNativeSurface> GetPrimaryOhosNativeSurface() {
 
 void RegisterOhosLogicalWindow(gfx::AcceleratedWidget widget,
                                const gfx::Rect& bounds,
-                               bool anchored) {
-  GetRegistry().RegisterLogicalWindow(widget, bounds, anchored);
+                               bool anchored,
+                               gfx::AcceleratedWidget owner_widget) {
+  GetRegistry().RegisterLogicalWindow(widget, bounds, anchored, owner_widget);
   ForwardOhosSurfacesToGpuChild();
 }
 
@@ -1310,6 +1316,22 @@ void RemoveOhosApplicationVisibilityObserver(
 
 bool StartOhosDragOut(OhosDragOutRequest request) {
   return GetRegistry().StartDragOut(std::move(request));
+}
+
+ScopedSuppressOhosClipboardSystemWrite::ScopedSuppressOhosClipboardSystemWrite() {
+  g_clipboard_system_write_suppression_depth.fetch_add(1,
+                                                       std::memory_order_relaxed);
+}
+
+ScopedSuppressOhosClipboardSystemWrite::
+    ~ScopedSuppressOhosClipboardSystemWrite() {
+  g_clipboard_system_write_suppression_depth.fetch_sub(1,
+                                                       std::memory_order_relaxed);
+}
+
+bool IsOhosClipboardSystemWriteSuppressed() {
+  return g_clipboard_system_write_suppression_depth.load(
+             std::memory_order_relaxed) > 0;
 }
 
 }  // namespace ui

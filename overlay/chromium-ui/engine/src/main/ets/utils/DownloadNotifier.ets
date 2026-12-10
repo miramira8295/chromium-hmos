@@ -92,21 +92,22 @@ export class DownloadNotifier {
     this.context = context;
   }
 
-  update(item: DownloadItem): void {
+  update(item: DownloadItem, incognito: boolean = false): void {
     const id = numericId(item.id);
     if (item.removed || item.state === 'cancelled') {
       this.forget(item.id);
       this.enqueue(() => notificationManager.cancel(id, LABEL));
       return;
     }
+    const stateKey = `${item.state}:${item.dangerous ? '1' : '0'}`;
     const firstSeen = !this.lastState.has(item.id);
-    const stateChanged = this.lastState.get(item.id) !== item.state;
+    const stateChanged = this.lastState.get(item.id) !== stateKey;
     const now = Date.now();
     if (firstSeen && (item.state === 'completed' || item.state === 'failed') &&
       !(item.endTime > 0 && now - item.endTime < RECENTLY_FINISHED_MS)) {
       // Restored from history at startup: already announced (or dismissed)
       // in the run it finished in.
-      this.lastState.set(item.id, item.state);
+      this.lastState.set(item.id, stateKey);
       return;
     }
     if (!stateChanged && item.state !== 'inProgress') {
@@ -118,9 +119,9 @@ export class DownloadNotifier {
       now - (this.lastPublish.get(item.id) ?? 0) < PROGRESS_INTERVAL_MS) {
       return;
     }
-    this.lastState.set(item.id, item.state);
+    this.lastState.set(item.id, stateKey);
     this.lastPublish.set(item.id, now);
-    this.enqueue(() => this.publish(id, item));
+    this.enqueue(() => this.publish(id, item, incognito));
   }
 
   private enqueue(task: () => Promise<void>): void {
@@ -134,9 +135,11 @@ export class DownloadNotifier {
     this.lastState.delete(downloadId);
   }
 
-  private async publish(id: number, item: DownloadItem): Promise<void> {
+  private async publish(id: number, item: DownloadItem, incognito: boolean): Promise<void> {
     await this.ensureEnabled();
-    const name = item.fileName.length > 0 ? item.fileName : item.url;
+    const name = incognito
+      ? '无痕下载项目'
+      : (item.fileName.length > 0 ? item.fileName : item.url);
     let title = '正在下载';
     let text = name;
     let template: notificationManager.NotificationTemplate | undefined = undefined;
@@ -154,7 +157,7 @@ export class DownloadNotifier {
       text = item.totalBytes > 0 ?
         `${name}  ${formatBytes(item.receivedBytes)} / ${formatBytes(item.totalBytes)}` :
         `${name}  ${formatBytes(item.receivedBytes)}`;
-      template = await this.progressTemplate(name, item);
+      template = await this.progressTemplate(title, name, item);
     }
     const request: notificationManager.NotificationRequest = {
       id: id,
@@ -164,7 +167,7 @@ export class DownloadNotifier {
         normal: { title: title, text: text }
       },
       tapDismissed: item.state === 'completed',
-      wantAgent: await this.tapAgent(id, item)
+      wantAgent: await this.tapAgent(id, item, incognito)
     };
     // Set only when present: publish() rejects an explicit undefined (401).
     if (template) {
@@ -173,7 +176,7 @@ export class DownloadNotifier {
     await notificationManager.publish(request);
   }
 
-  private async progressTemplate(name: string,
+  private async progressTemplate(title: string, name: string,
     item: DownloadItem): Promise<notificationManager.NotificationTemplate | undefined> {
     if (item.totalBytes <= 0) {
       return undefined;
@@ -190,7 +193,7 @@ export class DownloadNotifier {
     }
     const percent = Math.min(100, Math.floor(item.receivedBytes * 100 / item.totalBytes));
     const data: Record<string, Object> = {
-      'title': '正在下载',
+      'title': title,
       'fileName': name,
       'progressValue': percent
     };
@@ -198,15 +201,18 @@ export class DownloadNotifier {
   }
 
   // A finished download opens its file; anything else brings the browser back.
-  private tapAgent(id: number, item: DownloadItem): Promise<WantAgent> {
+  private tapAgent(id: number, item: DownloadItem, incognito: boolean): Promise<WantAgent> {
     const parameters: Record<string, Object> = {};
-    if (item.state === 'completed' && item.filePath.length > 0) {
+    if (item.state === 'completed' && item.filePath.length > 0 && !incognito) {
       parameters[PATH_KEY] = item.filePath;
       parameters[MIME_KEY] = item.mimeType;
     }
+    const targetAbility = this.context.abilityInfo.name === 'TabWindowAbility'
+      ? 'EntryAbility'
+      : this.context.abilityInfo.name;
     const want: Want = {
       bundleName: this.context.abilityInfo.bundleName,
-      abilityName: this.context.abilityInfo.name,
+      abilityName: targetAbility,
       parameters: parameters
     };
     const info: wantAgent.WantAgentInfo = {

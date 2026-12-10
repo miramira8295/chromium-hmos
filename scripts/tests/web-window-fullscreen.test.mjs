@@ -44,6 +44,7 @@ function surface(win, id = 'aura_shell', Type = Surface) {
   view.activeWindow = win;
   view.xComponentId = id;
   view.clearFocusRecoveryTimers = () => {};
+  view.clearSurfaceResizeTimer = () => {};
   view.applyPwaWindowDecor = () => {};
   view.notifyCurrentBounds = () => {};
   view.notifyWindowStatus = () => {};
