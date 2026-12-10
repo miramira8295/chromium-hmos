@@ -24034,7 +24034,7 @@ index 2ebca75bda957fd7ea2134adbc8a5466ccc8fd55..b625ebaffd87624a50d908e4ef5eb865
    // from Win API. In some cases, we get a long tail of inertial events for a
    // couple of seconds. The overscroll animation feels like stuck in these
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 969623754cdf9df867c6d5ee40bce4d7124bc1a1..a44fe15c20f3e7257de25c0a02b330a77ef41dad 100644
+index 969623754cdf9df867c6d5ee40bce4d7124bc1a1..5aa05b1668096c16d19a87c0c603e951250516c8 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
 @@ -4,6 +4,13 @@
@@ -24093,26 +24093,7 @@ index 969623754cdf9df867c6d5ee40bce4d7124bc1a1..a44fe15c20f3e7257de25c0a02b330a7
  #endif
  }
  
-@@ -12487,6 +12522,18 @@ CanCommitStatus RenderFrameHostImpl::CanCommitOriginAndUrl(
-     }
-   }
- 
-+#if BUILDFLAG(IS_OHOS)
-+  // Single-process: the checks below are all about which process may hold
-+  // what -- the embedder's (an extension page must be in its extension's
-+  // process) and ChildProcessSecurityPolicy's (site isolation) -- and there
-+  // is one process, which is the browser. An extension page failed the
-+  // first of them and stayed blank. The checks above, which are about the
-+  // URL and origin themselves, still run.
-+  if (RenderProcessHost::run_renderer_in_process()) {
-+    return CanCommitStatus::CAN_COMMIT_ORIGIN_AND_URL;
-+  }
-+#endif
-+
-   // Give the client a chance to disallow URLs from committing.
-   if (!GetContentClient()->browser()->CanCommitURL(GetProcess(), url)) {
-     LogCanCommitOriginAndUrlFailureReason(
-@@ -16676,6 +16723,16 @@ bool RenderFrameHostImpl::ValidateURLAndOrigin(
+@@ -16676,6 +16711,16 @@ bool RenderFrameHostImpl::ValidateURLAndOrigin(
        // The origin and URL are safe to commit.
        break;
      case CanCommitStatus::CANNOT_COMMIT_URL:
@@ -24129,7 +24110,7 @@ index 969623754cdf9df867c6d5ee40bce4d7124bc1a1..a44fe15c20f3e7257de25c0a02b330a7
        DLOG(ERROR) << "CANNOT_COMMIT_URL url '" << url << "'"
                    << " origin '" << origin << "'"
                    << " lock '" << process->GetProcessLock().ToString() << "'";
-@@ -16688,6 +16745,14 @@ bool RenderFrameHostImpl::ValidateURLAndOrigin(
+@@ -16688,6 +16733,14 @@ bool RenderFrameHostImpl::ValidateURLAndOrigin(
                                        bad_message::RFH_CAN_COMMIT_URL_BLOCKED);
        return false;
      case CanCommitStatus::CANNOT_COMMIT_ORIGIN:
@@ -24144,39 +24125,8 @@ index 969623754cdf9df867c6d5ee40bce4d7124bc1a1..a44fe15c20f3e7257de25c0a02b330a7
        DLOG(ERROR) << "CANNOT_COMMIT_ORIGIN url '" << url << "'"
                    << " origin '" << origin << "'"
                    << " lock '" << process->GetProcessLock().ToString() << "'";
-diff --git a/content/browser/renderer_host/render_frame_host_manager.cc b/content/browser/renderer_host/render_frame_host_manager.cc
-index a0e3d3cac147ac8c7dc4d2333283f7f55a3f8817..c98c615f8a81a602c325ef5ca743071174ca878a 100644
---- a/content/browser/renderer_host/render_frame_host_manager.cc
-+++ b/content/browser/renderer_host/render_frame_host_manager.cc
-@@ -2800,8 +2800,24 @@ RenderFrameHostManager::ShouldSwapBrowsingInstancesForNavigation(
- 
-   // For security, we should transition between processes when one is a Web UI
-   // page and one isn't, or if the WebUI types differ.
--  if (ChildProcessSecurityPolicyImpl::GetInstance()->HasWebUIBindings(
--          render_frame_host_->GetProcess()->GetID()) ||
-+  bool current_process_has_webui_bindings =
-+      ChildProcessSecurityPolicyImpl::GetInstance()->HasWebUIBindings(
-+          render_frame_host_->GetProcess()->GetID());
-+#if BUILDFLAG(IS_OHOS)
-+  // A phone runs single-process: every page shares the one in-process
-+  // renderer with Chromium's own WebUI (the omnibox popup, chrome:// pages),
-+  // so that process always holds WebUI bindings and they say nothing about
-+  // this frame. Counting them sent every main-frame navigation down the
-+  // WebUI branch below, where an ordinary page is never "acceptable for
-+  // WebUI", so every navigation swapped BrowsingInstance -- which severs
-+  // window.opener: a page opened with window.open() lost its opener as soon
-+  // as it loaded, and "Sign in with Google" popups could not report back.
-+  // Whether the current page itself is WebUI is still checked.
-+  if (RenderProcessHost::run_renderer_in_process()) {
-+    current_process_has_webui_bindings = false;
-+  }
-+#endif
-+  if (current_process_has_webui_bindings ||
-       WebUIControllerFactoryRegistry::GetInstance()->UseWebUIForURL(
-           browser_context, current_effective_url)) {
-     // If so, force a swap if destination is not an acceptable URL for Web UI.
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9238663bf 100644
+index a9e732228000e5e08649263f1c4474506bce7aa7..1699cf2e2bfd435a6a901f4a3534d7681ac6abe2 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
 @@ -237,11 +237,10 @@
@@ -24660,56 +24610,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
    are_ref_counts_disabled_ = true;
  
    keep_alive_ref_count_ = 0;
-@@ -3344,13 +3398,24 @@ void RenderProcessHostImpl::RemoveInternalObserver(
- void RenderProcessHostImpl::ShutdownForBadMessage(
-     CrashReportMode crash_report_mode) {
-   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
--  if (command_line->HasSwitch(switches::kDisableKillAfterBadIPC))
-+  if (command_line->HasSwitch(switches::kDisableKillAfterBadIPC)) {
-     return;
-+  }
- 
-   if (run_renderer_in_process()) {
-+#if BUILDFLAG(IS_OHOS)
-+    // On a phone single-process is not a debugging mode but the only one
-+    // there is, and the process "killed" here is the whole app: every tab,
-+    // and the shell with it. The message is refused -- the caller has
-+    // already rejected it -- and the browser carries on.
-+    LOG(ERROR) << "OHOS: bad message from the in-process renderer, ignored "
-+                  "rather than crashing the browser";
-+    return;
-+#else
-     // In single process mode it is better if we don't suicide but just
-     // crash.
-     NOTREACHED();
-+#endif
-   }
- 
-   // We kill the renderer but don't include a NOTREACHED, because we want the
-@@ -3364,14 +3429,18 @@ void RenderProcessHostImpl::ShutdownForBadMessage(
-         GetDeprecatedID());
- 
-     std::string site_isolation_mode;
--    if (SiteIsolationPolicy::UseDedicatedProcessesForAllSites())
-+    if (SiteIsolationPolicy::UseDedicatedProcessesForAllSites()) {
-       site_isolation_mode += "spp ";
--    if (SiteIsolationPolicy::AreIsolatedOriginsEnabled())
-+    }
-+    if (SiteIsolationPolicy::AreIsolatedOriginsEnabled()) {
-       site_isolation_mode += "io ";
--    if (SiteIsolationPolicy::IsStrictOriginIsolationEnabled())
-+    }
-+    if (SiteIsolationPolicy::IsStrictOriginIsolationEnabled()) {
-       site_isolation_mode += "soi ";
--    if (site_isolation_mode.empty())
-+    }
-+    if (site_isolation_mode.empty()) {
-       site_isolation_mode = "(none)";
-+    }
- 
-     SCOPED_CRASH_KEY_STRING32("RPH.BadMessageKill", "isolation_mode",
-                               site_isolation_mode);
-@@ -3431,8 +3500,9 @@ RenderProcessHostImpl::GetEffectiveChildBindingState() {
+@@ -3431,8 +3485,9 @@ RenderProcessHostImpl::GetEffectiveChildBindingState() {
  }
  
  void RenderProcessHostImpl::DumpProcessStack() {
@@ -24720,7 +24621,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  }
  #endif
  
-@@ -3538,8 +3608,9 @@ void RenderProcessHostImpl::AddFrameWithSite(
+@@ -3538,8 +3593,9 @@ void RenderProcessHostImpl::AddFrameWithSite(
      BrowserContext* browser_context,
      RenderProcessHost* render_process_host,
      const SiteInfo& site_info) {
@@ -24731,7 +24632,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    {
      SiteProcessCountTracker* tracker = SiteProcessCountTracker::GetInstance(
-@@ -3565,8 +3636,9 @@ void RenderProcessHostImpl::RemoveFrameWithSite(
+@@ -3565,8 +3621,9 @@ void RenderProcessHostImpl::RemoveFrameWithSite(
      BrowserContext* browser_context,
      RenderProcessHost* render_process_host,
      const SiteInfo& site_info) {
@@ -24742,7 +24643,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    SiteProcessCountTracker* tracker = SiteProcessCountTracker::GetInstance(
        browser_context, kCommittedSiteProcessCountTrackerKey);
-@@ -3589,8 +3661,9 @@ void RenderProcessHostImpl::AddExpectedNavigationToSite(
+@@ -3589,8 +3646,9 @@ void RenderProcessHostImpl::AddExpectedNavigationToSite(
      BrowserContext* browser_context,
      RenderProcessHost* render_process_host,
      const SiteInfo& site_info) {
@@ -24753,7 +24654,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    // If an RPH is being prepared for a new navigation, it should no longer be
    // considered an "empty" process available for general reuse. Remove it
-@@ -3611,8 +3684,9 @@ void RenderProcessHostImpl::RemoveExpectedNavigationToSite(
+@@ -3611,8 +3669,9 @@ void RenderProcessHostImpl::RemoveExpectedNavigationToSite(
      BrowserContext* browser_context,
      RenderProcessHost* render_process_host,
      const SiteInfo& site_info) {
@@ -24764,7 +24665,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    SiteProcessCountTracker* tracker = SiteProcessCountTracker::GetInstance(
        browser_context, kPendingSiteProcessCountTrackerKey);
-@@ -3703,8 +3777,9 @@ bool RenderProcessHostImpl::IsProcessLockedToSiteForTesting() {
+@@ -3703,8 +3762,9 @@ bool RenderProcessHostImpl::IsProcessLockedToSiteForTesting() {
  void RenderProcessHostImpl::NotifyRendererOfLockedStateUpdate() {
    ProcessLock process_lock = GetProcessLock();
  
@@ -24775,7 +24676,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    GetRendererInterface()->SetIsIsolatedContext(IsIsolatedContext(this));
  
-@@ -3823,18 +3898,21 @@ static void AppendCompositorCommandLineFlags(base::CommandLine* command_line) {
+@@ -3823,18 +3883,21 @@ static void AppendCompositorCommandLineFlags(base::CommandLine* command_line) {
          base::NumberToString(msaa_sample_count));
    }
  
@@ -24800,7 +24701,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  }
  
  void RenderProcessHostImpl::AppendRendererCommandLine(
-@@ -3857,8 +3935,9 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+@@ -3857,8 +3920,9 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
    GetContentClient()->browser()->AppendExtraCommandLineSwitches(
        command_line, GetDeprecatedID());
  
@@ -24811,7 +24712,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
  #if BUILDFLAG(IS_WIN)
    if (command_line->HasSwitch(kExtensionProcess)) {
-@@ -3934,19 +4013,19 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+@@ -3934,19 +3998,19 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
    // Propagate the following switches to the renderer command line (along
    // with any associated values) if present in the browser command line.
    static const char* const kSwitchNames[] = {
@@ -24839,7 +24740,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  #endif
        switches::kAllowCommandLinePlugins,
        switches::kAllowFileAccessFromFiles,
-@@ -4060,69 +4139,69 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+@@ -4060,69 +4124,69 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
        blink::switches::kEnableRGBA4444Textures,
        blink::switches::kEnableRasterSideDarkModeForImages,
  #if BUILDFLAG(IS_CHROMEOS)
@@ -24962,7 +24863,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  #endif
    };
    renderer_cmd->CopySwitchesFrom(browser_cmd, kSwitchNames);
-@@ -4151,8 +4230,9 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+@@ -4151,8 +4215,9 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
    // is inherently racey, as it may change while the renderer is being
    // launched, but the renderer will hear about the correct state eventually.
    // This optimizes the common case to avoid wasted work.
@@ -24973,7 +24874,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  #endif  // BUILDFLAG(IS_ANDROID)
  
    // Add kWaitForDebugger to let renderer process wait for a debugger.
-@@ -4276,11 +4356,19 @@ void RenderProcessHostImpl::CollectDelayedJavaScriptCallStack() {
+@@ -4276,11 +4341,19 @@ void RenderProcessHostImpl::CollectDelayedJavaScriptCallStack() {
  }
  
  bool RenderProcessHostImpl::Shutdown(int exit_code) {
@@ -24995,7 +24896,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    // If a shutdown is already in progress, don't restart the timer.
    if (!shutdown_requested_) {
-@@ -4411,6 +4499,11 @@ void RenderProcessHostImpl::OnAssociatedInterfaceRequest(
+@@ -4411,6 +4484,11 @@ void RenderProcessHostImpl::OnAssociatedInterfaceRequest(
  void RenderProcessHostImpl::OnChannelConnected(int32_t peer_pid) {
    channel_connected_ = true;
  
@@ -25007,7 +24908,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  #if BUILDFLAG(IS_MAC)
    ChildProcessTaskPortProvider::GetInstance()->OnChildProcessLaunched(
        peer_pid, child_process_.get());
-@@ -4420,8 +4513,9 @@ void RenderProcessHostImpl::OnChannelConnected(int32_t peer_pid) {
+@@ -4420,8 +4498,9 @@ void RenderProcessHostImpl::OnChannelConnected(int32_t peer_pid) {
      CHECK(!sent_render_process_ready_, base::NotFatalUntil::M152);
      sent_render_process_ready_ = true;
      // Send RenderProcessReady only if we already received the process handle.
@@ -25018,7 +24919,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
  #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
      // Provide /proc/{renderer pid}/status and statm files for
-@@ -4438,9 +4532,48 @@ void RenderProcessHostImpl::OnChannelConnected(int32_t peer_pid) {
+@@ -4438,9 +4517,48 @@ void RenderProcessHostImpl::OnChannelConnected(int32_t peer_pid) {
  }
  
  void RenderProcessHostImpl::OnChannelError() {
@@ -25067,7 +24968,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  }
  
  
-@@ -4474,8 +4607,9 @@ bool RenderProcessHostImpl::IsDeletingSoon() {
+@@ -4474,8 +4592,9 @@ bool RenderProcessHostImpl::IsDeletingSoon() {
  }
  
  void RenderProcessHostImpl::SetBlocked(bool blocked) {
@@ -25078,7 +24979,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    is_blocked_ = blocked;
  
-@@ -4510,8 +4644,9 @@ RenderProcessHostImpl::RegisterBlockStateChangedCallback(
+@@ -4510,8 +4629,9 @@ RenderProcessHostImpl::RegisterBlockStateChangedCallback(
  }
  
  bool RenderProcessHostImpl::HasOnlyNonLiveRenderFrameHosts() {
@@ -25089,7 +24990,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    // Iterate over the RenderFrameHosts in this process. While listeners_ may
    // also contain RenderViewHosts and RenderFrameProxyHosts, those on their own
-@@ -4538,15 +4673,17 @@ bool RenderProcessHostImpl::HasOnlyNonLiveRenderFrameHosts() {
+@@ -4538,15 +4658,17 @@ bool RenderProcessHostImpl::HasOnlyNonLiveRenderFrameHosts() {
        // if the process it starts with goes away before it attaches.
        // TODO(crbug.com/40214326): Remove in favor of tracking pending
        // guest initializations instead.
@@ -25109,7 +25010,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    // We should never find more than render_frame_host_count_.
    CHECK_EQ(GetRenderFrameHostCount(), found_rfh_count,
-@@ -4561,6 +4698,13 @@ void RenderProcessHostImpl::Cleanup() {
+@@ -4561,6 +4683,13 @@ void RenderProcessHostImpl::Cleanup() {
    TRACE_EVENT("shutdown", "RenderProcessHostImpl::Cleanup",
                ChromeTrackEvent::kRenderProcessHost, *this);
    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M152);
@@ -25123,7 +25024,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
    base::UmaHistogramBoolean("BrowserRenderProcessHost.Cleanup.Total", true);
    // Keep the one renderer thread around forever in single process mode.
    if (run_renderer_in_process()) {
-@@ -4684,8 +4828,9 @@ void RenderProcessHostImpl::Cleanup() {
+@@ -4684,8 +4813,9 @@ void RenderProcessHostImpl::Cleanup() {
      CHECK(!listeners_.IsEmpty(), base::NotFatalUntil::M152);
  
      // No need to terminate the renderer if it is already gone.
@@ -25134,7 +25035,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
      TRACE_EVENT("shutdown",
                  "RenderProcessHostImpl::Cleanup : Exit without full cleanup.",
-@@ -4734,8 +4879,9 @@ void RenderProcessHostImpl::Cleanup() {
+@@ -4734,8 +4864,9 @@ void RenderProcessHostImpl::Cleanup() {
        observer.RenderProcessExited(this, info);
      }
    }
@@ -25145,7 +25046,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    RecentlyDestroyedHosts::Add(this, time_spent_running_unload_handlers_,
                                browser_context_);
-@@ -4778,15 +4924,17 @@ void RenderProcessHostImpl::PopulateTerminationInfoRendererFields(
+@@ -4778,15 +4909,17 @@ void RenderProcessHostImpl::PopulateTerminationInfoRendererFields(
  
  void RenderProcessHostImpl::AddPendingView() {
    const bool had_pending_views = pending_views_++;
@@ -25165,7 +25066,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  }
  
  void RenderProcessHostImpl::AddPriorityClient(
-@@ -4900,8 +5048,9 @@ void RenderProcessHostImpl::RegisterHost(ChildProcessId host_id,
+@@ -4900,8 +5033,9 @@ void RenderProcessHostImpl::RegisterHost(ChildProcessId host_id,
  // static
  void RenderProcessHostImpl::UnregisterHost(ChildProcessId host_id) {
    RenderProcessHost* host = GetAllHosts().Lookup(host_id);
@@ -25176,7 +25077,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
    TRACE_EVENT(
        "shutdown", "RenderProcessHostImpl::UnregisterHost",
        [&](perfetto::EventContext ctx) {
-@@ -5036,8 +5185,9 @@ bool RenderProcessHostImpl::IsSuitableHost(
+@@ -5036,8 +5170,9 @@ bool RenderProcessHostImpl::IsSuitableHost(
  
    // If this process has a different JIT policy to the site then it can't be
    // reused.
@@ -25187,7 +25088,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    // If this process has a different v8 optimization policy to the site then it
    // can't be reused.
-@@ -5047,8 +5197,9 @@ bool RenderProcessHostImpl::IsSuitableHost(
+@@ -5047,8 +5182,9 @@ bool RenderProcessHostImpl::IsSuitableHost(
    }
  
    // PDF and non-PDF content cannot share processes.
@@ -25198,7 +25099,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    // Privileged and non-privileged content cannot share processes. This also
    // ensures a privileged SiteInstance always gets a freshly created process
-@@ -5227,7 +5378,12 @@ bool RenderProcessHostImpl::MayReuseAndIsSuitable(
+@@ -5227,7 +5363,12 @@ bool RenderProcessHostImpl::MayReuseAndIsSuitable(
    // it's unresponsive we can't create another one and trying will crash us.
    return host->MayReuseHost() &&
           IsSuitableHost(host, isolation_context, site_info) &&
@@ -25212,7 +25113,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  }
  
  // static
-@@ -5376,8 +5532,9 @@ size_t RenderProcessHostImpl::GetProcessCountForLimit() {
+@@ -5376,8 +5517,9 @@ size_t RenderProcessHostImpl::GetProcessCountForLimit() {
  
  // static
  bool RenderProcessHost::IsProcessLimitReached() {
@@ -25223,7 +25124,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    // NOTE: Sometimes it's necessary to create more render processes than
    //       GetMaxRendererProcessCount(), for instance when we want to create
-@@ -5429,8 +5586,9 @@ RenderProcessHost* RenderProcessHostImpl::GetExistingProcessHost(
+@@ -5429,8 +5571,9 @@ RenderProcessHost* RenderProcessHostImpl::GetExistingProcessHost(
      if (iter.GetCurrentValue()->IsSpare()) {
        continue;
      }
@@ -25234,7 +25135,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
    }
  
    MAYBEVLOG(4) << __func__ << ": Found " << suitable_renderers.size()
-@@ -5484,8 +5642,9 @@ void RenderProcessHostImpl::RegisterSoleProcessHostForSite(
+@@ -5484,8 +5627,9 @@ void RenderProcessHostImpl::RegisterSoleProcessHostForSite(
    // use process-per-site mode.  We cannot check whether the process has
    // appropriate bindings here, because the bindings have not yet been
    // granted.
@@ -25245,7 +25146,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  }
  
  // static
-@@ -5812,6 +5971,23 @@ void RenderProcessHostImpl::ProcessDied(
+@@ -5812,6 +5956,23 @@ void RenderProcessHostImpl::ProcessDied(
    // while we are dying.
    CHECK(!deleting_soon_, base::NotFatalUntil::M152);
  
@@ -25269,7 +25170,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
    child_process_launcher_.reset();
    is_dead_ = true;
    // Make sure no IPCs or mojo calls from the old process get dispatched after
-@@ -5826,12 +6002,14 @@ void RenderProcessHostImpl::ProcessDied(
+@@ -5826,12 +5987,14 @@ void RenderProcessHostImpl::ProcessDied(
  
    // RenderProcessExited relies on the exit code set during shutdown.
    ChildProcessTerminationInfo info = termination_info;
@@ -25286,7 +25187,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    within_process_died_observer_ = false;
  
-@@ -5853,8 +6031,9 @@ void RenderProcessHostImpl::ProcessDied(
+@@ -5853,8 +6016,9 @@ void RenderProcessHostImpl::ProcessDied(
  
    // It's possible that one of the calls out to the observers might have
    // caused this object to be no longer needed.
@@ -25297,7 +25198,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    compositing_mode_reporter_.reset();
  
-@@ -5865,6 +6044,11 @@ void RenderProcessHostImpl::ProcessDied(
+@@ -5865,6 +6029,11 @@ void RenderProcessHostImpl::ProcessDied(
  }
  
  void RenderProcessHostImpl::FastShutdown() {
@@ -25309,7 +25210,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
    // Set this before ProcessDied() so observers can know that process died due
    // to fast shutdown.
    fast_shutdown_started_ = true;
-@@ -5881,6 +6065,9 @@ void RenderProcessHostImpl::FastShutdown() {
+@@ -5881,6 +6050,9 @@ void RenderProcessHostImpl::FastShutdown() {
  
  void RenderProcessHostImpl::ResetIPC() {
    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M152);
@@ -25319,7 +25220,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
    media_interface_proxy_.reset();
    renderer_host_receiver_.reset();
    io_thread_host_impl_.reset();
-@@ -5896,8 +6083,9 @@ void RenderProcessHostImpl::ResetIPC() {
+@@ -5896,8 +6068,9 @@ void RenderProcessHostImpl::ResetIPC() {
    embedded_frame_sink_provider_.reset();
  
    dom_storage_provider_receiver_.reset();
@@ -25330,7 +25231,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    instance_weak_factory_.InvalidateWeakPtrs();
  
-@@ -6091,8 +6279,9 @@ void RenderProcessHostImpl::UpdateProcessPriorityInputs() {
+@@ -6091,8 +6264,9 @@ void RenderProcessHostImpl::UpdateProcessPriorityInputs() {
        inputs_changed || new_effective_importance != effective_importance_;
    effective_importance_ = new_effective_importance;
  #endif
@@ -25341,7 +25242,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  }
  
  void RenderProcessHostImpl::UpdateProcessPriority() {
-@@ -6169,8 +6358,9 @@ void RenderProcessHostImpl::UpdateProcessPriority() {
+@@ -6169,8 +6343,9 @@ void RenderProcessHostImpl::UpdateProcessPriority() {
    if (priority_ == previous_priority) {
      return;
    }
@@ -25352,7 +25253,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    // Update the priority of the process running the controller service worker
    // when client's background state changed. We can make the service worker
-@@ -6184,8 +6374,9 @@ void RenderProcessHostImpl::UpdateProcessPriority() {
+@@ -6184,8 +6359,9 @@ void RenderProcessHostImpl::UpdateProcessPriority() {
  void RenderProcessHostImpl::UpdateControllerServiceWorkerProcessPriority() {
    ServiceWorkerContextWrapper* context =
        storage_partition_impl_->GetServiceWorkerContext();
@@ -25363,7 +25264,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    for (const auto& kv : context->GetRunningServiceWorkerInfos()) {
      ServiceWorkerVersion* version = context->GetLiveVersion(kv.first);
-@@ -6220,15 +6411,22 @@ void RenderProcessHostImpl::OnProcessLaunched() {
+@@ -6220,15 +6396,22 @@ void RenderProcessHostImpl::OnProcessLaunched() {
    // especially don't want to send the OnRenderProcessHostCreated notification,
    // since some clients might expect a RenderProcessHostDestroyed() afterwards
    // to properly cleanup.
@@ -25388,7 +25289,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
    if (child_process_launcher_) {
      CHECK(child_process_launcher_->GetProcess().IsValid(),
            base::NotFatalUntil::M152);
-@@ -6259,8 +6457,9 @@ void RenderProcessHostImpl::OnProcessLaunched() {
+@@ -6259,8 +6442,9 @@ void RenderProcessHostImpl::OnProcessLaunched() {
  
      gpu_client_->SetClientPid(GetProcess().Pid());
  
@@ -25399,7 +25300,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
      io_thread_host_impl_->AsyncCall(&IOThreadHostImpl::SetPid)
          .WithArgs(GetProcess().Pid());
-@@ -6289,8 +6488,9 @@ void RenderProcessHostImpl::OnProcessLaunched() {
+@@ -6289,8 +6473,9 @@ void RenderProcessHostImpl::OnProcessLaunched() {
      // Only update the priority on startup if boosting is enabled (to avoid
      // reintroducing https://crbug.com/560446#c13 while pending views only
      // experimentally result in a boost).
@@ -25410,7 +25311,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
      // Share histograms between the renderer and this process.
      ShareMetricsMemoryRegion();
-@@ -6337,8 +6537,9 @@ void RenderProcessHostImpl::OnProcessLaunched() {
+@@ -6337,8 +6522,9 @@ void RenderProcessHostImpl::OnProcessLaunched() {
      CHECK(!sent_render_process_ready_, base::NotFatalUntil::M152);
      sent_render_process_ready_ = true;
      // Send RenderProcessReady only if the channel is already connected.
@@ -25421,7 +25322,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
  #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
      // Provide /proc/{renderer pid}/status and statm files for
-@@ -6368,8 +6569,9 @@ void RenderProcessHostImpl::OnProcessLaunchFailed(int error_code) {
+@@ -6368,8 +6554,9 @@ void RenderProcessHostImpl::OnProcessLaunchFailed(int error_code) {
    // If this object will be destructed soon, then observers have already been
    // sent a RenderProcessHostDestroyed notification, and we must observe our
    // contract that says that will be the last call.
@@ -25432,7 +25333,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
  #if BUILDFLAG(IS_ANDROID)
    next_launch_for_initial_outermost_main_frame_ = false;
-@@ -6422,8 +6624,9 @@ RenderProcessHostImpl::FindReusableProcessHostForSiteInstance(
+@@ -6422,8 +6609,9 @@ RenderProcessHostImpl::FindReusableProcessHostForSiteInstance(
      SiteInstanceImpl* site_instance,
      ProcessReusePolicy process_reuse_policy) {
    BrowserContext* browser_context = site_instance->GetBrowserContext();
@@ -25443,7 +25344,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    std::vector<RenderProcessHost*> eligible_foreground_hosts;
    std::vector<RenderProcessHost*> eligible_background_hosts;
-@@ -6552,8 +6755,9 @@ void RenderProcessHostImpl::CancelProcessShutdownDelay(
+@@ -6552,8 +6740,9 @@ void RenderProcessHostImpl::CancelProcessShutdownDelay(
    CHECK(!are_ref_counts_disabled_);
    CHECK_GT(shutdown_delay_ref_count_, 0);
    shutdown_delay_ref_count_--;
@@ -25454,7 +25355,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  }
  
  void RenderProcessHostImpl::StopTrackingProcessForShutdownDelay() {
-@@ -6587,8 +6791,9 @@ void RenderProcessHostImpl::ProvideStatusFileForRenderer() {
+@@ -6587,8 +6776,9 @@ void RenderProcessHostImpl::ProvideStatusFileForRenderer() {
    base::File statm_file(
        proc_pid_dir.Append("statm"),
        base::File::Flags::FLAG_OPEN | base::File::Flags::FLAG_READ);
@@ -25465,7 +25366,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    mojo::Remote<blink::mojom::MemoryUsageMonitorLinux> monitor;
    BindReceiver(monitor.BindNewPipeAndPassReceiver());
-@@ -6598,8 +6803,9 @@ void RenderProcessHostImpl::ProvideStatusFileForRenderer() {
+@@ -6598,8 +6788,9 @@ void RenderProcessHostImpl::ProvideStatusFileForRenderer() {
  
  void RenderProcessHostImpl::ProvideSwapFileForRenderer() {
    // In Incognito, nothing should be written to disk. Don't provide a file..
@@ -25476,7 +25377,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
    mojo::Remote<blink::mojom::DiskAllocator> allocator;
    BindReceiver(allocator.BindNewPipeAndPassReceiver());
-@@ -6609,8 +6815,9 @@ void RenderProcessHostImpl::ProvideSwapFileForRenderer() {
+@@ -6609,8 +6800,9 @@ void RenderProcessHostImpl::ProvideSwapFileForRenderer() {
    base::ThreadPool::PostTaskAndReplyWithResult(
        FROM_HERE, {base::MayBlock()}, base::BindOnce([]() {
          base::FilePath path;
@@ -25487,7 +25388,7 @@ index a9e732228000e5e08649263f1c4474506bce7aa7..ffda76259490681d635920a2c8d022b9
  
          int flags = base::File::FLAG_CREATE_ALWAYS | base::File::FLAG_READ |
                      base::File::FLAG_WRITE | base::File::FLAG_DELETE_ON_CLOSE;
-@@ -6625,8 +6832,9 @@ void RenderProcessHostImpl::ProvideSwapFileForRenderer() {
+@@ -6625,8 +6817,9 @@ void RenderProcessHostImpl::ProvideSwapFileForRenderer() {
              // provide a file, the renderer will not wait for one (see the
              // incognito case above, the renderer deals with no file being
              // provided).
@@ -27967,113 +27868,6 @@ index f3ff290f30864e8af916537437708afdb912e7cc..9dedf9524a4760dd5c091c396cb00f14
    // No special exceptions for cross-process loading. Block the load.
    return false;
  }
-diff --git a/extensions/browser/process_map.cc b/extensions/browser/process_map.cc
-index be4da3b8c49d436c2cd5a6c57ccab3a4829c9bec..13664b0f684a7db0d5b2ac94f2f122cf138f67bb 100644
---- a/extensions/browser/process_map.cc
-+++ b/extensions/browser/process_map.cc
-@@ -10,6 +10,7 @@
- 
- #include "base/containers/map_util.h"
- #include "base/types/optional_util.h"
-+#include "build/build_config.h"
- #include "components/guest_view/buildflags/buildflags.h"
- #include "content/public/browser/child_process_security_policy.h"
- #include "content/public/browser/render_process_host.h"
-@@ -19,6 +20,7 @@
- #include "extensions/browser/process_map_factory.h"
- #include "extensions/browser/script_injection_tracker.h"
- #include "extensions/buildflags/buildflags.h"
-+#include "extensions/common/constants.h"
- #include "extensions/common/extension.h"
- #include "extensions/common/extension_id.h"
- #include "extensions/common/features/feature.h"
-@@ -30,7 +32,6 @@
- #endif
- 
- #if BUILDFLAG(ENABLE_PDF)
--#include "extensions/common/constants.h"
- #include "pdf/pdf_features.h"
- #endif
- 
-@@ -74,11 +75,27 @@ int ProcessMap::Remove(content::ChildProcessId process_id) {
- 
- bool ProcessMap::Contains(const ExtensionId& extension_id_in,
-                           content::ChildProcessId process_id) const {
-+#if BUILDFLAG(IS_OHOS)
-+  // A phone runs single-process: one renderer, inside the browser, holds
-+  // every page and every extension. The map keeps one extension per
-+  // process, so whichever extension started first owned it and every other
-+  // one was "not in its process" -- its page's own stylesheets and scripts
-+  // were refused, its API context was taken for a web page's. Every
-+  // extension is in the one process there is.
-+  if (content::RenderProcessHost::run_renderer_in_process()) {
-+    return true;
-+  }
-+#endif
-   auto* extension_id = base::FindOrNull(items_, process_id);
-   return extension_id && *extension_id == extension_id_in;
- }
- 
- bool ProcessMap::Contains(content::ChildProcessId process_id) const {
-+#if BUILDFLAG(IS_OHOS)
-+  if (content::RenderProcessHost::run_renderer_in_process()) {
-+    return true;
-+  }
-+#endif
-   return items_.contains(process_id);
- }
- 
-@@ -195,9 +212,30 @@ mojom::ContextType ProcessMap::GetMostLikelyContextType(
-   // TODO(crbug.com/40676105): Move this into the !extension if statement below
-   // or document why we want to return WEBUI_CONTEXT for content scripts in
-   // WebUIs.
-+#if BUILDFLAG(IS_OHOS)
-+  // With one process for everything, that process also hosts every WebUI
-+  // page -- the new tab page, chrome://extensions -- so it always has WebUI
-+  // bindings, and every extension context in it, its service worker
-+  // included, was classified as WebUI. tabs.*, webNavigation.* and every
-+  // other extension event then failed the availability check at dispatch
-+  // and were dropped without a word. An extension's contexts are
-+  // classified as an extension's; WebUI pages, which have no extension,
-+  // still come out as WebUI. In single-process mode, also restrict kWebUi
-+  // classification to actual chrome:// URLs so regular/other schemes are not
-+  // misclassified by shared process bindings.
-+  if (ProcessHasWebUIBindings(process_id)) {
-+    if (!content::RenderProcessHost::run_renderer_in_process()) {
-+      return mojom::ContextType::kWebUi;
-+    }
-+    if (!extension && url && url->SchemeIs(content::kChromeUIScheme)) {
-+      return mojom::ContextType::kWebUi;
-+    }
-+  }
-+#else
-   if (ProcessHasWebUIBindings(process_id)) {
-     return mojom::ContextType::kWebUi;
-   }
-+#endif
- 
-   if (!extension) {
-     // Note that blob/filesystem schemes associated with an inner URL of
-@@ -210,6 +248,19 @@ mojom::ContextType ProcessMap::GetMostLikelyContextType(
-   }
- 
-   const ExtensionId& extension_id = extension->id();
-+#if BUILDFLAG(IS_OHOS)
-+  // With one process for everything, Contains() is true for every
-+  // extension, and without this every context an extension has on a non-
-+  // extension page (content scripts) would be classified as the extension's
-+  // own privileged pages. What the process cannot tell apart, the URL can:
-+  // an extension's own contexts are on its own chrome-extension:// origin,
-+  // and contexts on other URLs are content scripts.
-+  if (content::RenderProcessHost::run_renderer_in_process() && url &&
-+      (!url->SchemeIs(extensions::kExtensionScheme) ||
-+       url->host() != extension->id())) {
-+    return mojom::ContextType::kContentScript;
-+  }
-+#endif
-   if (!Contains(extension_id, process_id)) {
-     // If the process map doesn't contain the process, it might be an extension
-     // frame in a webview.
 diff --git a/extensions/browser/updater/extension_downloader.cc b/extensions/browser/updater/extension_downloader.cc
 index 765a97141fea8dfdfe6ef5e178c62961dd110ad3..86c4e387ed811de2824f119b432413a80e96d13b 100644
 --- a/extensions/browser/updater/extension_downloader.cc
