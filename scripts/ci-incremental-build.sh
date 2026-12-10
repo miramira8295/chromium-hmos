@@ -43,6 +43,9 @@ mkdir -p "$status_dir"
 die() { printf '%s\n' "$*" >&2; exit 1; }
 say() { printf '== %s\n' "$*"; }
 
+if [[ "${CHROMIUM_MAJOR:-157}" == 159 && "$src" != /root/chromium-159/src ]]; then
+  die "Chromium 159 requires /root/chromium-159/src"
+fi
 [[ -d "$src" ]] || die "no Chromium tree at $src"
 [[ -f "${src}/${out}/args.gn" ]] || die "no GN output at ${src}/${out}"
 
@@ -168,10 +171,9 @@ if [[ -n "${PACKAGE_ONLY:-}" ]]; then
 else
   compiled_here=true
 
-  if [[ "${CHROMIUM_MAJOR:-157}" =~ ^(157|158)$ ]]; then
-    # Preparation applies the rebased snapshot, including the shared patches
-    # recorded by checksum in migration-157/manifest.json. Replaying the 155
-    # hunks here would restore interfaces removed by Chromium 157.
+  if [[ "${CHROMIUM_MAJOR:-157}" =~ ^(157|158|159)$ ]]; then
+    # Preparation applies each milestone's native snapshot. The M159
+    # snapshot also contains the incremental patches listed below for M158.
     say "${CHROMIUM_MAJOR:-157} uses the complete migrated native snapshot"
     if [[ "${CHROMIUM_MAJOR:-157}" == 158 ]]; then
       apply_incremental_patch "${repo_root}/patches/ohos-lumie-shell-action-158.patch"

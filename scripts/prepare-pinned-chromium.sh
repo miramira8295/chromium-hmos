@@ -2,9 +2,9 @@
 # Preparation and native compilation are exclusively push-CI operations.
 set -euo pipefail
 major="${1:?engine milestone required}"
-[[ "$major" == 157 || "$major" == 158 ]] || exit 1
+[[ "$major" =~ ^(157|158|159)$ ]] || exit 1
 [[ "${GITHUB_REF_NAME:-}" == "hmos-$major-adapter" ]] || exit 1
-[[ "$major" == 158 || "${GITHUB_ACTIONS:-}" == true ]] || exit 1
+[[ "$major" != 157 || "${GITHUB_ACTIONS:-}" == true ]] || exit 1
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly repo_root
 readonly root="/root/chromium-$major"
