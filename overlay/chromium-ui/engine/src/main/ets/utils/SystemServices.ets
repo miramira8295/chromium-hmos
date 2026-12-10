@@ -8,6 +8,7 @@
 // The names are the ones the C++ side calls with; keep the two in step.
 
 import { common } from '@kit.AbilityKit';
+import { window } from '@kit.ArkUI';
 import { SystemServiceBridge, SystemServiceEmitter, SystemServiceHandler,
   SystemServiceHandlerFactory } from './SystemServiceBridge';
 import { BackgroundAudioService } from './BackgroundAudioService';
@@ -45,7 +46,8 @@ export function registerShellSystemService(service: string,
 }
 
 export function registerSystemServices(bridge: SystemServiceBridge,
-  context: common.UIAbilityContext): void {
+  context: common.UIAbilityContext,
+  resolveWindow?: () => window.Window | null): void {
   // The shell's first, so the engine's own overwrite them on a clash.
   shellServices.forEach((factory: SystemServiceHandlerFactory, name: string) => {
     bridge.register(name, factory);
@@ -53,7 +55,7 @@ export function registerSystemServices(bridge: SystemServiceBridge,
   bridge.register('tts', (emit: SystemServiceEmitter): SystemServiceHandler => new TtsService(emit));
   bridge.register('notification',
     (emit: SystemServiceEmitter): SystemServiceHandler => new NotificationService(context, emit));
-  bridge.register('orientation', (): SystemServiceHandler => new OrientationService(context));
+  bridge.register('orientation', (): SystemServiceHandler => new OrientationService(context, resolveWindow));
   bridge.register('shape', (): SystemServiceHandler => new ShapeDetectionService());
   bridge.register('userauth', (): SystemServiceHandler => new UserAuthService());
   bridge.register('backgroundaudio',

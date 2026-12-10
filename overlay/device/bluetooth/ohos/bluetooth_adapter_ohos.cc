@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/strings/string_util.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/values.h"
 #include "device/bluetooth/bluetooth_discovery_session_outcome.h"
@@ -169,7 +170,8 @@ void BluetoothAdapterOhos::RemovePairingDelegateInternal(
 void BluetoothAdapterOhos::OnInitialized(base::OnceClosure callback,
                                          base::DictValue response) {
   initialized_ = true;
-  present_ = response.FindBool("ok").value_or(false);
+  present_ = response.FindBool("present").value_or(
+      response.FindBool("ok").value_or(false));
   powered_ = response.FindBool("powered").value_or(false);
   std::move(callback).Run();
 }
@@ -177,7 +179,13 @@ void BluetoothAdapterOhos::OnInitialized(base::OnceClosure callback,
 void BluetoothAdapterOhos::OnScanStarted(
     DiscoverySessionResultCallback callback, base::DictValue response) {
   const bool success = response.FindBool("ok").value_or(false);
+  const bool was_discovering = discovering_;
   discovering_ = success;
+  if (was_discovering != discovering_) {
+    for (auto &observer : observers_) {
+      observer.AdapterDiscoveringChanged(this, discovering_);
+    }
+  }
   std::move(callback).Run(
       /*is_error=*/!success, success
                                  ? UMABluetoothDiscoverySessionOutcome::SUCCESS
@@ -186,7 +194,13 @@ void BluetoothAdapterOhos::OnScanStarted(
 
 void BluetoothAdapterOhos::OnScanStopped(
     DiscoverySessionResultCallback callback, base::DictValue response) {
+  const bool was_discovering = discovering_;
   discovering_ = false;
+  if (was_discovering) {
+    for (auto &observer : observers_) {
+      observer.AdapterDiscoveringChanged(this, false);
+    }
+  }
   std::move(callback).Run(/*is_error=*/false,
                           UMABluetoothDiscoverySessionOutcome::SUCCESS);
   for (const auto &entry : devices_) {
@@ -209,6 +223,13 @@ void BluetoothAdapterOhos::OnPlatformEvent(const base::DictValue &event) {
       powered_ = powered;
       NotifyAdapterPoweredChanged(powered_);
     }
+    if (!powered_ && discovering_) {
+      discovering_ = false;
+      MarkDiscoverySessionsAsInactive();
+      for (auto &observer : observers_) {
+        observer.AdapterDiscoveringChanged(this, false);
+      }
+    }
     return;
   }
   if (*type == "connectionState") {
@@ -216,7 +237,7 @@ void BluetoothAdapterOhos::OnPlatformEvent(const base::DictValue &event) {
     if (!address) {
       return;
     }
-    auto it = devices_.find(*address);
+    auto it = devices_.find(base::ToUpperASCII(*address));
     if (it != devices_.end()) {
       static_cast<BluetoothDeviceOhos *>(it->second.get())
           ->OnGattConnectionState(event.FindBool("connected").value_or(false));
@@ -229,7 +250,7 @@ void BluetoothAdapterOhos::OnPlatformEvent(const base::DictValue &event) {
     if (!address || !identifier) {
       return;
     }
-    auto it = devices_.find(*address);
+    auto it = devices_.find(base::ToUpperASCII(*address));
     if (it != devices_.end()) {
       static_cast<BluetoothDeviceOhos *>(it->second.get())
           ->OnCharacteristicValue(*identifier, ReadBytes(event.Find("value")));
@@ -238,10 +259,11 @@ void BluetoothAdapterOhos::OnPlatformEvent(const base::DictValue &event) {
 }
 
 void BluetoothAdapterOhos::OnScanResult(const base::DictValue &event) {
-  const std::string *address = event.FindString("address");
-  if (!address || address->empty()) {
+  const std::string *raw_address = event.FindString("address");
+  if (!raw_address || raw_address->empty()) {
     return;
   }
+  const std::string address = base::ToUpperASCII(*raw_address);
   const std::string *name_value = event.FindString("name");
   std::optional<std::string> name;
   if (name_value && !name_value->empty()) {
@@ -251,13 +273,13 @@ void BluetoothAdapterOhos::OnScanResult(const base::DictValue &event) {
 
   BluetoothDeviceOhos *device = nullptr;
   bool is_new = false;
-  auto it = devices_.find(*address);
+  auto it = devices_.find(address);
   if (it == devices_.end()) {
     is_new = true;
-    auto new_device = std::make_unique<BluetoothDeviceOhos>(this, *address,
+    auto new_device = std::make_unique<BluetoothDeviceOhos>(this, address,
                                                             name, connectable);
     device = new_device.get();
-    devices_[*address] = std::move(new_device);
+    devices_[address] = std::move(new_device);
   } else {
     device = static_cast<BluetoothDeviceOhos *>(it->second.get());
     device->UpdateScanData(name, connectable);
@@ -267,7 +289,10 @@ void BluetoothAdapterOhos::OnScanResult(const base::DictValue &event) {
   if (const base::ListValue *values = event.FindList("uuids")) {
     for (const base::Value &value : *values) {
       if (value.is_string()) {
-        uuids.emplace_back(value.GetString());
+        BluetoothUUID uuid(value.GetString());
+        if (uuid.IsValid()) {
+          uuids.push_back(std::move(uuid));
+        }
       }
     }
   }
@@ -278,10 +303,13 @@ void BluetoothAdapterOhos::OnScanResult(const base::DictValue &event) {
       if (!value.is_dict()) {
         continue;
       }
-      const std::string *uuid = value.GetDict().FindString("uuid");
-      if (uuid) {
-        service_data.emplace(BluetoothUUID(*uuid),
-                             ReadBytes(value.GetDict().Find("value")));
+      const std::string *uuid_str = value.GetDict().FindString("uuid");
+      if (uuid_str) {
+        BluetoothUUID uuid(*uuid_str);
+        if (uuid.IsValid()) {
+          service_data.emplace(std::move(uuid),
+                               ReadBytes(value.GetDict().Find("value")));
+        }
       }
     }
   }

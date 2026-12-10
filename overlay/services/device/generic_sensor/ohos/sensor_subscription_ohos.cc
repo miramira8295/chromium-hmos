@@ -5,6 +5,7 @@
 #include "services/device/generic_sensor/ohos/sensor_subscription_ohos.h"
 
 #include <sensors/oh_sensor.h>
+#include <time.h>
 
 #include <map>
 #include <utility>
@@ -14,20 +15,34 @@
 #include "base/no_destructor.h"
 #include "base/synchronization/lock.h"
 #include "base/thread_annotations.h"
+#include "base/time/time.h"
+#include "services/device/generic_sensor/ohos/sensor_types_ohos.h"
 
 namespace device::ohos {
+
+namespace {
+
+int64_t ClockNowNs(clockid_t clock_id) {
+  struct timespec ts {};
+  if (clock_gettime(clock_id, &ts) != 0) {
+    return 0;
+  }
+  return static_cast<int64_t>(ts.tv_sec) * 1'000'000'000LL + ts.tv_nsec;
+}
+
+}  // namespace
 
 class SensorEventRelay : public base::RefCountedThreadSafe<SensorEventRelay> {
  public:
   explicit SensorEventRelay(SensorSubscription::EventCallback callback)
       : callback_(std::move(callback)) {}
 
-  void Deliver(int64_t timestamp_ns,
+  void Deliver(double timestamp_seconds,
                double value1,
                double value2,
                double value3,
                double value4) {
-    callback_.Run(timestamp_ns, value1, value2, value3, value4);
+    callback_.Run(timestamp_seconds, value1, value2, value3, value4);
   }
 
  private:
@@ -96,7 +111,9 @@ void OnSensorEvent(Sensor_Event* event) {
   float* data = nullptr;
   uint32_t length = 0;
   const int32_t data_result = OH_SensorEvent_GetData(event, &data, &length);
-  if (data_result != SENSOR_SUCCESS || !data || (length != 3 && length != 4)) {
+  double values[4] = {};
+  if (data_result != SENSOR_SUCCESS ||
+      !NormalizeSensorReadingValues(type, data, length, values)) {
     LOG(ERROR) << "OH_SensorEvent_GetData failed for type " << type
                << ": result=" << data_result << ", length=" << length;
     return;
@@ -110,8 +127,13 @@ void OnSensorEvent(Sensor_Event* event) {
     return;
   }
 
-  relay->Deliver(timestamp_ns, data[0], data[1], data[2],
-                 length == 4 ? data[3] : 0.0);
+  const base::TimeTicks now_ticks = base::TimeTicks::Now();
+  const int64_t boot_now_ns = ClockNowNs(CLOCK_BOOTTIME);
+  const int64_t mono_now_ns = ClockNowNs(CLOCK_MONOTONIC);
+  const double timestamp_seconds = SensorTimestampNsToTimeTicksSeconds(
+      timestamp_ns, boot_now_ns, mono_now_ns, now_ticks);
+
+  relay->Deliver(timestamp_seconds, values[0], values[1], values[2], values[3]);
 }
 
 void LogDestroyError(const char* function, int32_t result) {

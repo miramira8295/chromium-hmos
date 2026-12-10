@@ -205,6 +205,7 @@
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/page_visibility_state.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 #include "content/public/common/content_switches.h"
@@ -1005,7 +1006,23 @@ std::optional<ContentSettingsType> ContentTypeForOhosPermission(
   if (permission == "ohos.permission.MICROPHONE") {
     return ContentSettingsType::MEDIASTREAM_MIC;
   }
+  if (permission == "ohos.permission.LOCATION" ||
+      permission == "ohos.permission.APPROXIMATELY_LOCATION") {
+    return ContentSettingsType::GEOLOCATION;
+  }
   return std::nullopt;
+}
+
+void ClearRequestedPermissionsIfReset(ContentSettingsType type,
+                                      ::system_permission_settings::SystemPermission state) {
+  // HarmonyOS API 20+ reports "Ask every time" / reclaimed one-time grants as
+  // kNotDetermined; clear any per-run guard so future requests can re-prompt.
+  if (state == ::system_permission_settings::SystemPermission::kDenied) {
+    return;
+  }
+  for (const char* permission : OhosPermissionsFor(type)) {
+    PermissionsAlreadyRequested().erase(permission);
+  }
 }
 
 constexpr ContentSettingsType kOhosBackedPermissions[] = {
@@ -1045,6 +1062,12 @@ int& NextPermissionRequestId() {
 // the HarmonyOS prompt is still on screen.
 void RequestOhosPermissionsFor(ContentSettingsType content_type,
                                base::OnceClosure done = base::OnceClosure()) {
+  const auto current_state =
+      ::system_permission_settings::GetOhosSystemPermission(content_type);
+  if (current_state ==
+      ::system_permission_settings::SystemPermission::kNotDetermined) {
+    ClearRequestedPermissionsIfReset(content_type, current_state);
+  }
   base::ListValue wanted;
   std::optional<int> in_flight_request_id;
   for (const char* permission : OhosPermissionsFor(content_type)) {
@@ -1064,13 +1087,6 @@ void RequestOhosPermissionsFor(ContentSettingsType content_type,
         PendingPermissionRequests()[*in_flight_request_id].push_back(
             std::move(done));
       } else {
-        if (::system_permission_settings::GetOhosSystemPermission(
-                content_type) ==
-            ::system_permission_settings::SystemPermission::kNotDetermined) {
-          ::system_permission_settings::SetOhosSystemPermission(
-              content_type,
-              ::system_permission_settings::SystemPermission::kDenied);
-        }
         std::move(done).Run();
       }
     }
@@ -4725,20 +4741,26 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
     };
 #if BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
     if (const std::string* location = command.FindString("location")) {
+      const auto state = parse_permission_state(*location);
       ::system_permission_settings::SetOhosSystemPermission(
-          ContentSettingsType::GEOLOCATION, parse_permission_state(*location));
+          ContentSettingsType::GEOLOCATION, state);
+      ClearRequestedPermissionsIfReset(ContentSettingsType::GEOLOCATION, state);
       SystemGeolocationSourceOhos::NotifyPermissionChanged();
     }
 #endif
     if (const std::string* camera = command.FindString("camera")) {
+      const auto state = parse_permission_state(*camera);
       ::system_permission_settings::SetOhosSystemPermission(
-          ContentSettingsType::MEDIASTREAM_CAMERA,
-          parse_permission_state(*camera));
+          ContentSettingsType::MEDIASTREAM_CAMERA, state);
+      ClearRequestedPermissionsIfReset(ContentSettingsType::MEDIASTREAM_CAMERA,
+                                       state);
     }
     if (const std::string* microphone = command.FindString("microphone")) {
+      const auto state = parse_permission_state(*microphone);
       ::system_permission_settings::SetOhosSystemPermission(
-          ContentSettingsType::MEDIASTREAM_MIC,
-          parse_permission_state(*microphone));
+          ContentSettingsType::MEDIASTREAM_MIC, state);
+      ClearRequestedPermissionsIfReset(ContentSettingsType::MEDIASTREAM_MIC,
+                                       state);
     }
     return;
   }
@@ -4748,6 +4770,7 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
     const base::ListValue* denied_values = command.FindList("denied");
     const size_t granted = granted_values ? granted_values->size() : 0u;
     const size_t denied = denied_values ? denied_values->size() : 0u;
+    bool geolocation_updated = false;
     // Record the outcome before running the continuation: the thing waiting
     // on it is about to ask whether the permission is allowed.
     for (const auto& [answered, outcome] :
@@ -4768,6 +4791,9 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
         if (type) {
           ::system_permission_settings::SetOhosSystemPermission(*type,
                                                                 outcome);
+          if (*type == ContentSettingsType::GEOLOCATION) {
+            geolocation_updated = true;
+          }
         }
       }
     }
@@ -4785,8 +4811,16 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
                     kNotDetermined) {
           ::system_permission_settings::SetOhosSystemPermission(
               *type, ::system_permission_settings::SystemPermission::kDenied);
+          if (*type == ContentSettingsType::GEOLOCATION) {
+            geolocation_updated = true;
+          }
         }
       }
+#if BUILDFLAG(OS_LEVEL_GEOLOCATION_PERMISSION_SUPPORTED)
+      if (geolocation_updated) {
+        SystemGeolocationSourceOhos::NotifyPermissionChanged();
+      }
+#endif
       std::erase_if(InFlightPermissionRequests(), [id = *request_id](const auto& item) {
         return item.second == id;
       });
@@ -6887,6 +6921,20 @@ void UpdateAuraShellPrintOutputDirectory(const std::string& output_directory) {
   state.print_output_directory = output_directory;
 }
 
+std::string GetAuraShellComponentIdForContents(content::WebContents* contents) {
+  if (!contents) {
+    return std::string();
+  }
+  BrowserWindowInterface* browser = FindBrowserForWebContents(contents);
+  if (!browser) {
+    return std::string();
+  }
+  const gfx::AcceleratedWidget widget = GetBrowserWidget(browser);
+  return widget == gfx::kNullAcceleratedWidget
+             ? std::string()
+             : ui::GetOhosComponentIdForWidget(widget);
+}
+
 bool RequestAuraShellSystemPrint(content::WebContents* contents) {
   if (!contents) {
     BrowserWindowInterface* browser = GetActiveBrowser();
@@ -8224,16 +8272,29 @@ std::map<int, base::WeakPtr<ShellNfc>>& ShellNfcSessions() {
 
 // One per document that uses NDEFReader. Scanning runs while the page has a
 // watch; a write or makeReadOnly waits for the shell's answer.
-class ShellNfc : public content::DocumentService<device::mojom::NFC> {
+class ShellNfc : public content::DocumentService<device::mojom::NFC>,
+                 public content::WebContentsObserver {
  public:
   ShellNfc(content::RenderFrameHost& frame,
            mojo::PendingReceiver<device::mojom::NFC> receiver,
            base::SelfDeletingPassKey key)
       : DocumentService(frame, std::move(receiver), key),
+        content::WebContentsObserver(
+            content::WebContents::FromRenderFrameHost(&frame)),
         session_id_(NextShellPickerRequestId()) {
     ShellNfcSessions()[session_id_] = weak_factory_.GetWeakPtr();
   }
 
+  // content::WebContentsObserver:
+  void OnVisibilityChanged(content::Visibility visibility) override {
+    if (watch_ids_.empty() && pending_watches_.empty() && !push_callback_ &&
+        !read_only_callback_) {
+      return;
+    }
+    base::DictValue event;
+    event.Set("visible", IsFrameVisible());
+    Dispatch("nfcSessionVisibility", std::move(event));
+  }
 
   // device::mojom::NFC:
   void SetClient(mojo::PendingRemote<device::mojom::NFCClient> client) override {
@@ -8244,6 +8305,18 @@ class ShellNfc : public content::DocumentService<device::mojom::NFC> {
   void Push(device::mojom::NDEFMessagePtr message,
             device::mojom::NDEFWriteOptionsPtr options,
             PushCallback callback) override {
+    if (!IsFrameVisible()) {
+      std::move(callback).Run(device::mojom::NDEFError::New(
+          device::mojom::NDEFErrorType::NOT_ALLOWED,
+          "NFC operations are only allowed in the active visible tab."));
+      return;
+    }
+    if (!EnsureUserActivation()) {
+      std::move(callback).Run(device::mojom::NDEFError::New(
+          device::mojom::NDEFErrorType::NOT_ALLOWED,
+          "NFC operation requires user activation."));
+      return;
+    }
     // A new write replaces the one still waiting for a tag, as on Android.
     FinishWrite(device::mojom::NDEFError::New(
         device::mojom::NDEFErrorType::OPERATION_CANCELLED,
@@ -8262,11 +8335,25 @@ class ShellNfc : public content::DocumentService<device::mojom::NFC> {
   void CancelPush() override {
     if (push_callback_) {
       FinishWrite(Cancelled());
-      Dispatch("nfcWriteCancel", base::DictValue());
+      base::DictValue event;
+      event.Set("nfcOperation", "push");
+      Dispatch("nfcWriteCancel", std::move(event));
     }
   }
 
   void MakeReadOnly(MakeReadOnlyCallback callback) override {
+    if (!IsFrameVisible()) {
+      std::move(callback).Run(device::mojom::NDEFError::New(
+          device::mojom::NDEFErrorType::NOT_ALLOWED,
+          "NFC operations are only allowed in the active visible tab."));
+      return;
+    }
+    if (!EnsureUserActivation()) {
+      std::move(callback).Run(device::mojom::NDEFError::New(
+          device::mojom::NDEFErrorType::NOT_ALLOWED,
+          "NFC operation requires user activation."));
+      return;
+    }
     FinishReadOnly(device::mojom::NDEFError::New(
         device::mojom::NDEFErrorType::OPERATION_CANCELLED,
         "Make read-only is cancelled due to a new request."));
@@ -8277,7 +8364,9 @@ class ShellNfc : public content::DocumentService<device::mojom::NFC> {
   void CancelMakeReadOnly() override {
     if (read_only_callback_) {
       FinishReadOnly(Cancelled());
-      Dispatch("nfcWriteCancel", base::DictValue());
+      base::DictValue event;
+      event.Set("nfcOperation", "makeReadOnly");
+      Dispatch("nfcWriteCancel", std::move(event));
     }
   }
 
@@ -8285,6 +8374,18 @@ class ShellNfc : public content::DocumentService<device::mojom::NFC> {
   // (nfcScanStarted), so a refusal rejects the page's scan() rather than
   // arriving later as a reading error.
   void Watch(uint32_t id, WatchCallback callback) override {
+    if (!IsFrameVisible()) {
+      std::move(callback).Run(device::mojom::NDEFError::New(
+          device::mojom::NDEFErrorType::NOT_ALLOWED,
+          "NFC operations are only allowed in the active visible tab."));
+      return;
+    }
+    if (!EnsureUserActivation()) {
+      std::move(callback).Run(device::mojom::NDEFError::New(
+          device::mojom::NDEFErrorType::NOT_ALLOWED,
+          "NFC operation requires user activation."));
+      return;
+    }
     const bool first = watch_ids_.empty();
     watch_ids_.insert(id);
     if (scan_started_) {
@@ -8321,7 +8422,7 @@ class ShellNfc : public content::DocumentService<device::mojom::NFC> {
 
   // From the shell.
   void OnTagRead(const base::DictValue& command) {
-    if (watch_ids_.empty() || !client_) {
+    if (watch_ids_.empty() || !client_ || !IsFrameVisible()) {
       return;
     }
     const base::ListValue* records = command.FindList("ndefRecords");
@@ -8362,12 +8463,41 @@ class ShellNfc : public content::DocumentService<device::mojom::NFC> {
  private:
   ~ShellNfc() override {
     ShellNfcSessions().erase(session_id_);
-    if (!watch_ids_.empty()) {
+    if (!watch_ids_.empty() || !pending_watches_.empty()) {
       Dispatch("nfcScanStop", base::DictValue());
+    }
+    if (push_callback_) {
+      base::DictValue event;
+      event.Set("nfcOperation", "push");
+      Dispatch("nfcWriteCancel", std::move(event));
+    }
+    if (read_only_callback_) {
+      base::DictValue event;
+      event.Set("nfcOperation", "makeReadOnly");
+      Dispatch("nfcWriteCancel", std::move(event));
     }
     FinishWatches(Cancelled());
     FinishWrite(Cancelled());
     FinishReadOnly(Cancelled());
+  }
+
+  bool IsFrameVisible() const {
+    content::WebContents* contents = web_contents();
+    return contents && render_frame_host().IsActive() &&
+           render_frame_host().GetVisibilityState() ==
+               content::PageVisibilityState::kVisible &&
+           contents->GetVisibility() == content::Visibility::VISIBLE;
+  }
+
+  bool EnsureUserActivation() {
+    if (user_activation_verified_) {
+      return true;
+    }
+    if (!render_frame_host().HasTransientUserActivation()) {
+      return false;
+    }
+    user_activation_verified_ = true;
+    return true;
   }
 
   static device::mojom::NDEFErrorPtr Cancelled() {
@@ -8410,6 +8540,7 @@ class ShellNfc : public content::DocumentService<device::mojom::NFC> {
   }
 
   const int session_id_;
+  bool user_activation_verified_ = false;
   mojo::Remote<device::mojom::NFCClient> client_;
   std::set<uint32_t> watch_ids_;
   bool scan_started_ = false;

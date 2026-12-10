@@ -6,10 +6,14 @@
 
 #include <sensors/oh_sensor.h>
 
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <map>
 
 #include "base/logging.h"
 #include "base/no_destructor.h"
+#include "base/synchronization/lock.h"
 
 namespace device::ohos {
 
@@ -18,14 +22,22 @@ namespace {
 // 200ms, the period the ArkWeb sensor adapter used.
 constexpr double kDefaultSamplePeriodNs = 200000000.0;
 constexpr double kNanosecondsPerSecond = 1000000000.0;
+constexpr int64_t kDefaultMaxSamplingIntervalNs = 10'000'000'000LL;  // 10s (0.1Hz)
+constexpr int64_t kMinClockPlausibilitySkewNs = -100'000'000LL;      // -100ms
+constexpr int64_t kMaxClockPlausibilityAgeNs = 10'000'000'000LL;     // +10s
 
 using CapabilitiesMap = std::map<Sensor_Type, SensorCapabilities>;
 
-// Everything the platform reports, read once.
+bool IsPlausibleSampleAgeNs(int64_t age_ns) {
+  return age_ns >= kMinClockPlausibilitySkewNs &&
+         age_ns <= kMaxClockPlausibilityAgeNs;
+}
+
+// Everything the platform reports.
 //
 // OH_Sensor_GetInfos is a two-call API: the first asks how many sensors there
-// are, the second fills an array of that size. Both the array and the count
-// have to survive to OH_Sensor_DestroyInfos, so neither is reused.
+// are, the second fills an array of that size. Preserve `allocated_count` for
+// OH_Sensor_DestroyInfos even if the second OH_Sensor_GetInfos updates `count`.
 CapabilitiesMap ReadCapabilities() {
   CapabilitiesMap capabilities;
 
@@ -35,44 +47,55 @@ CapabilitiesMap ReadCapabilities() {
     return capabilities;
   }
 
-  Sensor_Info** infos = OH_Sensor_CreateInfos(count);
+  const uint32_t allocated_count = count;
+  Sensor_Info** infos = OH_Sensor_CreateInfos(allocated_count);
   if (!infos) {
-    LOG(ERROR) << "OH_Sensor_CreateInfos returned null for " << count
-               << " sensors";
+    LOG(ERROR) << "OH_Sensor_CreateInfos returned null for "
+               << allocated_count << " sensors";
     return capabilities;
   }
   if (OH_Sensor_GetInfos(infos, &count) != SENSOR_SUCCESS) {
-    LOG(ERROR) << "OH_Sensor_GetInfos failed for " << count << " sensors";
-    OH_Sensor_DestroyInfos(infos, count);
+    LOG(ERROR) << "OH_Sensor_GetInfos failed for " << allocated_count
+               << " sensors";
+    OH_Sensor_DestroyInfos(infos, allocated_count);
     return capabilities;
   }
 
-  for (uint32_t i = 0; i < count; ++i) {
+  const uint32_t populated_count = std::min(count, allocated_count);
+  for (uint32_t i = 0; i < populated_count; ++i) {
     Sensor_Type type;
     if (OH_SensorInfo_GetType(infos[i], &type) != SENSOR_SUCCESS) {
       continue;
     }
-    SensorCapabilities entry;
-    if (OH_SensorInfo_GetMinSamplingInterval(
-            infos[i], &entry.min_sampling_interval_ns) != SENSOR_SUCCESS ||
-        OH_SensorInfo_GetMaxSamplingInterval(
-            infos[i], &entry.max_sampling_interval_ns) != SENSOR_SUCCESS) {
-      // Present but unwilling to say at what rate. Leaving it out of the map
-      // reports it as absent, which is the answer that keeps Chromium from
-      // subscribing at a rate the sensor never agreed to.
+    int64_t min_ns = 0;
+    int64_t max_ns = 0;
+    if (OH_SensorInfo_GetMinSamplingInterval(infos[i], &min_ns) !=
+            SENSOR_SUCCESS ||
+        OH_SensorInfo_GetMaxSamplingInterval(infos[i], &max_ns) !=
+            SENSOR_SUCCESS) {
       LOG(ERROR) << "Sensor " << type << " reports no sampling interval";
       continue;
     }
-    capabilities[type] = entry;
+    if (auto normalized = NormalizeSensorCapabilities(min_ns, max_ns)) {
+      capabilities[type] = *normalized;
+    }
   }
 
-  OH_Sensor_DestroyInfos(infos, count);
+  OH_Sensor_DestroyInfos(infos, allocated_count);
   return capabilities;
 }
 
-const CapabilitiesMap& Capabilities() {
-  static base::NoDestructor<CapabilitiesMap> capabilities(ReadCapabilities());
-  return *capabilities;
+CapabilitiesMap& GetCapabilitiesCacheLocked() {
+  static base::NoDestructor<CapabilitiesMap> cache;
+  if (cache->empty()) {
+    *cache = ReadCapabilities();
+  }
+  return *cache;
+}
+
+base::Lock& GetCapabilitiesLock() {
+  static base::NoDestructor<base::Lock> lock;
+  return *lock;
 }
 
 }  // namespace
@@ -90,7 +113,9 @@ std::optional<Sensor_Type> ToOhosSensorType(mojom::SensorType type) {
     case mojom::SensorType::MAGNETOMETER:
       return SENSOR_TYPE_MAGNETIC_FIELD;
     case mojom::SensorType::ABSOLUTE_ORIENTATION_EULER_ANGLES:
-      return SENSOR_TYPE_ORIENTATION;
+      // SENSOR_TYPE_ORIENTATION uses Z-X-Y Euler order; the provider fuses
+      // X-Y-Z from ABSOLUTE_ORIENTATION_QUATERNION instead.
+      return std::nullopt;
     case mojom::SensorType::ABSOLUTE_ORIENTATION_QUATERNION:
       return SENSOR_TYPE_ROTATION_VECTOR;
     case mojom::SensorType::RELATIVE_ORIENTATION_QUATERNION:
@@ -110,7 +135,8 @@ std::optional<Sensor_Type> ToOhosSensorType(mojom::SensorType type) {
 }
 
 std::optional<SensorCapabilities> GetSensorCapabilities(Sensor_Type type) {
-  const CapabilitiesMap& capabilities = Capabilities();
+  base::AutoLock auto_lock(GetCapabilitiesLock());
+  const CapabilitiesMap& capabilities = GetCapabilitiesCacheLocked();
   const auto it = capabilities.find(type);
   if (it == capabilities.end()) {
     return std::nullopt;
@@ -120,6 +146,76 @@ std::optional<SensorCapabilities> GetSensorCapabilities(Sensor_Type type) {
 
 double DefaultSensorFrequencyHz() {
   return kNanosecondsPerSecond / kDefaultSamplePeriodNs;
+}
+
+int64_t ClampSamplingIntervalNs(double frequency_hz,
+                                const SensorCapabilities& capabilities) {
+  if (!std::isfinite(frequency_hz) || frequency_hz <= 0.0) {
+    return capabilities.max_sampling_interval_ns;
+  }
+  const int64_t rounded =
+      std::llround(kNanosecondsPerSecond / frequency_hz);
+  return std::clamp(rounded, capabilities.min_sampling_interval_ns,
+                    capabilities.max_sampling_interval_ns);
+}
+
+std::optional<SensorCapabilities> NormalizeSensorCapabilities(
+    int64_t min_sampling_interval_ns,
+    int64_t max_sampling_interval_ns) {
+  if (min_sampling_interval_ns <= 0) {
+    return std::nullopt;
+  }
+  SensorCapabilities entry;
+  entry.min_sampling_interval_ns = min_sampling_interval_ns;
+  entry.max_sampling_interval_ns =
+      max_sampling_interval_ns > 0
+          ? std::max(max_sampling_interval_ns, min_sampling_interval_ns)
+          : std::max(min_sampling_interval_ns, kDefaultMaxSamplingIntervalNs);
+  return entry;
+}
+
+double SensorTimestampNsToTimeTicksSeconds(int64_t timestamp_ns,
+                                           int64_t boot_now_ns,
+                                           int64_t mono_now_ns,
+                                           base::TimeTicks now_ticks) {
+  base::TimeTicks reading_ticks = now_ticks;
+  if (timestamp_ns > 0) {
+    const int64_t boot_age_ns = boot_now_ns - timestamp_ns;
+    const int64_t mono_age_ns = mono_now_ns - timestamp_ns;
+    const bool boot_ok = IsPlausibleSampleAgeNs(boot_age_ns);
+    const bool mono_ok = IsPlausibleSampleAgeNs(mono_age_ns);
+    if (boot_ok &&
+        (!mono_ok || std::llabs(boot_age_ns) <= std::llabs(mono_age_ns))) {
+      reading_ticks = now_ticks - base::Nanoseconds(boot_age_ns);
+    } else if (mono_ok) {
+      reading_ticks = now_ticks - base::Nanoseconds(mono_age_ns);
+    }
+  }
+  return (reading_ticks - base::TimeTicks()).InSecondsF();
+}
+
+bool NormalizeSensorReadingValues(Sensor_Type type,
+                                  const float* data,
+                                  uint32_t length,
+                                  double out_values[4]) {
+  if (!data || length < 3) {
+    return false;
+  }
+  out_values[0] = data[0];
+  out_values[1] = data[1];
+  out_values[2] = data[2];
+  if (length >= 4) {
+    out_values[3] = data[3];
+  } else if (type == SENSOR_TYPE_ROTATION_VECTOR ||
+             type == SENSOR_TYPE_GAME_ROTATION_VECTOR) {
+    const double sum_sq = out_values[0] * out_values[0] +
+                          out_values[1] * out_values[1] +
+                          out_values[2] * out_values[2];
+    out_values[3] = std::sqrt(std::max(0.0, 1.0 - sum_sq));
+  } else {
+    out_values[3] = 0.0;
+  }
+  return true;
 }
 
 }  // namespace device::ohos

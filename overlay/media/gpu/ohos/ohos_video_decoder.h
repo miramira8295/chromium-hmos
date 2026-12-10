@@ -211,6 +211,7 @@ class MEDIA_GPU_EXPORT OhosVideoDecoder final : public VideoDecoder {
   void OnSurfaceFrameReleased(uint32_t generation);
   void MaybeCompleteSurfaceDrain();
   void DestroyCodec();
+  void ClearCdmContext();
   // Drops every buffer index the codec has handed out and restarts it. Used
   // after end of stream (the codec takes no input in that state) and on
   // Reset().
@@ -252,6 +253,7 @@ class MEDIA_GPU_EXPORT OhosVideoDecoder final : public VideoDecoder {
   std::unique_ptr<CallbackRegistration> cdm_event_registration_;
   // Encrypted input is held while the CDM has no usable key.
   bool waiting_for_key_ = false;
+  bool need_flush_after_decrypt_error_ = false;
 
   // Identifies the current codec instance and flush epoch. Every callback
   // carries the value current when AVCodecKit invoked it, so tasks that refer

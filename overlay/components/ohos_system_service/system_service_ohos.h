@@ -6,6 +6,7 @@
 #define COMPONENTS_OHOS_SYSTEM_SERVICE_SYSTEM_SERVICE_OHOS_H_
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -52,9 +53,17 @@ using EventCallback =
 
 // Installed by the N-API layer once ArkTS has registered its handler, and
 // cleared (with a null callback) when it goes away. Thread-safe. The
-// dispatcher must accept calls from any thread.
-using Dispatcher = base::RepeatingCallback<void(const std::string& json)>;
+// dispatcher must accept calls from any thread, target `target_component_id`
+// when non-empty, and return the component ID that accepted the request (or
+// std::nullopt if the request was dropped).
+using Dispatcher = base::RepeatingCallback<std::optional<std::string>(
+    const std::string& target_component_id,
+    const std::string& json)>;
 void SetDispatcher(Dispatcher dispatcher);
+
+// Fails all outstanding calls dispatched to `component_id` when that window's
+// bridge shuts down while other windows remain open.
+void FailCallsForComponent(std::string_view component_id);
 
 // Whether ArkTS is attached right now.
 bool IsAvailable();
@@ -66,6 +75,12 @@ void Call(std::string_view service,
           std::string_view method,
           base::DictValue args,
           ReplyCallback reply);
+
+void CallForComponent(std::string_view component_id,
+                      std::string_view service,
+                      std::string_view method,
+                      base::DictValue args,
+                      ReplyCallback reply);
 
 // A bounded call for navigation checks. Timeout/cancellation removes the
 // pending reply; a late ArkTS answer is ignored. 0 means no dispatcher.

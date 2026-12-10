@@ -7,8 +7,10 @@
 
 #include <sensors/oh_sensor_type.h>
 
+#include <cstdint>
 #include <optional>
 
+#include "base/time/time.h"
 #include "services/device/public/mojom/sensor.mojom.h"
 
 namespace device::ohos {
@@ -44,6 +46,31 @@ std::optional<SensorCapabilities> GetSensorCapabilities(Sensor_Type type);
 // The default rate to report at when a client expresses no preference, in Hz.
 // Matches what the ArkWeb sensor adapter used: a 200ms period.
 double DefaultSensorFrequencyHz();
+
+// Clamps a target polling frequency in Hz to hardware bounds in nanoseconds so
+// floating-point reciprocal truncation never drops below min_sampling_interval.
+int64_t ClampSamplingIntervalNs(double frequency_hz,
+                                const SensorCapabilities& capabilities);
+
+// Normalizes raw OHOS sensor interval bounds; rejects non-positive min and
+// replaces non-positive max (no upper bound) with a finite default ceiling.
+std::optional<SensorCapabilities> NormalizeSensorCapabilities(
+    int64_t min_sampling_interval_ns,
+    int64_t max_sampling_interval_ns);
+
+// Converts a raw SensorServiceKit timestamp (CLOCK_BOOTTIME nanoseconds on
+// HarmonyOS) into Chromium's TimeTicks seconds domain (CLOCK_MONOTONIC).
+double SensorTimestampNsToTimeTicksSeconds(int64_t timestamp_ns,
+                                           int64_t boot_now_ns,
+                                           int64_t mono_now_ns,
+                                           base::TimeTicks now_ticks);
+
+// Normalizes a raw 3..5+ float SensorServiceKit payload into 4 Chromium reading
+// slots, reconstructing scalar `w` when a 3-element rotation vector omits it.
+bool NormalizeSensorReadingValues(Sensor_Type type,
+                                  const float* data,
+                                  uint32_t length,
+                                  double out_values[4]);
 
 }  // namespace device::ohos
 

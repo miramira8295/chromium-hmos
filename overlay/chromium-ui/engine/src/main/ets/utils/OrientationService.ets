@@ -39,10 +39,13 @@ export class OrientationService implements SystemServiceHandler {
   // What the shell had set before the first lock; restored by unlock.
   private beforeLock: window.Orientation | undefined = undefined;
   private chain: Promise<void> = Promise.resolve();
+  private disposed: boolean = false;
   private readonly context: common.UIAbilityContext;
+  private readonly resolveWindow?: () => window.Window | null;
 
-  constructor(context: common.UIAbilityContext) {
+  constructor(context: common.UIAbilityContext, resolveWindow?: () => window.Window | null) {
     this.context = context;
+    this.resolveWindow = resolveWindow;
   }
 
   handle(method: string, args: Record<string, Object>): Promise<Object | undefined> {
@@ -51,8 +54,36 @@ export class OrientationService implements SystemServiceHandler {
     return next.then((): Object | undefined => undefined);
   }
 
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    if (this.beforeLock === undefined) {
+      return;
+    }
+    const restore = this.beforeLock;
+    this.beforeLock = undefined;
+    const next = this.chain.then(async (): Promise<void> => {
+      const win = await this.targetWindow();
+      await win.setPreferredOrientation(restore);
+    });
+    this.chain = next.catch((): void => {});
+  }
+
+  private async targetWindow(): Promise<window.Window> {
+    const hostWindow = this.resolveWindow?.() ?? null;
+    if (hostWindow !== null) {
+      return hostWindow;
+    }
+    return await window.getLastWindow(this.context);
+  }
+
   private async execute(method: string, args: Record<string, Object>): Promise<void> {
-    const win = await window.getLastWindow(this.context);
+    if (this.disposed) {
+      return;
+    }
+    const win = await this.targetWindow();
     if (method === 'lock') {
       const type = String(args['type'] ?? '');
       const orientation = LOCK_TYPES.get(type);

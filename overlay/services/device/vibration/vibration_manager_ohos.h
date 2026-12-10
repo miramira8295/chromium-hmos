@@ -25,6 +25,9 @@ class VibrationManagerOhos final : public VibrationManagerImpl {
   // VibrationManagerImpl:
   void PlatformVibrate(int64_t milliseconds) override;
   void PlatformCancel() override;
+
+ private:
+  bool vibrating_ = false;
 };
 
 }  // namespace device

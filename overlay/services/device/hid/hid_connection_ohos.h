@@ -41,8 +41,7 @@ class HidConnectionOhos : public HidConnection {
 
   static void OnWriteComplete(WriteCallback callback,
                               base::DictValue response);
-  static void OnFeatureReportComplete(bool has_report_id,
-                                      ReadCallback callback,
+  static void OnFeatureReportComplete(ReadCallback callback,
                                       base::DictValue response);
   base::ListValue MakeReportData(const base::RefCountedBytes& buffer) const;
 

@@ -37,6 +37,7 @@ namespace {
 struct PendingCall {
   scoped_refptr<base::SequencedTaskRunner> runner;
   ReplyCallback reply;
+  std::string component_id;
 };
 
 struct Subscriber {
@@ -81,20 +82,22 @@ class Bridge {
     return !dispatcher_.is_null();
   }
 
-  int Call(std::string_view service,
-            std::string_view method,
-            base::DictValue args,
-            ReplyCallback reply) {
+  int Call(std::string_view target_component_id,
+           std::string_view service,
+           std::string_view method,
+           base::DictValue args,
+           ReplyCallback reply) {
     scoped_refptr<base::SequencedTaskRunner> runner =
         base::SequencedTaskRunner::GetCurrentDefault();
     Dispatcher dispatcher;
     int id = 0;
+    const std::string target(target_component_id);
     {
       base::AutoLock lock(lock_);
       dispatcher = dispatcher_;
       if (dispatcher) {
         id = ++next_id_;
-        pending_.emplace(id, PendingCall{runner, std::move(reply)});
+        pending_.emplace(id, PendingCall{runner, std::move(reply), target});
       }
     }
     if (!dispatcher) {
@@ -115,8 +118,43 @@ class Bridge {
       Complete(id, MakeError("Could not encode the request"));
       return 0;
     }
-    dispatcher.Run(json);
+    std::optional<std::string> dispatched_component =
+        dispatcher.Run(target, json);
+    if (!dispatched_component) {
+      Complete(id, MakeError("Failed to dispatch request to HarmonyOS"));
+      return 0;
+    }
+    {
+      base::AutoLock lock(lock_);
+      if (auto it = pending_.find(id); it != pending_.end()) {
+        it->second.component_id = std::move(*dispatched_component);
+      }
+    }
     return id;
+  }
+
+  void FailCallsForComponent(std::string_view component_id) {
+    if (component_id.empty()) {
+      return;
+    }
+    std::vector<PendingCall> failed;
+    {
+      base::AutoLock lock(lock_);
+      for (auto it = pending_.begin(); it != pending_.end();) {
+        if (it->second.component_id == component_id) {
+          failed.push_back(std::move(it->second));
+          it = pending_.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+    for (auto& call : failed) {
+      call.runner->PostTask(
+          FROM_HERE,
+          base::BindOnce(&RunReply, std::move(call.reply),
+                         MakeError("HarmonyOS window bridge closed")));
+    }
   }
 
   void Cancel(int id) {
@@ -256,6 +294,10 @@ void SetDispatcher(Dispatcher dispatcher) {
   GetBridge().SetDispatcher(std::move(dispatcher));
 }
 
+void FailCallsForComponent(std::string_view component_id) {
+  GetBridge().FailCallsForComponent(component_id);
+}
+
 bool IsAvailable() {
   return GetBridge().IsAvailable();
 }
@@ -264,7 +306,17 @@ void Call(std::string_view service,
           std::string_view method,
           base::DictValue args,
           ReplyCallback reply) {
-  GetBridge().Call(service, method, std::move(args), std::move(reply));
+  GetBridge().Call(std::string_view(), service, method, std::move(args),
+                   std::move(reply));
+}
+
+void CallForComponent(std::string_view component_id,
+                      std::string_view service,
+                      std::string_view method,
+                      base::DictValue args,
+                      ReplyCallback reply) {
+  GetBridge().Call(component_id, service, method, std::move(args),
+                   std::move(reply));
 }
 
 void DeliverMessage(const std::string& json) {
@@ -276,7 +328,8 @@ int CallWithTimeout(std::string_view service,
                     base::DictValue args,
                     base::TimeDelta timeout,
                     ReplyCallback reply) {
-  int id = GetBridge().Call(service, method, std::move(args), std::move(reply));
+  int id = GetBridge().Call(std::string_view(), service, method, std::move(args),
+                            std::move(reply));
   if (id > 0) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
         FROM_HERE, base::BindOnce(&CancelCall, id), timeout);

@@ -56,6 +56,7 @@ interface SystemServiceEvent {
 
 export class SystemServiceBridge {
   private readonly handlers: Map<string, SystemServiceHandler> = new Map();
+  private readonly inFlightIds: Set<number> = new Set();
   private readonly componentId: string;
   private readonly port: SystemServiceNativePort;
   private disposed: boolean = false;
@@ -86,6 +87,14 @@ export class SystemServiceBridge {
   }
 
   dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    const orphaned = Array.from(this.inFlightIds);
+    this.inFlightIds.clear();
+    for (const id of orphaned) {
+      this.reply({ id: id, ok: false, error: 'HarmonyOS system service bridge disposed' });
+    }
     this.disposed = true;
     this.handlers.forEach((handler: SystemServiceHandler): void => {
       try {
@@ -119,10 +128,13 @@ export class SystemServiceBridge {
       this.reply({ id: request.id, ok: false, error: SystemServiceBridge.describe(error) });
       return;
     }
+    this.inFlightIds.add(request.id);
     pending.then((result: Object | undefined): void => {
+      this.inFlightIds.delete(request.id);
       this.reply(result === undefined ? { id: request.id, ok: true } :
         { id: request.id, ok: true, result: result });
     }).catch((error: Object): void => {
+      this.inFlightIds.delete(request.id);
       hilog.warn(DOMAIN, TAG, '%{public}s.%{public}s failed: %{public}s',
         request.service, request.method, SystemServiceBridge.describe(error));
       this.reply({ id: request.id, ok: false, error: SystemServiceBridge.describe(error) });

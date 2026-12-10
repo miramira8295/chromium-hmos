@@ -4,10 +4,14 @@
 
 #include "services/device/usb/ohos/usb_device_ohos.h"
 
+#include <fcntl.h>
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <cstdint>
 #include <utility>
 
+#include "base/files/scoped_file.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/strings/utf_string_conversions.h"
@@ -39,9 +43,12 @@ uint16_t ToWord(int value) {
 
 mojom::UsbDeviceInfoPtr BuildDeviceInfo(const base::DictValue& source) {
   auto info = mojom::UsbDeviceInfo::New();
-  info->usb_version_major = 2;
-  info->usb_version_minor = 0;
-  info->usb_version_subminor = 0;
+  info->usb_version_major =
+      ToByte(ReadInt(source, "usbVersionMajor", 2));
+  info->usb_version_minor =
+      ToByte(ReadInt(source, "usbVersionMinor", 0));
+  info->usb_version_subminor =
+      ToByte(ReadInt(source, "usbVersionSubminor", 0));
   info->class_code = ToByte(ReadInt(source, "classCode"));
   info->subclass_code = ToByte(ReadInt(source, "subclassCode"));
   info->protocol_code = ToByte(ReadInt(source, "protocolCode"));
@@ -51,7 +58,12 @@ mojom::UsbDeviceInfoPtr BuildDeviceInfo(const base::DictValue& source) {
       static_cast<uint32_t>(std::max(ReadInt(source, "deviceAddress"), 0));
   info->vendor_id = ToWord(ReadInt(source, "vendorId"));
   info->product_id = ToWord(ReadInt(source, "productId"));
-  info->device_version_major = 1;
+  info->device_version_major =
+      ToByte(ReadInt(source, "deviceVersionMajor", 1));
+  info->device_version_minor =
+      ToByte(ReadInt(source, "deviceVersionMinor", 0));
+  info->device_version_subminor =
+      ToByte(ReadInt(source, "deviceVersionSubminor", 0));
   info->manufacturer_name =
       base::UTF8ToUTF16(ReadString(source, "manufacturerName"));
   info->product_name = base::UTF8ToUTF16(ReadString(source, "productName"));
@@ -156,13 +168,17 @@ void UsbDeviceOhos::RequestPermission(ResultCallback callback) {
         FROM_HERE, base::BindOnce(std::move(callback), true));
     return;
   }
+  const bool in_flight = !pending_permission_callbacks_.empty();
+  pending_permission_callbacks_.push_back(std::move(callback));
+  if (in_flight) {
+    return;
+  }
   base::DictValue command;
   command.Set("method", "requestPermission");
   command.Set("deviceName", platform_id_);
   SendUsbCommandOhos(
       std::move(command),
-      base::BindOnce(&UsbDeviceOhos::OnPermissionResponse,
-                     weak_factory_.GetWeakPtr(), std::move(callback)));
+      base::BindOnce(&UsbDeviceOhos::OnPermissionResponse, this));
 }
 
 bool UsbDeviceOhos::permission_granted() const {
@@ -184,11 +200,38 @@ void UsbDeviceOhos::Open(OpenCallback callback) {
       base::BindOnce(&UsbDeviceOhos::OnOpenResponse, this, std::move(callback)));
 }
 
-void UsbDeviceOhos::OnPermissionResponse(ResultCallback callback,
-                                         base::DictValue response) {
+void UsbDeviceOhos::OnPermissionResponse(base::DictValue response) {
   permission_granted_ = response.FindBool("ok").value_or(false) &&
                         response.FindBool("granted").value_or(false);
-  std::move(callback).Run(permission_granted_);
+  if (permission_granted_) {
+    if (const std::string* serial = response.FindString("serialNumber");
+        serial && !serial->empty()) {
+      device_info_->serial_number = base::UTF8ToUTF16(*serial);
+    }
+    if (std::optional<int> v = response.FindInt("usbVersionMajor")) {
+      device_info_->usb_version_major = ToByte(*v);
+    }
+    if (std::optional<int> v = response.FindInt("usbVersionMinor")) {
+      device_info_->usb_version_minor = ToByte(*v);
+    }
+    if (std::optional<int> v = response.FindInt("usbVersionSubminor")) {
+      device_info_->usb_version_subminor = ToByte(*v);
+    }
+    if (std::optional<int> v = response.FindInt("deviceVersionMajor")) {
+      device_info_->device_version_major = ToByte(*v);
+    }
+    if (std::optional<int> v = response.FindInt("deviceVersionMinor")) {
+      device_info_->device_version_minor = ToByte(*v);
+    }
+    if (std::optional<int> v = response.FindInt("deviceVersionSubminor")) {
+      device_info_->device_version_subminor = ToByte(*v);
+    }
+  }
+  std::vector<ResultCallback> callbacks;
+  callbacks.swap(pending_permission_callbacks_);
+  for (auto& cb : callbacks) {
+    std::move(cb).Run(permission_granted_);
+  }
 }
 
 void UsbDeviceOhos::OnOpenResponse(OpenCallback callback,
@@ -197,8 +240,17 @@ void UsbDeviceOhos::OnOpenResponse(OpenCallback callback,
   if (response.FindBool("ok").value_or(false)) {
     const int file_descriptor = response.FindInt("fileDescriptor").value_or(-1);
     const int pipe_id = response.FindInt("pipeId").value_or(0);
-    if (service_ && service_->GetDevice(guid()).get() == this) {
-      handle = UsbDeviceHandleOhos::Create(this, file_descriptor, pipe_id);
+    // Adopt validated char-dev FD into ScopedFD first so early disconnect or
+    // validation failure below never leaks the Binder-duplicated descriptor.
+    base::ScopedFD validated_fd;
+    struct stat st = {};
+    if (file_descriptor >= 0 && fcntl(file_descriptor, F_GETFD) != -1 &&
+        fstat(file_descriptor, &st) == 0 && S_ISCHR(st.st_mode)) {
+      validated_fd.reset(file_descriptor);
+    }
+    if (validated_fd.is_valid() && service_ &&
+        service_->GetDevice(guid()).get() == this) {
+      handle = UsbDeviceHandleOhos::Create(this, validated_fd.release(), pipe_id);
     }
     // The device can disconnect while the platform is opening the pipe.
     if (!handle && pipe_id > 0) {

@@ -62,17 +62,27 @@ BatteryCallbackRegistry& GetCallbackRegistry() {
   return *registry;
 }
 
+constexpr int kChargeStateUnknown = -1;
+constexpr int kChargeStateDisable = 2;
+constexpr int kChargeStateFull = 3;
+
 mojom::BatteryStatus MakeBatteryStatus(
     int capacity,
-    BatteryInfo_BatteryPluggedType plugged_type) {
+    BatteryInfo_BatteryPluggedType plugged_type,
+    int charge_state) {
   mojom::BatteryStatus status;
-  capacity = std::clamp(capacity, 0, 100);
+  if (capacity < 0 || capacity > 100 || plugged_type == PLUGGED_TYPE_BUTT) {
+    // Per W3C Battery Status API, unable to report status returns defaults
+    // (charging=true, chargingTime=0, dischargingTime=+inf, level=1.0).
+    return status;
+  }
   status.level = static_cast<double>(capacity) / 100.0;
   status.charging =
-      plugged_type != PLUGGED_TYPE_NONE && plugged_type != PLUGGED_TYPE_BUTT;
-  status.charging_time = status.charging && capacity == 100
-                             ? 0.0
-                             : std::numeric_limits<double>::infinity();
+      plugged_type != PLUGGED_TYPE_NONE && charge_state != kChargeStateDisable;
+  const bool full =
+      charge_state == kChargeStateFull || (status.charging && capacity == 100);
+  status.charging_time =
+      status.charging && full ? 0.0 : std::numeric_limits<double>::infinity();
   status.discharging_time = std::numeric_limits<double>::infinity();
   return status;
 }
@@ -81,6 +91,7 @@ mojom::BatteryStatus ReadBatteryStatus(
     const CommonEvent_RcvData* event_data = nullptr) {
   int capacity = OH_BatteryInfo_GetCapacity();
   int plugged_type = OH_BatteryInfo_GetPluggedType();
+  int charge_state = kChargeStateUnknown;
 
   if (event_data) {
     const CommonEvent_Parameters* parameters =
@@ -96,6 +107,11 @@ mojom::BatteryStatus ReadBatteryStatus(
         plugged_type = OH_CommonEvent_GetIntFromParameters(
             parameters, COMMON_EVENT_KEY_PLUGGED_TYPE, plugged_type);
       }
+      if (OH_CommonEvent_HasKeyInParameters(parameters,
+                                            COMMON_EVENT_KEY_CHARGE_STATE)) {
+        charge_state = OH_CommonEvent_GetIntFromParameters(
+            parameters, COMMON_EVENT_KEY_CHARGE_STATE, charge_state);
+      }
     }
   }
 
@@ -103,7 +119,8 @@ mojom::BatteryStatus ReadBatteryStatus(
     plugged_type = PLUGGED_TYPE_BUTT;
   }
   return MakeBatteryStatus(
-      capacity, static_cast<BatteryInfo_BatteryPluggedType>(plugged_type));
+      capacity, static_cast<BatteryInfo_BatteryPluggedType>(plugged_type),
+      charge_state);
 }
 
 void OnBatteryEvent(const CommonEvent_RcvData* event_data) {

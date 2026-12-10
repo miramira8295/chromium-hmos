@@ -14,7 +14,7 @@
  */
 
 import { common } from '@kit.AbilityKit';
-import { NodeContent } from '@kit.ArkUI';
+import { NodeContent, window } from '@kit.ArkUI';
 import { TranslationStyle, TranslationResult, TranslationReleaseReason } from './TranslationTypes';
 import { DisplayBrightnessBridge, DisplayBrightnessNativePort } from '../../utils/DisplayBrightnessBridge';
 import { BluetoothBridge, BluetoothNativePort } from '../../utils/BluetoothBridge';
@@ -243,6 +243,7 @@ export interface BrowserRuntimeEvent {
     'speechRecognitionRequested' | 'speechRecognitionStop' | 'speechRecognitionAbort' |
     'webAppIcon' | 'webApps' | 'webAppUninstalled' |
     'nfcScanStart' | 'nfcScanStop' | 'nfcWrite' | 'nfcWriteCancel' | 'nfcMakeReadOnly' |
+    'nfcSessionVisibility' |
     // Profile data; read these through shellEvent<T>() (ShellServiceTypes).
     'bookmarkList' | 'bookmarkCreated' | 'bookmarksChanged' |
     'historyResults' | 'historyChanged' | 'autocompleteResults' | 'topSites' |
@@ -409,6 +410,8 @@ export interface BrowserRuntimeEvent {
   // operationCancelled, ioError.
   overwrite?: boolean;
   ndefRecords?: WebNdefRecord[];
+  visible?: boolean;
+  nfcOperation?: 'push' | 'makeReadOnly';
   // webApps: the installed web apps, by title (answer to getWebApps).
   apps?: InstalledWebApp[];
   // webAppUninstalled: whether the app went.
@@ -840,7 +843,8 @@ export class NativeContext {
     config: AuraStartupConfig,
     onWindowAction: (action: string) => void,
     onBrowserState: (stateJson: string) => void,
-    onAuxiliaryWindowState: (stateJson: string) => void
+    onAuxiliaryWindowState: (stateJson: string) => void,
+    resolveWindow?: () => window.Window | null
   ): void {
     this.nativeContext = context;
     this.displayBrightnessBridge = new DisplayBrightnessBridge(context);
@@ -851,7 +855,7 @@ export class NativeContext {
     this.bluetoothBridge = new BluetoothBridge(abilityContext, this.xComponentId, context);
     this.usbBridge = new UsbBridge(this.xComponentId, context);
     this.systemServiceBridge = new SystemServiceBridge(this.xComponentId, context);
-    registerSystemServices(this.systemServiceBridge, abilityContext);
+    registerSystemServices(this.systemServiceBridge, abilityContext, resolveWindow);
     this.callVoid('Initialize', () => {
       this.nativeContext!.Initialize(this.xComponentId, JSON.stringify(config), this.onWindowAction);
       this.nativeContext!.SetBrowserEventCallback(this.xComponentId, this.onBrowserState);

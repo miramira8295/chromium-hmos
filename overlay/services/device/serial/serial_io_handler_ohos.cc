@@ -5,6 +5,7 @@
 #include "services/device/serial/serial_io_handler_ohos.h"
 
 #include <algorithm>
+#include <array>
 #include <string>
 #include <utility>
 
@@ -14,6 +15,17 @@
 
 namespace device {
 namespace {
+
+bool IsSupportedOhosBaudRate(uint32_t bitrate) {
+  static constexpr std::array<uint32_t, 30> kSupportedBaudRates = {
+      50,      75,      110,     134,     150,     200,     300,     600,
+      1200,    1800,    2400,    4800,    9600,    19200,   38400,   57600,
+      115200,  230400,  460800,  500000,  576000,  921600,  1000000, 1152000,
+      1500000, 2000000, 2500000, 3000000, 3500000, 4000000,
+  };
+  return std::find(kSupportedBaudRates.begin(), kSupportedBaudRates.end(),
+                   bitrate) != kSupportedBaudRates.end();
+}
 
 int ToDataBits(mojom::SerialDataBits value) {
   return value == mojom::SerialDataBits::SEVEN ? 7 : 8;
@@ -55,7 +67,8 @@ SerialIoHandlerOhos::SerialIoHandlerOhos(
 SerialIoHandlerOhos::~SerialIoHandlerOhos() = default;
 
 void SerialIoHandlerOhos::OpenImpl() {
-  if (port_id_ < 0 || open_ || options().cts_flow_control) {
+  if (port_id_ < 0 || open_ || options().cts_flow_control ||
+      !IsSupportedOhosBaudRate(options().bitrate)) {
     CompleteOpen(false);
     return;
   }
@@ -63,9 +76,25 @@ void SerialIoHandlerOhos::OpenImpl() {
   command.Set("method", "serialOpen");
   command.Set("portId", port_id_);
   AddConfiguration(command);
-  SendUsbCommandOhos(std::move(command),
-                     base::BindOnce(&SerialIoHandlerOhos::OnOpenComplete,
-                                    weak_factory_.GetWeakPtr()));
+  SendUsbCommandOhos(
+      std::move(command),
+      base::BindOnce(
+          [](base::WeakPtr<SerialIoHandlerOhos> weak_self, int port_id,
+             base::DictValue response) {
+            if (!weak_self) {
+              if (response.FindBool("ok").value_or(false) && port_id >= 0) {
+                base::DictValue close_cmd;
+                close_cmd.Set("method", "serialClose");
+                close_cmd.Set("portId", port_id);
+                SendUsbCommandOhos(
+                    std::move(close_cmd),
+                    base::BindOnce([](base::DictValue r) { (void)r; }));
+              }
+              return;
+            }
+            weak_self->OnOpenComplete(std::move(response));
+          },
+          weak_factory_.GetWeakPtr(), port_id_));
 }
 
 bool SerialIoHandlerOhos::IsOpen() const {
@@ -124,7 +153,8 @@ void SerialIoHandlerOhos::CancelWriteImpl() {
 }
 
 bool SerialIoHandlerOhos::ConfigurePortImpl() {
-  if (options().cts_flow_control) {
+  if (options().cts_flow_control ||
+      !IsSupportedOhosBaudRate(options().bitrate)) {
     return false;
   }
   if (open_) {
@@ -134,7 +164,15 @@ bool SerialIoHandlerOhos::ConfigurePortImpl() {
 }
 
 void SerialIoHandlerOhos::Flush(mojom::SerialPortFlushMode mode) const {
-  (void)mode;
+  if (!open_) {
+    return;
+  }
+  base::DictValue command;
+  command.Set("method", "serialFlush");
+  command.Set("portId", port_id_);
+  SendUsbCommandOhos(
+      std::move(command),
+      base::BindOnce([](base::DictValue response) { (void)response; }));
 }
 
 void SerialIoHandlerOhos::Drain() {}

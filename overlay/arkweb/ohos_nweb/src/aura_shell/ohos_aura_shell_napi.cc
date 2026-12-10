@@ -400,7 +400,7 @@ void ReleaseBrowserEventFunction(const std::string& component_id) {
   }
 }
 
-void DispatchBluetoothCommand(const std::string& command_json) {
+bool DispatchBluetoothCommand(const std::string& command_json) {
   std::lock_guard<std::mutex> lock(BluetoothFunctionsMutex());
   napi_threadsafe_function function = nullptr;
   auto main = BluetoothFunctions().find("aura_shell");
@@ -410,15 +410,16 @@ void DispatchBluetoothCommand(const std::string& command_json) {
     function = BluetoothFunctions().begin()->second;
   }
   if (!function) {
-    return;
+    return false;
   }
   auto command_copy = std::make_unique<std::string>(command_json);
   if (napi_call_threadsafe_function(function, command_copy.get(),
                                     napi_tsfn_nonblocking) == napi_ok) {
     command_copy.release();
-  } else {
-    WVLOG_W("AuraShell dropped a Bluetooth command");
+    return true;
   }
+  WVLOG_W("AuraShell dropped a Bluetooth command");
+  return false;
 }
 
 void RegisterBluetoothFunction(napi_env env,
@@ -444,11 +445,12 @@ void RegisterBluetoothFunction(napi_env env,
   napi_unref_threadsafe_function(env, function);
   {
     std::lock_guard<std::mutex> lock(BluetoothFunctionsMutex());
-    auto [it, inserted] =
-        BluetoothFunctions().emplace(component_id, function);
-    if (!inserted) {
-      napi_release_threadsafe_function(function, napi_tsfn_abort);
-      return;
+    auto it = BluetoothFunctions().find(component_id);
+    if (it != BluetoothFunctions().end()) {
+      napi_release_threadsafe_function(it->second, napi_tsfn_abort);
+      it->second = function;
+    } else {
+      BluetoothFunctions().emplace(component_id, function);
     }
   }
   device::SetBluetoothCommandCallbackOhos(
@@ -469,10 +471,12 @@ void ReleaseBluetoothFunction(const std::string& component_id) {
   if (!callbacks_remain) {
     device::SetBluetoothCommandCallbackOhos(
         device::BluetoothCommandCallbackOhos());
+    device::FailAllPendingBluetoothRequestsOhos(
+        "HarmonyOS Bluetooth bridge disconnected");
   }
 }
 
-void DispatchUsbCommand(const std::string& command_json) {
+bool DispatchUsbCommand(const std::string& command_json) {
   std::lock_guard<std::mutex> lock(UsbFunctionsMutex());
   napi_threadsafe_function function = nullptr;
   auto main = UsbFunctions().find("aura_shell");
@@ -482,15 +486,16 @@ void DispatchUsbCommand(const std::string& command_json) {
     function = UsbFunctions().begin()->second;
   }
   if (!function) {
-    return;
+    return false;
   }
   auto command_copy = std::make_unique<std::string>(command_json);
   if (napi_call_threadsafe_function(function, command_copy.get(),
                                     napi_tsfn_nonblocking) == napi_ok) {
     command_copy.release();
-  } else {
-    WVLOG_W("AuraShell dropped a USB command");
+    return true;
   }
+  WVLOG_W("AuraShell dropped a USB command");
+  return false;
 }
 
 void RegisterUsbFunction(napi_env env,
@@ -514,30 +519,39 @@ void RegisterUsbFunction(napi_env env,
     return;
   }
   napi_unref_threadsafe_function(env, function);
+  napi_threadsafe_function previous = nullptr;
   {
     std::lock_guard<std::mutex> lock(UsbFunctionsMutex());
     auto [it, inserted] = UsbFunctions().emplace(component_id, function);
     if (!inserted) {
-      napi_release_threadsafe_function(function, napi_tsfn_abort);
-      return;
+      previous = it->second;
+      it->second = function;
     }
+  }
+  if (previous) {
+    napi_release_threadsafe_function(previous, napi_tsfn_abort);
   }
   device::SetUsbCommandCallbackOhos(base::BindRepeating(&DispatchUsbCommand));
 }
 
 void ReleaseUsbFunction(const std::string& component_id) {
   bool callbacks_remain = false;
+  napi_threadsafe_function released = nullptr;
   {
     std::lock_guard<std::mutex> lock(UsbFunctionsMutex());
     auto it = UsbFunctions().find(component_id);
     if (it != UsbFunctions().end()) {
-      napi_release_threadsafe_function(it->second, napi_tsfn_abort);
+      released = it->second;
       UsbFunctions().erase(it);
     }
     callbacks_remain = !UsbFunctions().empty();
   }
+  if (released) {
+    napi_release_threadsafe_function(released, napi_tsfn_abort);
+  }
   if (!callbacks_remain) {
     device::SetUsbCommandCallbackOhos(device::UsbCommandCallbackOhos());
+    device::FailAllPendingUsbRequestsOhos("HarmonyOS USB bridge is unavailable");
   }
 }
 
@@ -1611,25 +1625,40 @@ napi_value SetBrowserEventCallback(napi_env env, napi_callback_info info) {
 
 // ArkTS-only HarmonyOS services (TTS, notifications, shape detection,
 // biometrics, orientation) share one channel; see system_service_ohos.h.
-void DispatchSystemServiceRequest(const std::string& request_json) {
+std::optional<std::string> DispatchSystemServiceRequest(
+    const std::string& target_component_id,
+    const std::string& request_json) {
   std::lock_guard<std::mutex> lock(SystemServiceFunctionsMutex());
   napi_threadsafe_function function = nullptr;
-  auto main = SystemServiceFunctions().find("aura_shell");
-  if (main != SystemServiceFunctions().end()) {
-    function = main->second;
-  } else if (!SystemServiceFunctions().empty()) {
-    function = SystemServiceFunctions().begin()->second;
+  std::string dispatched_id;
+  if (!target_component_id.empty()) {
+    auto target = SystemServiceFunctions().find(target_component_id);
+    if (target != SystemServiceFunctions().end()) {
+      function = target->second;
+      dispatched_id = target->first;
+    }
   }
   if (!function) {
-    return;
+    auto main = SystemServiceFunctions().find("aura_shell");
+    if (main != SystemServiceFunctions().end()) {
+      function = main->second;
+      dispatched_id = main->first;
+    } else if (!SystemServiceFunctions().empty()) {
+      function = SystemServiceFunctions().begin()->second;
+      dispatched_id = SystemServiceFunctions().begin()->first;
+    }
+  }
+  if (!function) {
+    return std::nullopt;
   }
   auto request_copy = std::make_unique<std::string>(request_json);
   if (napi_call_threadsafe_function(function, request_copy.get(),
                                     napi_tsfn_nonblocking) == napi_ok) {
     request_copy.release();
-  } else {
-    WVLOG_W("AuraShell dropped a system service request");
+    return dispatched_id;
   }
+  WVLOG_W("AuraShell dropped a system service request");
+  return std::nullopt;
 }
 
 void RegisterSystemServiceFunction(napi_env env,
@@ -1653,14 +1682,18 @@ void RegisterSystemServiceFunction(napi_env env,
     return;
   }
   napi_unref_threadsafe_function(env, function);
+  napi_threadsafe_function previous = nullptr;
   {
     std::lock_guard<std::mutex> lock(SystemServiceFunctionsMutex());
     auto [it, inserted] =
         SystemServiceFunctions().emplace(component_id, function);
     if (!inserted) {
-      napi_release_threadsafe_function(function, napi_tsfn_abort);
-      return;
+      previous = it->second;
+      it->second = function;
     }
+  }
+  if (previous) {
+    napi_release_threadsafe_function(previous, napi_tsfn_abort);
   }
   ohos_system_service::SetDispatcher(
       base::BindRepeating(&DispatchSystemServiceRequest));
@@ -1668,15 +1701,20 @@ void RegisterSystemServiceFunction(napi_env env,
 
 void ReleaseSystemServiceFunction(const std::string& component_id) {
   bool callbacks_remain = false;
+  napi_threadsafe_function released = nullptr;
   {
     std::lock_guard<std::mutex> lock(SystemServiceFunctionsMutex());
     auto it = SystemServiceFunctions().find(component_id);
     if (it != SystemServiceFunctions().end()) {
-      napi_release_threadsafe_function(it->second, napi_tsfn_abort);
+      released = it->second;
       SystemServiceFunctions().erase(it);
     }
     callbacks_remain = !SystemServiceFunctions().empty();
   }
+  if (released) {
+    napi_release_threadsafe_function(released, napi_tsfn_abort);
+  }
+  ohos_system_service::FailCallsForComponent(component_id);
   if (!callbacks_remain) {
     ohos_system_service::SetDispatcher(ohos_system_service::Dispatcher());
   }

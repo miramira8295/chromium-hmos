@@ -212,6 +212,12 @@ int32_t GetOhosApplicationWindowId();
 void SetOhosApplicationWindowIdForNativeSurface(const std::string& component_id,
                                                 int32_t window_id);
 int32_t GetOhosApplicationWindowIdForWidget(gfx::AcceleratedWidget widget);
+std::string GetOhosComponentIdForWidget(gfx::AcceleratedWidget widget);
+std::vector<int32_t> GetOhosApplicationWindowIds();
+using OhosApplicationWindowIdChangedCallback =
+    base::RepeatingCallback<void(int32_t window_id)>;
+void SetOhosApplicationWindowIdChangedCallback(
+    OhosApplicationWindowIdChangedCallback callback);
 void SetOhosWindowActionCallback(const std::string& component_id,
                                  OhosWindowActionCallback callback);
 bool RequestOhosWindowAction(gfx::AcceleratedWidget widget,

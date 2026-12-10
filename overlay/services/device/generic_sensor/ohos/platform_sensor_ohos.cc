@@ -4,6 +4,7 @@
 
 #include "services/device/generic_sensor/ohos/platform_sensor_ohos.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -68,7 +69,13 @@ mojom::ReportingMode PlatformSensorOHOS::GetReportingMode() {
 }
 
 PlatformSensorConfiguration PlatformSensorOHOS::GetDefaultConfiguration() {
-  return PlatformSensorConfiguration(ohos::DefaultSensorFrequencyHz());
+  double frequency = ohos::DefaultSensorFrequencyHz();
+  const double minimum = GetMinimumSupportedFrequency();
+  const double maximum = GetMaximumSupportedFrequency();
+  if (minimum > 0.0 && maximum >= minimum) {
+    frequency = std::clamp(frequency, minimum, maximum);
+  }
+  return PlatformSensorConfiguration(frequency);
 }
 
 double PlatformSensorOHOS::GetMaximumSupportedFrequency() {
@@ -92,7 +99,7 @@ bool PlatformSensorOHOS::StartSensor(
   }
 
   const int64_t sampling_interval_ns =
-      static_cast<int64_t>(kNanosecondsPerSecond / configuration.frequency());
+      ohos::ClampSamplingIntervalNs(configuration.frequency(), *capabilities_);
   if (subscription_ && current_sampling_interval_ns_ == sampling_interval_ns) {
     return true;
   }
@@ -134,14 +141,13 @@ void PlatformSensorOHOS::NotifyPlatformSensorError() {
                                         weak_factory_.GetWeakPtr()));
 }
 
-void PlatformSensorOHOS::UpdatePlatformSensorReading(int64_t timestamp_ns,
+void PlatformSensorOHOS::UpdatePlatformSensorReading(double timestamp_seconds,
                                                      double value1,
                                                      double value2,
                                                      double value3,
                                                      double value4) {
   SensorReading reading;
-  reading.raw.timestamp =
-      static_cast<double>(timestamp_ns) / kNanosecondsPerSecond;
+  reading.raw.timestamp = timestamp_seconds;
   reading.raw.values[0] = value1;
   reading.raw.values[1] = value2;
   reading.raw.values[2] = value3;

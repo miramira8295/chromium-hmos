@@ -17,11 +17,14 @@
 #include <vector>
 
 #include "base/containers/flat_map.h"
+#include "base/containers/span.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/synchronization/lock.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/thread_annotations.h"
 #include "media/base/callback_registry.h"
 #include "media/base/cdm_config.h"
 #include "media/base/cdm_context.h"
@@ -95,6 +98,7 @@ class MEDIA_GPU_EXPORT OhosCdm final : public ContentDecryptionModule,
       EventCB event_cb) override;
   ::MediaKeySession* GetOhosMediaKeySession() override;
   bool OhosHasUsableKey() override;
+  bool OhosHasUsableKeyForKeyId(base::span<const uint8_t> key_id) override;
 
  private:
   // DeleteOnCorrectThread() may hand the CDM to DeleteSoon().
@@ -148,7 +152,9 @@ class MEDIA_GPU_EXPORT OhosCdm final : public ContentDecryptionModule,
   // The EME session that DRM Kit's session events and key changes belong
   // to: the one last updated, else the newest.
   std::optional<std::string> CurrentSessionId() const;
-  bool AnyTrackedKeyUsable() const;
+  std::optional<std::string> ResolveSessionForKeyId(
+      const std::vector<uint8_t>& key_id) const;
+  bool AnyTrackedKeyUsable() const EXCLUSIVE_LOCKS_REQUIRED(key_state_lock_);
   void EraseSessionKeys(const std::string& session_id);
   void NotifyUsableKey();
   void DestroyDrmObjects();
@@ -170,11 +176,17 @@ class MEDIA_GPU_EXPORT OhosCdm final : public ContentDecryptionModule,
 
   // Open EME sessions, each with the number it was created with.
   std::map<std::string, uint64_t> session_order_;
+  std::map<std::string, std::vector<uint8_t>> session_init_data_;
+  std::map<std::string, std::vector<std::vector<uint8_t>>>
+      session_expected_key_ids_;
   uint64_t next_session_number_ = 1;
   std::optional<std::string> last_updated_session_;
   base::flat_map<std::vector<uint8_t>, std::string> key_id_to_session_;
+
+  mutable base::Lock key_state_lock_;
   base::flat_map<std::vector<uint8_t>, CdmKeyInformation::KeyStatus>
-      key_statuses_;
+      key_statuses_ GUARDED_BY(key_state_lock_);
+  bool silent_update_usable_ GUARDED_BY(key_state_lock_) = false;
   // Counts UpdateSession() calls; a key change from DRM Kit records the count
   // it followed, so an update that DRM Kit reports no keys for is noticed.
   uint64_t update_count_ = 0;

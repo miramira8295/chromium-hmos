@@ -83,8 +83,11 @@ void ScreenOrientationDelegateOhos::Lock(
   SetVideoPageOrientationLocked(web_contents, true);
   base::DictValue args;
   args.Set("type", name);
-  ohos_system_service::Call(kService, "lock", std::move(args),
-                            base::BindOnce(&LogFailure, "lock"));
+  const std::string component_id =
+      chrome::ohos::GetAuraShellComponentIdForContents(web_contents);
+  ohos_system_service::CallForComponent(component_id, kService, "lock",
+                                        std::move(args),
+                                        base::BindOnce(&LogFailure, "lock"));
 }
 
 bool ScreenOrientationDelegateOhos::ScreenOrientationProviderSupported(
@@ -95,8 +98,11 @@ bool ScreenOrientationDelegateOhos::ScreenOrientationProviderSupported(
 
 void ScreenOrientationDelegateOhos::Unlock(content::WebContents* web_contents) {
   SetVideoPageOrientationLocked(web_contents, false);
-  ohos_system_service::Call(kService, "unlock", base::DictValue(),
-                            base::BindOnce(&LogFailure, "unlock"));
+  const std::string component_id =
+      chrome::ohos::GetAuraShellComponentIdForContents(web_contents);
+  ohos_system_service::CallForComponent(component_id, kService, "unlock",
+                                        base::DictValue(),
+                                        base::BindOnce(&LogFailure, "unlock"));
 }
 
 namespace chrome::ohos {
@@ -165,8 +171,11 @@ class FullscreenVideoOrientation
     }
     base::DictValue args;
     args.Set("type", "landscape");
-    ohos_system_service::Call(kService, "lock", std::move(args),
-                              base::BindOnce(&LogFailure, "lock"));
+    const std::string component_id =
+        chrome::ohos::GetAuraShellComponentIdForContents(web_contents());
+    ohos_system_service::CallForComponent(component_id, kService, "lock",
+                                          std::move(args),
+                                          base::BindOnce(&LogFailure, "lock"));
     locked_ = true;
   }
 
@@ -177,8 +186,11 @@ class FullscreenVideoOrientation
       return;
     }
     locked_ = false;
-    ohos_system_service::Call(kService, "unlock", base::DictValue(),
-                              base::BindOnce(&LogFailure, "unlock"));
+    const std::string component_id =
+        chrome::ohos::GetAuraShellComponentIdForContents(web_contents());
+    ohos_system_service::CallForComponent(
+        component_id, kService, "unlock", base::DictValue(),
+        base::BindOnce(&LogFailure, "unlock"));
   }
 
   bool is_effectively_fullscreen_ = false;

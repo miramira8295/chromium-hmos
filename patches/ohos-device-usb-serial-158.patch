@@ -1,0 +1,301 @@
+diff --git a/services/device/public/cpp/device_features.cc b/services/device/public/cpp/device_features.cc
+index 9f37edc..5456e4c 100644
+--- a/services/device/public/cpp/device_features.cc
++++ b/services/device/public/cpp/device_features.cc
+@@ -224,11 +224,11 @@ device::mojom::LocationProviderManagerMode GetLocationProviderManagerMode() {
+ 
+ // Controls whether Chrome will try to automatically detach kernel drivers when
+ // a USB interface is busy.
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+ BASE_FEATURE(kAutomaticUsbDetach, base::FEATURE_ENABLED_BY_DEFAULT);
+ #elif BUILDFLAG(IS_LINUX)
+ BASE_FEATURE(kAutomaticUsbDetach, base::FEATURE_DISABLED_BY_DEFAULT);
+-#endif  // BUILDFLAG(IS_ANDROID)
++#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+ // Controls whether we report the product name (like macOS and Win)
+diff --git a/services/device/public/cpp/device_features.h b/services/device/public/cpp/device_features.h
+index 714137e..91cd925 100644
+--- a/services/device/public/cpp/device_features.h
++++ b/services/device/public/cpp/device_features.h
+@@ -69,9 +69,9 @@ DEVICE_FEATURES_EXPORT bool IsOsLevelGeolocationPermissionSupportEnabled();
+ DEVICE_FEATURES_EXPORT device::mojom::LocationProviderManagerMode
+ GetLocationProviderManagerMode();
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+ DEVICE_FEATURES_EXPORT BASE_DECLARE_FEATURE(kAutomaticUsbDetach);
+-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+ DEVICE_FEATURES_EXPORT BASE_DECLARE_FEATURE(kProductNameOverHidName);
+diff --git a/services/device/serial/serial_device_enumerator.cc b/services/device/serial/serial_device_enumerator.cc
+index 8d842a9..44ffb5c 100644
+--- a/services/device/serial/serial_device_enumerator.cc
++++ b/services/device/serial/serial_device_enumerator.cc
+@@ -60,6 +60,12 @@ std::vector<mojom::SerialPortInfoPtr> SerialDeviceEnumerator::GetDevices() {
+   return ports;
+ }
+ 
++void SerialDeviceEnumerator::GetDevicesWhenReady(
++    base::OnceCallback<void(std::vector<mojom::SerialPortInfoPtr>)> callback) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  std::move(callback).Run(GetDevices());
++}
++
+ void SerialDeviceEnumerator::AddObserver(Observer* observer) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   observer_list_.AddObserver(observer);
+diff --git a/services/device/serial/serial_device_enumerator.h b/services/device/serial/serial_device_enumerator.h
+index 1f80b4b..a8c019f 100644
+--- a/services/device/serial/serial_device_enumerator.h
++++ b/services/device/serial/serial_device_enumerator.h
+@@ -41,6 +41,8 @@ class SerialDeviceEnumerator {
+   virtual ~SerialDeviceEnumerator();
+ 
+   std::vector<mojom::SerialPortInfoPtr> GetDevices();
++  virtual void GetDevicesWhenReady(
++      base::OnceCallback<void(std::vector<mojom::SerialPortInfoPtr>)> callback);
+   void AddObserver(Observer* observer);
+   void RemoveObserver(Observer* observer);
+ 
+diff --git a/services/device/serial/serial_port_manager_impl.cc b/services/device/serial/serial_port_manager_impl.cc
+index f79ab11..facf19d 100644
+--- a/services/device/serial/serial_port_manager_impl.cc
++++ b/services/device/serial/serial_port_manager_impl.cc
+@@ -89,8 +89,23 @@ void SerialPortManagerImpl::GetDevices(bool allow_bluetooth_system_prompt,
+     enumerator_ = SerialDeviceEnumerator::Create(ui_task_runner_);
+     observed_enumerator_.AddObservation(enumerator_.get());
+   }
+-  auto devices = enumerator_->GetDevices();
++#if BUILDFLAG(IS_OHOS)
++  enumerator_->GetDevicesWhenReady(base::BindOnce(
++      &SerialPortManagerImpl::FinishGetDevicesAfterEnumerator,
++      weak_factory_.GetWeakPtr(), allow_bluetooth_system_prompt,
++      std::move(callback)));
++#else
++  FinishGetDevicesAfterEnumerator(allow_bluetooth_system_prompt,
++                                  std::move(callback),
++                                  enumerator_->GetDevices());
++#endif
++}
+ 
++void SerialPortManagerImpl::FinishGetDevicesAfterEnumerator(
++    bool allow_bluetooth_system_prompt,
++    GetDevicesCallback callback,
++    std::vector<mojom::SerialPortInfoPtr> devices) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   if (base::FeatureList::IsEnabled(features::kAvoidBluetoothPromptInGetPorts) &&
+       !allow_bluetooth_system_prompt) {
+     if (BluetoothAdapterFactory::GetOsPermissionStatus() ==
+diff --git a/services/device/usb/BUILD.gn b/services/device/usb/BUILD.gn
+index ed0df70..802d09d 100644
+--- a/services/device/usb/BUILD.gn
++++ b/services/device/usb/BUILD.gn
+@@ -150,7 +150,7 @@ static_library("usb") {
+     ]
+   }
+ 
+-  if (is_android || is_linux) {
++  if (is_android || is_linux || is_ohos) {
+     sources += [
+       "usb_interface_detach_allowlist.cc",
+       "usb_interface_detach_allowlist.h",
+diff --git a/services/device/usb/usb_device_handle_usbfs.cc b/services/device/usb/usb_device_handle_usbfs.cc
+index f2962ff..8ea3252 100644
+--- a/services/device/usb/usb_device_handle_usbfs.cc
++++ b/services/device/usb/usb_device_handle_usbfs.cc
+@@ -35,10 +35,10 @@
+ #include "chromeos/dbus/permission_broker/permission_broker_client.h"
+ #endif
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+ #include "base/metrics/histogram_macros.h"
+ #include "services/device/usb/usb_interface_detach_allowlist.h"
+-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+ 
+ namespace device {
+ 
+@@ -51,7 +51,7 @@ using mojom::UsbTransferType;
+ 
+ namespace {
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+ // Outcome of detaching a kernel driver before ClaimInterface().
+ // These values are persisted to logs. Entries should not be renumbered and
+ // numeric values should never be reused.
+@@ -75,7 +75,7 @@ enum class DetachKernelDriverOutcome {
+   kMaxValue = kDetachedFtdiSio
+ };
+ // LINT.ThenChange(//tools/metrics/histograms/metadata/others/enums.xml:DetachKernelDriverOutcome)
+-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+ 
+ uint8_t ConvertEndpointDirection(UsbTransferDirection direction) {
+   switch (direction) {
+@@ -249,7 +249,7 @@ UsbDeviceHandleUsbfs::BlockingTaskRunnerHelper::~BlockingTaskRunnerHelper() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ }
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
++#if BUILDFLAG(IS_ANDROID)
+ void UsbDeviceHandleUsbfs::BlockingTaskRunnerHelper::ReleaseFileDescriptor() {
+   // This method intentionally releases ownership of the file descriptor without
+   // closing it. It is used only on Android, where the underlying file
+@@ -318,7 +318,7 @@ bool UsbDeviceHandleUsbfs::BlockingTaskRunnerHelper::ReleaseInterface(
+   return true;
+ }
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+ bool UsbDeviceHandleUsbfs::BlockingTaskRunnerHelper::DetachInterface(
+     int interface_number,
+     const CombinedInterfaceInfo& interface_info) {
+@@ -394,7 +394,7 @@ bool UsbDeviceHandleUsbfs::BlockingTaskRunnerHelper::ReattachInterface(
+   }
+   return true;
+ }
+-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+ 
+ bool UsbDeviceHandleUsbfs::BlockingTaskRunnerHelper::SetInterface(
+     int interface_number,
+@@ -430,7 +430,7 @@ bool UsbDeviceHandleUsbfs::BlockingTaskRunnerHelper::ResetDevice() {
+     USB_PLOG(DEBUG) << "Failed to reset the device";
+   }
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+   if (base::FeatureList::IsEnabled(
+           features::kWebUsbResetInvalidatesConfiguration)) {
+     // USBDEVFS_RESET causes the kernel to rebind drivers to all interfaces.
+@@ -672,7 +672,7 @@ void UsbDeviceHandleUsbfs::ClaimInterface(int interface_number,
+     return;
+   }
+ #endif
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+   if (base::FeatureList::IsEnabled(features::kAutomaticUsbDetach)) {
+     const mojom::UsbConfigurationInfo* config =
+         device_->GetActiveConfiguration();
+@@ -692,7 +692,7 @@ void UsbDeviceHandleUsbfs::ClaimInterface(int interface_number,
+                              this, interface_number, std::move(callback)));
+     return;
+   }
+-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+   DetachInterfaceComplete(interface_number, std::move(callback), true);
+ }
+ 
+@@ -950,11 +950,13 @@ void UsbDeviceHandleUsbfs::ReleaseFileDescriptor(base::OnceClosure callback) {
+   helper_.Reset();
+ }
+ #elif BUILDFLAG(IS_OHOS)
+-void UsbDeviceHandleUsbfs::ReleaseFileDescriptor(
+-    base::OnceCallback<void(base::OnceClosure)> close_pipe) {
+-  helper_.AsyncCall(&BlockingTaskRunnerHelper::ReleaseFileDescriptor)
+-      .Then(base::BindOnce(std::move(close_pipe),
+-                           base::BindOnce(&UsbDeviceHandleUsbfs::FinishCloseComplete, this)));
++void UsbDeviceHandleUsbfs::ClosePipeAndReleaseHandle(
++    base::OnceClosure close_pipe) {
++  CHECK(close_pipe);
++  helper_.AsyncCall(&BlockingTaskRunnerHelper::CloseFileDescriptor)
++      .Then(std::move(close_pipe)
++                .Then(base::BindOnce(&UsbDeviceHandleUsbfs::FinishCloseComplete,
++                                     this)));
+   helper_.Reset();
+ }
+ #endif
+@@ -1071,7 +1073,7 @@ void UsbDeviceHandleUsbfs::ReleaseInterfaceComplete(int interface_number,
+     return;
+   }
+ #endif
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+   if (base::FeatureList::IsEnabled(features::kAutomaticUsbDetach)) {
+     helper_.AsyncCall(&BlockingTaskRunnerHelper::ReattachInterface)
+         .WithArgs(interface_number)
+diff --git a/services/device/usb/usb_device_handle_usbfs.h b/services/device/usb/usb_device_handle_usbfs.h
+index 67e53e9..07eb89f 100644
+--- a/services/device/usb/usb_device_handle_usbfs.h
++++ b/services/device/usb/usb_device_handle_usbfs.h
+@@ -20,9 +20,9 @@
+ #include "base/threading/sequence_bound.h"
+ #include "services/device/usb/usb_device_handle.h"
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+ #include "base/containers/flat_set.h"
+-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+ 
+ struct usbdevfs_urb;
+ 
+@@ -111,8 +111,9 @@ class UsbDeviceHandleUsbfs : public UsbDeviceHandle {
+   // owned and closed by the Java UsbDeviceConnection object.
+   void ReleaseFileDescriptor(base::OnceClosure callback);
+ #elif BUILDFLAG(IS_OHOS)
+-  // The platform owns the fd. Keep transfers alive until it confirms closure.
+-  void ReleaseFileDescriptor(base::OnceCallback<void(base::OnceClosure)> close_pipe);
++  // Closes the dup'd OHOS usbfs FD first so the kernel aborts URBs and
++  // releases claimed interfaces, then decrements usbd's pipe refcount.
++  void ClosePipeAndReleaseHandle(base::OnceClosure close_pipe);
+ #endif
+ 
+   // Closes |fd_| and |lifeline_fd_| on the blocking task runner, then resets
+@@ -222,7 +223,7 @@ class UsbDeviceHandleUsbfs::BlockingTaskRunnerHelper {
+                           base::WeakPtr<UsbDeviceHandleUsbfs> device_handle,
+                           scoped_refptr<base::SequencedTaskRunner> task_runner);
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
++#if BUILDFLAG(IS_ANDROID)
+   // Stops watching and releases ownership of |fd_| without closing it.
+   // Used only on Android where the file descriptor is owned and closed
+   // by the Java UsbDeviceConnection object via JNI.
+@@ -241,23 +242,23 @@ class UsbDeviceHandleUsbfs::BlockingTaskRunnerHelper {
+   bool ClearHalt(uint8_t endpoint_address);
+   virtual void DiscardUrb(Transfer* transfer);
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+   // Detach the interface from a kernel driver before ClaimInterface
+   virtual bool DetachInterface(int interface_number,
+                                const CombinedInterfaceInfo& interfaceInfo);
+ 
+   // Reattach the interface to a kernel driver after ReleaseInterface
+   virtual bool ReattachInterface(int interface_number);
+-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+ 
+  private:
+   // Called when |fd_| is writable without blocking.
+   void OnFileCanWriteWithoutBlocking();
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+   // Called from |DetachInterface|.
+   std::string GetKernelDriver(int interface_number) const;
+-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+ 
+   base::ScopedFD fd_;
+   base::ScopedFD lifeline_fd_;
+@@ -266,10 +267,10 @@ class UsbDeviceHandleUsbfs::BlockingTaskRunnerHelper {
+   std::unique_ptr<base::FileDescriptorWatcher::Controller> watch_controller_;
+   SEQUENCE_CHECKER(sequence_checker_);
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+   // All interfaces that have been detached from kernel drivers
+   base::flat_set<int> detached_interfaces_;
+-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+ };
+ 
+ }  // namespace device

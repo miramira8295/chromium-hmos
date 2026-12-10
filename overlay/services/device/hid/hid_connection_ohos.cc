@@ -96,12 +96,14 @@ void HidConnectionOhos::PlatformGetFeatureReport(uint8_t report_id,
   command.Set("method", "hidGetFeature");
   command.Set("connectionId", connection_id_);
   command.Set("reportId", static_cast<int>(report_id));
-  command.Set("size",
-              static_cast<int>(device_info()->max_feature_report_size() + 1));
+  command.Set(
+      "size",
+      static_cast<int>(device_info()->max_feature_report_size() +
+                       (report_id != 0 ? 1 : 0)));
   SendUsbCommandOhos(
       std::move(command),
       base::BindOnce(&HidConnectionOhos::OnFeatureReportComplete,
-                     device_info()->has_report_id(), std::move(callback)));
+                     std::move(callback)));
 }
 
 void HidConnectionOhos::PlatformSendFeatureReport(
@@ -124,17 +126,13 @@ void HidConnectionOhos::OnWriteComplete(WriteCallback callback,
 }
 
 // static
-void HidConnectionOhos::OnFeatureReportComplete(bool has_report_id,
-                                                ReadCallback callback,
+void HidConnectionOhos::OnFeatureReportComplete(ReadCallback callback,
                                                 base::DictValue response) {
   if (!response.FindBool("ok").value_or(false)) {
     std::move(callback).Run(false, nullptr, 0);
     return;
   }
   std::vector<uint8_t> bytes = ReadBytes(response);
-  if (!has_report_id) {
-    bytes.insert(bytes.begin(), 0);
-  }
   if (bytes.empty()) {
     std::move(callback).Run(false, nullptr, 0);
     return;

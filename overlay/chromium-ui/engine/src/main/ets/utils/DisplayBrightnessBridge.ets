@@ -79,7 +79,9 @@ export class DisplayBrightnessBridge {
         DisplayBrightnessBridge.warn(error);
       }
     }
-    if (DisplayBrightnessBridge.lastPublishedValid && DisplayBrightnessBridge.lastPublishedInfo) {
+    if (DisplayBrightnessBridge.sharedDisplayId >= 0 &&
+        DisplayBrightnessBridge.lastPublishedValid &&
+        DisplayBrightnessBridge.lastPublishedInfo) {
       this.port.UpdateDisplayBrightness(
         DisplayBrightnessBridge.sharedDisplayId,
         DisplayBrightnessBridge.lastPublishedInfo.sdrNits,
@@ -111,6 +113,10 @@ export class DisplayBrightnessBridge {
     }
     DisplayBrightnessBridge.clearPendingPublish();
     DisplayBrightnessBridge.sharedDisplayId = -1;
+    DisplayBrightnessBridge.hasPublished = false;
+    DisplayBrightnessBridge.lastPublishedDisplayId = -1;
+    DisplayBrightnessBridge.lastPublishedValid = false;
+    DisplayBrightnessBridge.lastPublishedInfo = null;
     if (DisplayBrightnessBridge.brightnessListening) {
       try {
         display.off('brightnessInfoChange', DisplayBrightnessBridge.sharedOnBrightness);

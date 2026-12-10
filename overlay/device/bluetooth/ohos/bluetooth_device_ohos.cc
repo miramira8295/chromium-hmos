@@ -201,11 +201,18 @@ void BluetoothDeviceOhos::DiscoverServices() {
 }
 
 void BluetoothDeviceOhos::OnServices(base::DictValue response) {
-  if (!gatt_connected_ || !response.FindBool("ok").value_or(false)) {
+  if (!gatt_connected_) {
+    return;
+  }
+  gatt_services_.clear();
+  if (!response.FindBool("ok").value_or(false)) {
+    device_uuids_.ClearServiceUUIDs();
+    SetGattServicesDiscoveryComplete(true);
+    GetOhosAdapter()->NotifyGattServicesDiscovered(this);
+    GetOhosAdapter()->NotifyDeviceChanged(this);
     return;
   }
 
-  gatt_services_.clear();
   const base::ListValue *services = response.FindList("services");
   if (services) {
     for (const base::Value &value : *services) {

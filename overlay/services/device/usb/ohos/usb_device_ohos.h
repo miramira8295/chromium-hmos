@@ -6,6 +6,7 @@
 #define SERVICES_DEVICE_USB_OHOS_USB_DEVICE_OHOS_H_
 
 #include <string>
+#include <vector>
 
 #include "base/memory/weak_ptr.h"
 #include "base/values.h"
@@ -34,12 +35,13 @@ class UsbDeviceOhos final : public UsbDevice {
                 bool permission_granted);
   ~UsbDeviceOhos() override;
 
-  void OnPermissionResponse(ResultCallback callback, base::DictValue response);
+  void OnPermissionResponse(base::DictValue response);
   void OnOpenResponse(OpenCallback callback, base::DictValue response);
 
   base::WeakPtr<UsbServiceOhos> service_;
   const std::string platform_id_;
   bool permission_granted_;
+  std::vector<ResultCallback> pending_permission_callbacks_;
   base::WeakPtrFactory<UsbDeviceOhos> weak_factory_{this};
 };
 

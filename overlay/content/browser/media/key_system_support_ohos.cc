@@ -35,6 +35,10 @@ OH_AVCapability* GetHardwareDecoderCapability(const char* mime) {
   return (cap && OH_AVCapability_IsHardware(cap)) ? cap : nullptr;
 }
 
+bool HasAudioDecoderCapability(const char* mime) {
+  return OH_AVCodec_GetCapability(mime, /*isEncoder=*/false) != nullptr;
+}
+
 base::flat_set<media::VideoCodecProfile> GetSupportedHevcProfiles(
     OH_AVCapability* cap) {
   base::flat_set<media::VideoCodecProfile> result;
@@ -61,6 +65,11 @@ base::flat_set<media::VideoCodecProfile> GetSupportedHevcProfiles(
   return result;
 }
 
+bool SupportsWisePlaySwCrypto(const char* mime) {
+  return OH_MediaKeySystem_IsSupported3(kWisePlayKeySystem, mime,
+                                        CONTENT_PROTECTION_LEVEL_SW_CRYPTO);
+}
+
 media::CdmCapabilityOrStatus QueryCapability(const std::string& key_system) {
   if (key_system != kWisePlayKeySystem ||
       !OH_MediaKeySystem_IsSupported(key_system.c_str())) {
@@ -68,23 +77,18 @@ media::CdmCapabilityOrStatus QueryCapability(const std::string& key_system) {
     return base::unexpected(
         media::CdmCapabilityQueryStatus::kUnsupportedKeySystem);
   }
-  // Query codec-specific MIME types per native_mediakeysystem.h, with MP4
-  // container MIME compatibility fallback.
-  bool supports_avc = OH_MediaKeySystem_IsSupported2(
-      key_system.c_str(), OH_AVCODEC_MIMETYPE_VIDEO_AVC);
-  bool supports_hevc = OH_MediaKeySystem_IsSupported2(
-      key_system.c_str(), OH_AVCODEC_MIMETYPE_VIDEO_HEVC);
-  const bool mp4_video =
-      OH_MediaKeySystem_IsSupported2(key_system.c_str(), "video/mp4");
+  // Query SW_CRYPTO level explicitly since OhosCdm decrypts on the non-secure
+  // GPU surface path, checking codec-specific MIMEs plus MP4 fallback.
+  bool supports_avc = SupportsWisePlaySwCrypto(OH_AVCODEC_MIMETYPE_VIDEO_AVC);
+  bool supports_hevc = SupportsWisePlaySwCrypto(OH_AVCODEC_MIMETYPE_VIDEO_HEVC);
+  const bool mp4_video = SupportsWisePlaySwCrypto("video/mp4");
   if (!supports_avc && !supports_hevc && mp4_video) {
     supports_avc = supports_hevc = true;
   }
-  bool audio = OH_MediaKeySystem_IsSupported2(key_system.c_str(), "audio/mp4");
-  if (!supports_avc && !supports_hevc && !audio) {
-    VLOG(1) << "OHOS key system " << key_system
-            << ": no answer for AVC/HEVC/MP4; assuming hardware defaults";
-    supports_avc = supports_hevc = audio = true;
-  }
+  const bool supports_aac =
+      SupportsWisePlaySwCrypto(OH_AVCODEC_MIMETYPE_AUDIO_AAC) ||
+      SupportsWisePlaySwCrypto("audio/mp4");
+
   media::CdmCapability capability;
   if (supports_avc &&
       GetHardwareDecoderCapability(OH_AVCODEC_MIMETYPE_VIDEO_AVC)) {
@@ -99,7 +103,8 @@ media::CdmCapabilityOrStatus QueryCapability(const std::string& key_system) {
           media::VideoCodecInfo(GetSupportedHevcProfiles(hevc_cap)));
     }
   }
-  if (audio) {
+  if (supports_aac &&
+      HasAudioDecoderCapability(OH_AVCODEC_MIMETYPE_AUDIO_AAC)) {
     capability.audio_codecs.insert(media::AudioCodec::kAAC);
   }
   capability.encryption_schemes = {media::EncryptionScheme::kCenc,
@@ -107,7 +112,7 @@ media::CdmCapabilityOrStatus QueryCapability(const std::string& key_system) {
   // OhosCdm has no persistent licenses yet.
   capability.session_types = {media::CdmSessionType::kTemporary};
   VLOG(1) << "OHOS key system " << key_system << ": avc=" << supports_avc
-          << " hevc=" << supports_hevc << " audio=" << audio;
+          << " hevc=" << supports_hevc << " aac=" << supports_aac;
   if (capability.video_codecs.empty()) {
     return base::unexpected(
         media::CdmCapabilityQueryStatus::kNoSupportedVideoCodec);

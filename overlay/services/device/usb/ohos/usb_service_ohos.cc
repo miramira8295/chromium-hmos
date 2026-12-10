@@ -51,8 +51,8 @@ void UsbServiceOhos::RefreshDevices() {
 
 void UsbServiceOhos::OnRefreshComplete(base::DictValue response) {
   refresh_in_flight_ = false;
-  initialized_ = true;
   if (response.FindBool("ok").value_or(false)) {
+    initialized_ = true;
     std::set<std::string> seen;
     if (const base::ListValue* platform_devices =
             response.FindList("devices")) {

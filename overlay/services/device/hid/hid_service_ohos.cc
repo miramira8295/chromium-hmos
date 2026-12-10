@@ -72,10 +72,34 @@ void HidServiceOhos::Connect(const std::string& device_guid,
               static_cast<int>(device_info->max_input_report_size() + 1));
   SendUsbCommandOhos(
       std::move(command),
-      base::BindOnce(&HidServiceOhos::OnConnectionOpened,
-                     weak_factory_.GetWeakPtr(), std::move(device_info),
-                     allow_protected_reports, allow_fido_reports,
-                     std::move(callback)));
+      base::BindOnce(
+          [](base::WeakPtr<HidServiceOhos> weak_self,
+             scoped_refptr<HidDeviceInfo> device_info,
+             bool allow_protected_reports, bool allow_fido_reports,
+             ConnectCallback callback, base::DictValue response) {
+            if (!weak_self) {
+              const int connection_id =
+                  response.FindInt("connectionId").value_or(0);
+              if (response.FindBool("ok").value_or(false) &&
+                  connection_id > 0) {
+                base::DictValue close_cmd;
+                close_cmd.Set("method", "hidClose");
+                close_cmd.Set("connectionId", connection_id);
+                SendUsbCommandOhos(
+                    std::move(close_cmd),
+                    base::BindOnce([](base::DictValue r) { (void)r; }));
+              }
+              std::move(callback).Run(nullptr);
+              return;
+            }
+            weak_self->OnConnectionOpened(std::move(device_info),
+                                          allow_protected_reports,
+                                          allow_fido_reports,
+                                          std::move(callback),
+                                          std::move(response));
+          },
+          weak_factory_.GetWeakPtr(), std::move(device_info),
+          allow_protected_reports, allow_fido_reports, std::move(callback)));
 }
 
 base::WeakPtr<HidService> HidServiceOhos::GetWeakPtr() {
@@ -141,16 +165,16 @@ void HidServiceOhos::OnRefreshComplete(base::DictValue response) {
       it = devices_by_platform_id_.erase(it);
       RemoveDevice(platform_id);
     }
+    if (!initialized_) {
+      initialized_ = true;
+      FirstEnumerationComplete();
+    }
   } else {
     const std::string* error = response.FindString("error");
     HID_LOG(ERROR) << "HID enumeration failed: "
                    << (error ? *error : "unknown error");
   }
 
-  if (!initialized_) {
-    initialized_ = true;
-    FirstEnumerationComplete();
-  }
   if (refresh_again_) {
     refresh_again_ = false;
     RefreshDevices();

@@ -4,6 +4,8 @@
 
 #include "services/device/serial/serial_device_enumerator_ohos.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <set>
 #include <string>
 #include <utility>
@@ -27,6 +29,19 @@ SerialDeviceEnumeratorOhos::~SerialDeviceEnumeratorOhos() {
   SetSerialEventCallbackOhos(UsbEventCallbackOhos());
 }
 
+void SerialDeviceEnumeratorOhos::GetDevicesWhenReady(
+    GetDevicesCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (initialized_ && !refresh_in_flight_) {
+    std::move(callback).Run(GetDevices());
+    return;
+  }
+  pending_get_devices_.push_back(std::move(callback));
+  if (!refresh_in_flight_) {
+    RefreshPorts();
+  }
+}
+
 void SerialDeviceEnumeratorOhos::RefreshPorts() {
   if (refresh_in_flight_) {
     refresh_again_ = true;
@@ -44,6 +59,7 @@ void SerialDeviceEnumeratorOhos::RefreshPorts() {
 void SerialDeviceEnumeratorOhos::OnRefreshComplete(base::DictValue response) {
   refresh_in_flight_ = false;
   if (response.FindBool("ok").value_or(false)) {
+    initialized_ = true;
     std::set<int> seen;
     if (const base::ListValue* ports = response.FindList("ports")) {
       for (const base::Value& value : *ports) {
@@ -66,7 +82,24 @@ void SerialDeviceEnumeratorOhos::OnRefreshComplete(base::DictValue response) {
         info->path = base::FilePath::FromASCII("/ohos/serial/" +
                                                base::NumberToString(port_id));
         info->type = mojom::SerialPortType::PLATFORM_SERIAL;
-        info->display_name = *device_name;
+        const std::string* product_name = source->FindString("productName");
+        info->display_name =
+            (product_name && !product_name->empty()) ? *product_name
+                                                     : *device_name;
+        if (std::optional<int> vid = source->FindInt("vendorId");
+            vid && *vid >= 0 && *vid <= 65535) {
+          info->has_vendor_id = true;
+          info->vendor_id = static_cast<uint16_t>(*vid);
+        }
+        if (std::optional<int> pid = source->FindInt("productId");
+            pid && *pid >= 0 && *pid <= 65535) {
+          info->has_product_id = true;
+          info->product_id = static_cast<uint16_t>(*pid);
+        }
+        if (const std::string* serial_num = source->FindString("serialNumber");
+            serial_num && !serial_num->empty()) {
+          info->serial_number = *serial_num;
+        }
         info->connected = true;
         tokens_by_port_id_.emplace(port_id, info->token);
         AddPort(std::move(info));
@@ -87,6 +120,18 @@ void SerialDeviceEnumeratorOhos::OnRefreshComplete(base::DictValue response) {
     const std::string* error = response.FindString("error");
     SERIAL_LOG(ERROR) << "Serial enumeration failed: "
                       << (error ? *error : "unknown error");
+  }
+
+  std::vector<GetDevicesCallback> callbacks;
+  callbacks.swap(pending_get_devices_);
+  auto snapshot = GetDevices();
+  for (auto& cb : callbacks) {
+    std::vector<mojom::SerialPortInfoPtr> copy;
+    copy.reserve(snapshot.size());
+    for (const auto& entry : snapshot) {
+      copy.push_back(entry.Clone());
+    }
+    std::move(cb).Run(std::move(copy));
   }
 
   if (refresh_again_) {

@@ -18,37 +18,37 @@
 namespace device {
 namespace {
 
-bool ResponseSucceeded(const base::DictValue &response) {
+bool ResponseSucceeded(const base::DictValue& response) {
   return response.FindBool("ok").value_or(false);
 }
 
-BluetoothGattService::GattErrorCode
-ResponseError(const base::DictValue &response) {
+BluetoothGattService::GattErrorCode ResponseError(
+    const base::DictValue& response) {
   switch (response.FindInt("errorCode").value_or(0)) {
-  case 201:
-    return BluetoothGattService::GattErrorCode::kNotAuthorized;
-  case 401:
-    return BluetoothGattService::GattErrorCode::kInvalidLength;
-  case 801:
-    return BluetoothGattService::GattErrorCode::kNotSupported;
-  case 2900011:
-    return BluetoothGattService::GattErrorCode::kInProgress;
-  case 2901000:
-  case 2901001:
-    return BluetoothGattService::GattErrorCode::kNotPermitted;
-  default:
-    return BluetoothGattService::GattErrorCode::kFailed;
+    case 201:
+      return BluetoothGattService::GattErrorCode::kNotAuthorized;
+    case 401:
+      return BluetoothGattService::GattErrorCode::kInvalidLength;
+    case 801:
+      return BluetoothGattService::GattErrorCode::kNotSupported;
+    case 2900011:
+      return BluetoothGattService::GattErrorCode::kInProgress;
+    case 2901000:
+    case 2901001:
+      return BluetoothGattService::GattErrorCode::kNotPermitted;
+    default:
+      return BluetoothGattService::GattErrorCode::kFailed;
   }
 }
 
-std::vector<uint8_t> ReadBytes(const base::DictValue &response) {
+std::vector<uint8_t> ReadBytes(const base::DictValue& response) {
   std::vector<uint8_t> bytes;
-  const base::ListValue *values = response.FindList("value");
+  const base::ListValue* values = response.FindList("value");
   if (!values) {
     return bytes;
   }
   bytes.reserve(values->size());
-  for (const base::Value &value : *values) {
+  for (const base::Value& value : *values) {
     if (value.is_int() && value.GetInt() >= 0 && value.GetInt() <= 255) {
       bytes.push_back(static_cast<uint8_t>(value.GetInt()));
     }
@@ -65,21 +65,36 @@ base::ListValue WriteBytes(base::span<const uint8_t> bytes) {
   return values;
 }
 
-BluetoothUUID ReadUuid(const base::DictValue &value) {
-  const std::string *uuid = value.FindString("uuid");
+BluetoothUUID ReadUuid(const base::DictValue& value) {
+  const std::string* uuid = value.FindString("uuid");
   return BluetoothUUID(uuid ? *uuid : std::string());
 }
 
-} // namespace
+}  // namespace
 
 BluetoothRemoteGattDescriptorOhos::BluetoothRemoteGattDescriptorOhos(
-    BluetoothRemoteGattCharacteristicOhos *characteristic, std::string address,
-    std::string identifier, BluetoothUUID uuid)
-    : characteristic_(characteristic), address_(std::move(address)),
-      identifier_(std::move(identifier)), uuid_(std::move(uuid)) {}
+    BluetoothRemoteGattCharacteristicOhos* characteristic,
+    std::string address,
+    std::string identifier,
+    BluetoothUUID uuid)
+    : characteristic_(characteristic),
+      address_(std::move(address)),
+      identifier_(std::move(identifier)),
+      uuid_(std::move(uuid)) {}
 
-BluetoothRemoteGattDescriptorOhos::~BluetoothRemoteGattDescriptorOhos() =
-    default;
+BluetoothRemoteGattDescriptorOhos::~BluetoothRemoteGattDescriptorOhos() {
+  auto reads = std::move(pending_reads_);
+  auto writes = std::move(pending_writes_);
+  pending_reads_.clear();
+  pending_writes_.clear();
+  for (auto& [_, cb] : reads) {
+    std::move(cb).Run(BluetoothGattService::GattErrorCode::kFailed,
+                      std::vector<uint8_t>());
+  }
+  for (auto& [_, pair] : writes) {
+    std::move(pair.second).Run(BluetoothGattService::GattErrorCode::kFailed);
+  }
+}
 
 std::string BluetoothRemoteGattDescriptorOhos::GetIdentifier() const {
   return identifier_;
@@ -94,18 +109,19 @@ BluetoothRemoteGattDescriptorOhos::GetPermissions() const {
   return BluetoothRemoteGattCharacteristic::PERMISSION_NONE;
 }
 
-const std::vector<uint8_t> &
-BluetoothRemoteGattDescriptorOhos::GetValue() const {
+const std::vector<uint8_t>& BluetoothRemoteGattDescriptorOhos::GetValue() const {
   return value_;
 }
 
-BluetoothRemoteGattCharacteristic *
+BluetoothRemoteGattCharacteristic*
 BluetoothRemoteGattDescriptorOhos::GetCharacteristic() const {
   return characteristic_;
 }
 
 void BluetoothRemoteGattDescriptorOhos::ReadRemoteDescriptor(
     ValueCallback callback) {
+  const uint64_t request_id = next_request_id_++;
+  pending_reads_.emplace(request_id, std::move(callback));
   base::DictValue command;
   command.Set("method", "readDescriptor");
   command.Set("address", address_);
@@ -113,12 +129,17 @@ void BluetoothRemoteGattDescriptorOhos::ReadRemoteDescriptor(
   SendBluetoothCommandOhos(
       std::move(command),
       base::BindOnce(&BluetoothRemoteGattDescriptorOhos::OnRead,
-                     weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
+                     weak_ptr_factory_.GetWeakPtr(), request_id));
 }
 
 void BluetoothRemoteGattDescriptorOhos::WriteRemoteDescriptor(
-    base::span<const uint8_t> new_value, base::OnceClosure callback,
+    base::span<const uint8_t> new_value,
+    base::OnceClosure callback,
     ErrorCallback error_callback) {
+  const uint64_t request_id = next_request_id_++;
+  pending_writes_.emplace(
+      request_id,
+      std::make_pair(std::move(callback), std::move(error_callback)));
   base::DictValue command;
   command.Set("method", "writeDescriptor");
   command.Set("address", address_);
@@ -127,12 +148,17 @@ void BluetoothRemoteGattDescriptorOhos::WriteRemoteDescriptor(
   SendBluetoothCommandOhos(
       std::move(command),
       base::BindOnce(&BluetoothRemoteGattDescriptorOhos::OnWrite,
-                     weak_ptr_factory_.GetWeakPtr(), std::move(callback),
-                     std::move(error_callback)));
+                     weak_ptr_factory_.GetWeakPtr(), request_id));
 }
 
-void BluetoothRemoteGattDescriptorOhos::OnRead(ValueCallback callback,
+void BluetoothRemoteGattDescriptorOhos::OnRead(uint64_t request_id,
                                                base::DictValue response) {
+  auto it = pending_reads_.find(request_id);
+  if (it == pending_reads_.end()) {
+    return;
+  }
+  ValueCallback callback = std::move(it->second);
+  pending_reads_.erase(it);
   if (!ResponseSucceeded(response)) {
     std::move(callback).Run(ResponseError(response), std::vector<uint8_t>());
     return;
@@ -141,36 +167,45 @@ void BluetoothRemoteGattDescriptorOhos::OnRead(ValueCallback callback,
   std::move(callback).Run(std::nullopt, value_);
 }
 
-void BluetoothRemoteGattDescriptorOhos::OnWrite(base::OnceClosure callback,
-                                                ErrorCallback error_callback,
+void BluetoothRemoteGattDescriptorOhos::OnWrite(uint64_t request_id,
                                                 base::DictValue response) {
+  auto it = pending_writes_.find(request_id);
+  if (it == pending_writes_.end()) {
+    return;
+  }
+  auto callbacks = std::move(it->second);
+  pending_writes_.erase(it);
   if (ResponseSucceeded(response)) {
-    std::move(callback).Run();
+    std::move(callbacks.first).Run();
   } else {
-    std::move(error_callback).Run(ResponseError(response));
+    std::move(callbacks.second).Run(ResponseError(response));
   }
 }
 
 BluetoothRemoteGattCharacteristicOhos::BluetoothRemoteGattCharacteristicOhos(
-    BluetoothAdapterOhos *adapter, BluetoothRemoteGattService *service,
-    std::string address, const base::DictValue &characteristic)
-    : adapter_(adapter), service_(service), address_(std::move(address)),
+    BluetoothAdapterOhos* adapter,
+    BluetoothRemoteGattService* service,
+    std::string address,
+    const base::DictValue& characteristic)
+    : adapter_(adapter),
+      service_(service),
+      address_(std::move(address)),
       identifier_(characteristic.FindString("identifier")
                       ? *characteristic.FindString("identifier")
                       : std::string()),
       uuid_(ReadUuid(characteristic)),
       properties_(static_cast<Properties>(
           characteristic.FindInt("properties").value_or(PROPERTY_NONE))) {
-  const base::ListValue *descriptors = characteristic.FindList("descriptors");
+  const base::ListValue* descriptors = characteristic.FindList("descriptors");
   if (!descriptors) {
     return;
   }
-  for (const base::Value &value : *descriptors) {
+  for (const base::Value& value : *descriptors) {
     if (!value.is_dict()) {
       continue;
     }
-    const base::DictValue &descriptor = value.GetDict();
-    const std::string *identifier = descriptor.FindString("identifier");
+    const base::DictValue& descriptor = value.GetDict();
+    const std::string* identifier = descriptor.FindString("identifier");
     if (!identifier) {
       continue;
     }
@@ -180,7 +215,19 @@ BluetoothRemoteGattCharacteristicOhos::BluetoothRemoteGattCharacteristicOhos(
 }
 
 BluetoothRemoteGattCharacteristicOhos::
-    ~BluetoothRemoteGattCharacteristicOhos() = default;
+    ~BluetoothRemoteGattCharacteristicOhos() {
+  auto reads = std::move(pending_reads_);
+  auto writes = std::move(pending_writes_);
+  pending_reads_.clear();
+  pending_writes_.clear();
+  for (auto& [_, cb] : reads) {
+    std::move(cb).Run(BluetoothGattService::GattErrorCode::kFailed,
+                      std::vector<uint8_t>());
+  }
+  for (auto& [_, pair] : writes) {
+    std::move(pair.second).Run(BluetoothGattService::GattErrorCode::kFailed);
+  }
+}
 
 std::string BluetoothRemoteGattCharacteristicOhos::GetIdentifier() const {
   return identifier_;
@@ -190,13 +237,13 @@ BluetoothUUID BluetoothRemoteGattCharacteristicOhos::GetUUID() const {
   return uuid_;
 }
 
-const std::vector<uint8_t> &
-BluetoothRemoteGattCharacteristicOhos::GetValue() const {
+const std::vector<uint8_t>& BluetoothRemoteGattCharacteristicOhos::GetValue()
+    const {
   return value_;
 }
 
-BluetoothRemoteGattService *
-BluetoothRemoteGattCharacteristicOhos::GetService() const {
+BluetoothRemoteGattService* BluetoothRemoteGattCharacteristicOhos::GetService()
+    const {
   return service_;
 }
 
@@ -219,6 +266,8 @@ BluetoothRemoteGattCharacteristicOhos::GetPermissions() const {
 
 void BluetoothRemoteGattCharacteristicOhos::ReadRemoteCharacteristic(
     ValueCallback callback) {
+  const uint64_t request_id = next_request_id_++;
+  pending_reads_.emplace(request_id, std::move(callback));
   base::DictValue command;
   command.Set("method", "readCharacteristic");
   command.Set("address", address_);
@@ -226,12 +275,18 @@ void BluetoothRemoteGattCharacteristicOhos::ReadRemoteCharacteristic(
   SendBluetoothCommandOhos(
       std::move(command),
       base::BindOnce(&BluetoothRemoteGattCharacteristicOhos::OnRead,
-                     weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
+                     weak_ptr_factory_.GetWeakPtr(), request_id));
 }
 
 void BluetoothRemoteGattCharacteristicOhos::WriteRemoteCharacteristic(
-    base::span<const uint8_t> value, WriteType write_type,
-    base::OnceClosure callback, ErrorCallback error_callback) {
+    base::span<const uint8_t> value,
+    WriteType write_type,
+    base::OnceClosure callback,
+    ErrorCallback error_callback) {
+  const uint64_t request_id = next_request_id_++;
+  pending_writes_.emplace(
+      request_id,
+      std::make_pair(std::move(callback), std::move(error_callback)));
   base::DictValue command;
   command.Set("method", "writeCharacteristic");
   command.Set("address", address_);
@@ -241,15 +296,20 @@ void BluetoothRemoteGattCharacteristicOhos::WriteRemoteCharacteristic(
   SendBluetoothCommandOhos(
       std::move(command),
       base::BindOnce(&BluetoothRemoteGattCharacteristicOhos::OnWrite,
-                     weak_ptr_factory_.GetWeakPtr(), std::move(callback),
-                     std::move(error_callback)));
+                     weak_ptr_factory_.GetWeakPtr(), request_id));
 }
 
 void BluetoothRemoteGattCharacteristicOhos::DeprecatedWriteRemoteCharacteristic(
-    base::span<const uint8_t> value, base::OnceClosure callback,
+    base::span<const uint8_t> value,
+    base::OnceClosure callback,
     ErrorCallback error_callback) {
-  WriteRemoteCharacteristic(value, WriteType::kWithResponse,
-                            std::move(callback), std::move(error_callback));
+  const WriteType write_type =
+      ((properties_ & PROPERTY_WRITE_WITHOUT_RESPONSE) &&
+       !(properties_ & PROPERTY_WRITE))
+          ? WriteType::kWithoutResponse
+          : WriteType::kWithResponse;
+  WriteRemoteCharacteristic(value, write_type, std::move(callback),
+                            std::move(error_callback));
 }
 
 void BluetoothRemoteGattCharacteristicOhos::OnValueChanged(
@@ -259,19 +319,27 @@ void BluetoothRemoteGattCharacteristicOhos::OnValueChanged(
 }
 
 void BluetoothRemoteGattCharacteristicOhos::SubscribeToNotifications(
-    BluetoothRemoteGattDescriptor *ccc_descriptor, base::OnceClosure callback,
+    BluetoothRemoteGattDescriptor* ccc_descriptor,
+    base::OnceClosure callback,
     ErrorCallback error_callback) {
   SetNotifications(true, std::move(callback), std::move(error_callback));
 }
 
 void BluetoothRemoteGattCharacteristicOhos::UnsubscribeFromNotifications(
-    BluetoothRemoteGattDescriptor *ccc_descriptor, base::OnceClosure callback,
+    BluetoothRemoteGattDescriptor* ccc_descriptor,
+    base::OnceClosure callback,
     ErrorCallback error_callback) {
   SetNotifications(false, std::move(callback), std::move(error_callback));
 }
 
-void BluetoothRemoteGattCharacteristicOhos::OnRead(ValueCallback callback,
+void BluetoothRemoteGattCharacteristicOhos::OnRead(uint64_t request_id,
                                                    base::DictValue response) {
+  auto it = pending_reads_.find(request_id);
+  if (it == pending_reads_.end()) {
+    return;
+  }
+  ValueCallback callback = std::move(it->second);
+  pending_reads_.erase(it);
   if (!ResponseSucceeded(response)) {
     std::move(callback).Run(ResponseError(response), std::vector<uint8_t>());
     return;
@@ -280,41 +348,56 @@ void BluetoothRemoteGattCharacteristicOhos::OnRead(ValueCallback callback,
   std::move(callback).Run(std::nullopt, value_);
 }
 
-void BluetoothRemoteGattCharacteristicOhos::OnWrite(
-    base::OnceClosure callback, ErrorCallback error_callback,
-    base::DictValue response) {
+void BluetoothRemoteGattCharacteristicOhos::OnWrite(uint64_t request_id,
+                                                    base::DictValue response) {
+  auto it = pending_writes_.find(request_id);
+  if (it == pending_writes_.end()) {
+    return;
+  }
+  auto callbacks = std::move(it->second);
+  pending_writes_.erase(it);
   if (ResponseSucceeded(response)) {
-    std::move(callback).Run();
+    std::move(callbacks.first).Run();
   } else {
-    std::move(error_callback).Run(ResponseError(response));
+    std::move(callbacks.second).Run(ResponseError(response));
   }
 }
 
 void BluetoothRemoteGattCharacteristicOhos::SetNotifications(
-    bool enabled, base::OnceClosure callback, ErrorCallback error_callback) {
+    bool enabled,
+    base::OnceClosure callback,
+    ErrorCallback error_callback) {
+  const uint64_t request_id = next_request_id_++;
+  pending_writes_.emplace(
+      request_id,
+      std::make_pair(std::move(callback), std::move(error_callback)));
   base::DictValue command;
   command.Set("method", "setNotify");
   command.Set("address", address_);
   command.Set("characteristicId", identifier_);
   command.Set("enabled", enabled);
+  command.Set("useIndication", (properties_ & PROPERTY_INDICATE) &&
+                                   !(properties_ & PROPERTY_NOTIFY));
   SendBluetoothCommandOhos(
       std::move(command),
       base::BindOnce(&BluetoothRemoteGattCharacteristicOhos::OnWrite,
-                     weak_ptr_factory_.GetWeakPtr(), std::move(callback),
-                     std::move(error_callback)));
+                     weak_ptr_factory_.GetWeakPtr(), request_id));
 }
 
 BluetoothRemoteGattServiceOhos::BluetoothRemoteGattServiceOhos(
-    BluetoothAdapterOhos *adapter, BluetoothDeviceOhos *device,
-    std::string address, const base::DictValue &service)
-    : device_(device), identifier_(service.FindString("identifier")
-                                       ? *service.FindString("identifier")
-                                       : std::string()),
+    BluetoothAdapterOhos* adapter,
+    BluetoothDeviceOhos* device,
+    std::string address,
+    const base::DictValue& service)
+    : device_(device),
+      identifier_(service.FindString("identifier")
+                      ? *service.FindString("identifier")
+                      : std::string()),
       uuid_(ReadUuid(service)),
       primary_(service.FindBool("primary").value_or(true)) {
-  const base::ListValue *characteristics = service.FindList("characteristics");
+  const base::ListValue* characteristics = service.FindList("characteristics");
   if (characteristics) {
-    for (const base::Value &value : *characteristics) {
+    for (const base::Value& value : *characteristics) {
       if (value.is_dict()) {
         AddCharacteristic(
             std::make_unique<BluetoothRemoteGattCharacteristicOhos>(
@@ -331,29 +414,34 @@ std::string BluetoothRemoteGattServiceOhos::GetIdentifier() const {
   return identifier_;
 }
 
-BluetoothUUID BluetoothRemoteGattServiceOhos::GetUUID() const { return uuid_; }
+BluetoothUUID BluetoothRemoteGattServiceOhos::GetUUID() const {
+  return uuid_;
+}
 
-bool BluetoothRemoteGattServiceOhos::IsPrimary() const { return primary_; }
+bool BluetoothRemoteGattServiceOhos::IsPrimary() const {
+  return primary_;
+}
 
-BluetoothDevice *BluetoothRemoteGattServiceOhos::GetDevice() const {
+BluetoothDevice* BluetoothRemoteGattServiceOhos::GetDevice() const {
   return device_;
 }
 
-std::vector<BluetoothRemoteGattService *>
+std::vector<BluetoothRemoteGattService*>
 BluetoothRemoteGattServiceOhos::GetIncludedServices() const {
   return {};
 }
 
 bool BluetoothRemoteGattServiceOhos::DispatchCharacteristicValue(
-    const std::string &identifier, const std::vector<uint8_t> &value) {
-  BluetoothRemoteGattCharacteristic *characteristic =
+    const std::string& identifier,
+    const std::vector<uint8_t>& value) {
+  BluetoothRemoteGattCharacteristic* characteristic =
       GetCharacteristic(identifier);
   if (!characteristic) {
     return false;
   }
-  static_cast<BluetoothRemoteGattCharacteristicOhos *>(characteristic)
+  static_cast<BluetoothRemoteGattCharacteristicOhos*>(characteristic)
       ->OnValueChanged(value);
   return true;
 }
 
-} // namespace device
+}  // namespace device

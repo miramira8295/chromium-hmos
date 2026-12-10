@@ -767,15 +767,14 @@ std::vector<std::string> OhosChromeMainRunner::BuildArgumentsLocked(
   // desktop pages, and sites take window.orientation for a phone.
   // ImplicitRootScroller is also Android-only upstream. It lets a full-screen
   // scrolling container drive the phone's browser controls, not just <html>.
-  arguments.push_back(
+  const char* extra_blink_features =
       config.ui_family == "mobile_phone"
-          ? "--enable-blink-features=BarcodeDetector,FaceDetector,"
-            "TextDetector,WebShare,MediaCapture,ContactsManager,"
-            "ContactsManagerExtraProperties,WebNFC,OrientationEvent,"
-            "ImplicitRootScroller"
-          : "--enable-blink-features=BarcodeDetector,FaceDetector,"
-            "TextDetector,WebShare,MediaCapture,ContactsManager,"
-            "ContactsManagerExtraProperties");
+          ? ",WebNFC,OrientationEvent,ImplicitRootScroller"
+          : (config.ui_family == "mobile_large" ? ",WebNFC" : "");
+  arguments.push_back(std::string(
+      "--enable-blink-features=BarcodeDetector,FaceDetector,"
+      "TextDetector,WebShare,MediaCapture,ContactsManager,"
+      "ContactsManagerExtraProperties") + extra_blink_features);
 
   // Reader mode needs the renderer to say whether a page is an article, and
   // the agent that answers is only created when this switch is present --

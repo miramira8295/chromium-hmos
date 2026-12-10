@@ -6,13 +6,17 @@
 
 #include <LocationKit/oh_location.h>
 
+#include <cstdint>
+#include <map>
 #include <memory>
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/no_destructor.h"
 #include "base/synchronization/lock.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/thread_annotations.h"
 #include "components/device_event_log/device_event_log.h"
 #include "services/device/geolocation/location_provider_manager.h"
 #include "services/device/geolocation/ohos/geoposition_ohos.h"
@@ -28,9 +32,10 @@ constexpr int kReportIntervalSeconds = 1;
 
 }  // namespace
 
-// Owns the callback LocationKit invokes. LocationKit is handed a raw pointer
-// to this object, so it has to outlive every dispatch: the provider only drops
-// its reference after `OH_Location_StopLocating` has returned.
+// Owns the callback LocationKit invokes. LocationKit runs callbacks on an
+// internal IPC thread and Stopping/Unregistering does not join a callback
+// already in flight, so user_data carries a monotonic ID looked up under a
+// registry lock rather than a raw FixRelay*.
 class LocationProviderOhos::FixRelay
     : public base::RefCountedThreadSafe<FixRelay> {
  public:
@@ -41,10 +46,41 @@ class LocationProviderOhos::FixRelay
   FixRelay(const FixRelay&) = delete;
   FixRelay& operator=(const FixRelay&) = delete;
 
+  static uint64_t Register(scoped_refptr<FixRelay> relay) {
+    Registry& registry = GetRegistry();
+    base::AutoLock lock(registry.lock);
+    const uint64_t id = ++registry.next_id;
+    registry.relays.emplace(id, std::move(relay));
+    return id;
+  }
+
+  static void Unregister(uint64_t id) {
+    if (id == 0) {
+      return;
+    }
+    Registry& registry = GetRegistry();
+    scoped_refptr<FixRelay> removed;
+    {
+      base::AutoLock lock(registry.lock);
+      auto it = registry.relays.find(id);
+      if (it != registry.relays.end()) {
+        removed = std::move(it->second);
+        registry.relays.erase(it);
+      }
+    }
+    if (removed) {
+      removed->Detach();
+    }
+  }
+
   // Invoked by LocationKit on one of its own threads.
   static void OnFix(Location_Info* info, void* user_data) {
-    auto* relay = static_cast<FixRelay*>(user_data);
-    if (!relay || !info) {
+    if (!info) {
+      return;
+    }
+    const uint64_t id = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(user_data));
+    scoped_refptr<FixRelay> relay = Find(id);
+    if (!relay) {
       return;
     }
     const Location_BasicInfo basic_info = OH_LocationInfo_GetBasicInfo(info);
@@ -60,6 +96,27 @@ class LocationProviderOhos::FixRelay
 
  private:
   friend class base::RefCountedThreadSafe<FixRelay>;
+
+  struct Registry {
+    base::Lock lock;
+    uint64_t next_id GUARDED_BY(lock) = 0;
+    std::map<uint64_t, scoped_refptr<FixRelay>> relays GUARDED_BY(lock);
+  };
+
+  static Registry& GetRegistry() {
+    static base::NoDestructor<Registry> registry;
+    return *registry;
+  }
+
+  static scoped_refptr<FixRelay> Find(uint64_t id) {
+    if (id == 0) {
+      return nullptr;
+    }
+    Registry& registry = GetRegistry();
+    base::AutoLock lock(registry.lock);
+    auto it = registry.relays.find(id);
+    return it == registry.relays.end() ? nullptr : it->second;
+  }
 
   ~FixRelay() = default;
 
@@ -174,35 +231,40 @@ void LocationProviderOhos::StartLocating() {
       base::SequencedTaskRunner::GetCurrentDefault(),
       base::BindRepeating(&LocationProviderOhos::ReportResult,
                           weak_factory_.GetWeakPtr())));
-  OH_LocationRequestConfig_SetCallback(request_config_, &FixRelay::OnFix,
-                                       relay_.get());
+  relay_id_ = FixRelay::Register(relay_);
+  OH_LocationRequestConfig_SetCallback(
+      request_config_, &FixRelay::OnFix,
+      reinterpret_cast<void*>(static_cast<uintptr_t>(relay_id_)));
 
   const Location_ResultCode start_code =
       OH_Location_StartLocating(request_config_);
   if (start_code != LOCATION_SUCCESS) {
     GEOLOCATION_LOG(ERROR) << "OH_Location_StartLocating failed: " << start_code;
+    locating_started_ = false;
     StopLocating();
     ReportResult(GeopositionResultFromErrorCode(start_code));
+    return;
   }
+  locating_started_ = true;
 }
 
 void LocationProviderOhos::StopLocating() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!request_config_) {
-    return;
+  if (locating_started_ && request_config_) {
+    const Location_ResultCode stop_code =
+        OH_Location_StopLocating(request_config_);
+    if (stop_code != LOCATION_SUCCESS) {
+      GEOLOCATION_LOG(ERROR) << "OH_Location_StopLocating failed: " << stop_code;
+    }
+  }
+  locating_started_ = false;
+  if (request_config_) {
+    OH_Location_DestroyRequestConfig(request_config_);
+    request_config_ = nullptr;
   }
 
-  // Order matters. LocationKit holds a raw pointer to the relay and only stops
-  // dispatching once StopLocating returns, so the reference is released after
-  // that call rather than before it.
-  const Location_ResultCode stop_code =
-      OH_Location_StopLocating(request_config_);
-  if (stop_code != LOCATION_SUCCESS) {
-    GEOLOCATION_LOG(ERROR) << "OH_Location_StopLocating failed: " << stop_code;
-  }
-  OH_Location_DestroyRequestConfig(request_config_);
-  request_config_ = nullptr;
-
+  const uint64_t id = std::exchange(relay_id_, 0);
+  FixRelay::Unregister(id);
   if (relay_) {
     relay_->Detach();
     relay_.reset();

@@ -710,6 +710,46 @@ class NativeWindowRegistry {
                                                       : window_id->second;
   }
 
+  std::string GetComponentIdForWidget(gfx::AcceleratedWidget widget) {
+    base::AutoLock lock(lock_);
+    auto binding = widget_bindings_.find(widget);
+    return binding == widget_bindings_.end() ? std::string() : binding->second;
+  }
+
+  std::vector<int32_t> GetApplicationWindowIds() {
+    base::AutoLock lock(lock_);
+    std::vector<int32_t> ids;
+    if (application_window_id_ > 0) {
+      ids.push_back(application_window_id_);
+    }
+    for (const auto& [component_id, window_id] : application_window_ids_) {
+      if (window_id > 0 && !std::ranges::contains(ids, window_id)) {
+        ids.push_back(window_id);
+      }
+    }
+    return ids;
+  }
+
+  void SetApplicationWindowIdChangedCallback(
+      OhosApplicationWindowIdChangedCallback callback) {
+    base::AutoLock lock(lock_);
+    application_window_id_changed_callback_ = std::move(callback);
+  }
+
+  void NotifyApplicationWindowIdChanged(int32_t window_id) {
+    if (window_id <= 0) {
+      return;
+    }
+    OhosApplicationWindowIdChangedCallback callback;
+    {
+      base::AutoLock lock(lock_);
+      callback = application_window_id_changed_callback_;
+    }
+    if (callback) {
+      callback.Run(window_id);
+    }
+  }
+
   void SetWindowActionCallback(const std::string& component_id,
                                OhosWindowActionCallback callback) {
     base::AutoLock lock(lock_);
@@ -920,6 +960,8 @@ class NativeWindowRegistry {
   gfx::Point cursor_screen_point_ GUARDED_BY(lock_);
   int32_t application_window_id_ GUARDED_BY(lock_) = 0;
   std::map<std::string, int32_t> application_window_ids_ GUARDED_BY(lock_);
+  OhosApplicationWindowIdChangedCallback application_window_id_changed_callback_
+      GUARDED_BY(lock_);
   std::map<std::string, OhosWindowActionCallback> window_action_callbacks_
       GUARDED_BY(lock_);
   OhosLogicalWindowStateCallback logical_window_state_callback_
@@ -1121,6 +1163,7 @@ gfx::Point GetOhosCursorScreenPoint() {
 
 void SetOhosApplicationWindowId(int32_t window_id) {
   GetRegistry().SetApplicationWindowId(window_id);
+  GetRegistry().NotifyApplicationWindowIdChanged(window_id);
   ForwardOhosSurfacesToGpuChild();
 }
 
@@ -1131,6 +1174,7 @@ int32_t GetOhosApplicationWindowId() {
 void SetOhosApplicationWindowIdForNativeSurface(const std::string& component_id,
                                                 int32_t window_id) {
   GetRegistry().SetApplicationWindowIdForComponent(component_id, window_id);
+  GetRegistry().NotifyApplicationWindowIdChanged(window_id);
   ForwardOhosSurfacesToGpuChild();
 }
 
@@ -1139,6 +1183,19 @@ int32_t GetOhosApplicationWindowIdForWidget(gfx::AcceleratedWidget widget) {
     return GetOhosGpuChildApplicationWindowId(widget);
   }
   return GetRegistry().GetApplicationWindowIdForWidget(widget);
+}
+
+std::string GetOhosComponentIdForWidget(gfx::AcceleratedWidget widget) {
+  return GetRegistry().GetComponentIdForWidget(widget);
+}
+
+std::vector<int32_t> GetOhosApplicationWindowIds() {
+  return GetRegistry().GetApplicationWindowIds();
+}
+
+void SetOhosApplicationWindowIdChangedCallback(
+    OhosApplicationWindowIdChangedCallback callback) {
+  GetRegistry().SetApplicationWindowIdChangedCallback(std::move(callback));
 }
 
 void SetOhosWindowActionCallback(const std::string& component_id,

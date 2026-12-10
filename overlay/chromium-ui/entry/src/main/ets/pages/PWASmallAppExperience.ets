@@ -389,7 +389,9 @@ struct PWASmallAppExperience {
     });
     this.executeBrowserCommand({
       command: 'systemPermissionState',
-      location: PermissionRequestAdapter.locationState()
+      location: PermissionRequestAdapter.locationState(),
+      camera: PermissionRequestAdapter.cameraState(),
+      microphone: PermissionRequestAdapter.microphoneState()
     });
   }
 

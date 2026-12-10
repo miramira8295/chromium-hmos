@@ -1,0 +1,74 @@
+diff --git a/content/browser/media/url_provision_fetcher.cc b/content/browser/media/url_provision_fetcher.cc
+index 70cee4b..2fab0d0 100644
+--- a/content/browser/media/url_provision_fetcher.cc
++++ b/content/browser/media/url_provision_fetcher.cc
+@@ -9,6 +9,7 @@
+ #include <utility>
+ 
+ #include "base/functional/bind.h"
++#include "build/build_config.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "content/public/browser/provision_fetcher_factory.h"
+ #include "content/public/common/url_utils.h"
+@@ -134,8 +135,19 @@ void URLProvisionFetcher::Retrieve(
+   std::string content_type;
+ 
+   resource_request->url = default_url;
++#if BUILDFLAG(IS_OHOS)
++  // HarmonyOS DRM Kit (WisePlay) sends raw JSON or binary payloads in the HTTP
++  // POST body rather than Widevine's form-encoded signedRequest parameter.
++  post_body = request_data;
++  const size_t first_non_ws = post_body.find_first_not_of(" \t\r\n");
++  content_type =
++      (first_non_ws != std::string::npos && post_body[first_non_ws] == '{')
++          ? "application/json"
++          : "application/octet-stream";
++#else
+   post_body = "signedRequest=" + request_data;
+   content_type = "application/x-www-form-urlencoded";
++#endif
+ 
+   DVLOG(1) << __func__ << ": url:'" << resource_request->url
+            << "' content_type:'" << content_type << "' body:'" << post_body
+diff --git a/media/base/cdm_context.cc b/media/base/cdm_context.cc
+index d4977da..15dcb3a 100644
+--- a/media/base/cdm_context.cc
++++ b/media/base/cdm_context.cc
+@@ -55,6 +55,10 @@ MediaCryptoContext* CdmContext::GetMediaCryptoContext() {
+ bool CdmContext::OhosHasUsableKey() {
+   return false;
+ }
++
++bool CdmContext::OhosHasUsableKeyForKeyId(base::span<const uint8_t> key_id) {
++  return OhosHasUsableKey();
++}
+ #endif
+ 
+ #if BUILDFLAG(IS_FUCHSIA)
+diff --git a/media/base/cdm_context.h b/media/base/cdm_context.h
+index bc950b5..f2a3cab 100644
+--- a/media/base/cdm_context.h
++++ b/media/base/cdm_context.h
+@@ -5,8 +5,11 @@
+ #ifndef MEDIA_BASE_CDM_CONTEXT_H_
+ #define MEDIA_BASE_CDM_CONTEXT_H_
+ 
++#include <stdint.h>
++
+ #include <optional>
+ 
++#include "base/containers/span.h"
+ #include "base/functional/callback_forward.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/unguessable_token.h"
+@@ -132,6 +135,10 @@ class MEDIA_EXPORT CdmContext {
+   // Whether that session holds a usable key yet. Decoders hold encrypted
+   // samples until it does, then wait for kHasAdditionalUsableKey.
+   virtual bool OhosHasUsableKey();
++
++  // Per-key variant of OhosHasUsableKey() so multi-key streams wait for
++  // the specific key ID required by each encrypted sample.
++  virtual bool OhosHasUsableKeyForKeyId(base::span<const uint8_t> key_id);
+ #endif
+ 
+ #if BUILDFLAG(IS_CHROMEOS)

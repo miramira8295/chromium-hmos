@@ -389,7 +389,8 @@ export struct WebWindow {
         startupConfig,
         (action: string): void => this.handleWindowAction(action),
         (stateJson: string): void => this.handleBrowserState(stateJson),
-        (stateJson: string): void => this.handleAuxiliaryWindowState(stateJson)
+        (stateJson: string): void => this.handleAuxiliaryWindowState(stateJson),
+        (): window.Window | null => this.activeWindow
       );
       this.executePendingBrowserCommand();
       this.executePendingAuxiliaryDismiss();

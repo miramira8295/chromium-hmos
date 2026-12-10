@@ -53,7 +53,7 @@ class PlatformSensorOHOS : public PlatformSensor {
 
  private:
   void NotifyPlatformSensorError();
-  void UpdatePlatformSensorReading(int64_t timestamp_ns,
+  void UpdatePlatformSensorReading(double timestamp_seconds,
                                    double value1,
                                    double value2,
                                    double value3,

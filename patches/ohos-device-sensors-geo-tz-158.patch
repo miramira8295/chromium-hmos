@@ -1,0 +1,50 @@
+diff --git a/services/device/public/cpp/geolocation/geolocation_system_permission_manager.cc b/services/device/public/cpp/geolocation/geolocation_system_permission_manager.cc
+index 1539da0..989682c 100644
+--- a/services/device/public/cpp/geolocation/geolocation_system_permission_manager.cc
++++ b/services/device/public/cpp/geolocation/geolocation_system_permission_manager.cc
+@@ -98,7 +98,7 @@ GeolocationSystemPermissionManager::GetSystemPermission() const {
+ }
+ 
+ void GeolocationSystemPermissionManager::RequestSystemPermission() {
+-#if BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_OHOS)
+   system_geolocation_source_->RequestPermission();
+ #endif
+ }
+diff --git a/services/device/public/cpp/geolocation/system_geolocation_source.h b/services/device/public/cpp/geolocation/system_geolocation_source.h
+index 2742ec8..84483ec 100644
+--- a/services/device/public/cpp/geolocation/system_geolocation_source.h
++++ b/services/device/public/cpp/geolocation/system_geolocation_source.h
+@@ -70,7 +70,7 @@ class COMPONENT_EXPORT(GEOLOCATION) SystemGeolocationSource {
+   virtual void StopWatchingPosition() = 0;
+ #endif  // BUILDFLAG(IS_APPLE)
+ 
+-#if BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_OHOS)
+   // Requests system level permission to use geolocation. This may cause a
+   // permission dialog to be displayed. The permission update callback is called
+   // if the permission state changes.
+diff --git a/services/device/time_zone_monitor/BUILD.gn b/services/device/time_zone_monitor/BUILD.gn
+index 7f4685c..79b3c02 100644
+--- a/services/device/time_zone_monitor/BUILD.gn
++++ b/services/device/time_zone_monitor/BUILD.gn
+@@ -40,10 +40,18 @@ source_set("time_zone_monitor") {
+     deps += [ "//ui/gfx" ]
+   }
+ 
+-  if (is_linux || is_ohos) {
++  if (is_linux) {
+     sources += [ "time_zone_monitor_linux.cc" ]
+   }
+ 
++  if (is_ohos) {
++    sources += [ "time_zone_monitor_ohos.cc" ]
++    libs = [
++      "ohcommonevent",
++      "time_service_ndk",
++    ]
++  }
++
+   if (is_chromeos) {
+     sources += [ "time_zone_monitor_ash.cc" ]
+     deps += [ "//chromeos/ash/components/settings" ]

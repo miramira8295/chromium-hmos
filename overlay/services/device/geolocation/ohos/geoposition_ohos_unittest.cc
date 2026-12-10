@@ -4,6 +4,8 @@
 
 #include "services/device/geolocation/ohos/geoposition_ohos.h"
 
+#include <limits>
+
 #include "base/time/time.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -167,6 +169,24 @@ TEST(GeopositionOhosTest, NegativeSpeedUsesSentinel) {
 
   ASSERT_TRUE(result->is_position());
   EXPECT_DOUBLE_EQ(result->get_position()->speed, mojom::kBadSpeed);
+}
+
+TEST(GeopositionOhosTest, NanOptionalFieldsAnd360HeadingHandledCleanly) {
+  Location_BasicInfo info = ValidFix();
+  info.direction = 360.0;
+  info.speed = std::numeric_limits<double>::quiet_NaN();
+  info.altitude = std::numeric_limits<double>::quiet_NaN();
+  info.altitudeAccuracy = std::numeric_limits<double>::quiet_NaN();
+
+  const mojom::GeopositionResultPtr result =
+      GeopositionResultFromBasicInfo(info);
+
+  ASSERT_TRUE(result->is_position());
+  EXPECT_DOUBLE_EQ(result->get_position()->heading, 0.0);
+  EXPECT_DOUBLE_EQ(result->get_position()->speed, mojom::kBadSpeed);
+  EXPECT_DOUBLE_EQ(result->get_position()->altitude, mojom::kBadAltitude);
+  EXPECT_DOUBLE_EQ(result->get_position()->altitude_accuracy,
+                   mojom::kBadAccuracy);
 }
 
 TEST(GeopositionOhosTest, DeniedPermissionKeepsItsOwnErrorCode) {

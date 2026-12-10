@@ -221,6 +221,9 @@ else
       apply_incremental_patch "${repo_root}/patches/ohos-runtime-v8-subrepo-158.patch" \
         "${src}/v8"
       apply_incremental_patch "${repo_root}/patches/ohos-runtime-process-158.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-device-sensors-geo-tz-158.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-device-usb-serial-158.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-device-drm-cdm-158.patch"
     fi
     bash "${repo_root}/scripts/setup-adblock-rust.sh" || die "Rust toolchain setup failed"
   else

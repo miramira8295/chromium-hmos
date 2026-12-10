@@ -61,9 +61,11 @@ class LocationProviderOhos : public LocationProvider {
   LocationProviderUpdateCallback update_callback_;
   mojom::GeopositionResultPtr last_result_;
 
-  // Non-null exactly while a LocationKit session is open.
+  // Non-null while a Location_RequestConfig has been created.
   raw_ptr<Location_RequestConfig> request_config_ = nullptr;
   scoped_refptr<FixRelay> relay_;
+  uint64_t relay_id_ = 0;
+  bool locating_started_ = false;
 
   // What the manager asked for, which outlives an individual session.
   bool start_requested_ = false;

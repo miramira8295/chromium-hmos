@@ -4,6 +4,8 @@
 
 #include "services/device/geolocation/ohos/geoposition_ohos.h"
 
+#include <cmath>
+
 #include "base/time/time.h"
 #include "services/device/public/cpp/geolocation/geoposition.h"
 
@@ -19,18 +21,25 @@ constexpr double kMinHeadingDegrees = 0.0;
 constexpr double kMaxHeadingDegrees = 360.0;
 
 double HeadingOrSentinel(double direction) {
-  if (direction < kMinHeadingDegrees || direction > kMaxHeadingDegrees) {
+  if (!std::isfinite(direction) || direction < kMinHeadingDegrees ||
+      direction > kMaxHeadingDegrees) {
     return mojom::kBadHeading;
   }
-  return direction;
+  return direction == kMaxHeadingDegrees ? 0.0 : direction;
 }
 
 double SpeedOrSentinel(double speed) {
-  return speed < 0.0 ? mojom::kBadSpeed : speed;
+  return !std::isfinite(speed) || speed < 0.0 ? mojom::kBadSpeed : speed;
+}
+
+double AltitudeOrSentinel(double altitude) {
+  return std::isfinite(altitude) ? altitude : mojom::kBadAltitude;
 }
 
 double AltitudeAccuracyOrSentinel(double altitude_accuracy) {
-  return altitude_accuracy < 0.0 ? mojom::kBadAccuracy : altitude_accuracy;
+  return !std::isfinite(altitude_accuracy) || altitude_accuracy < 0.0
+             ? mojom::kBadAccuracy
+             : altitude_accuracy;
 }
 
 // A satellite fix is the only source LocationKit describes as precise; the
@@ -67,7 +76,8 @@ mojom::GeopositionResultPtr GeopositionResultFromBasicInfo(
   // Only pass the platform's own numbers through where it had something to
   // measure them with; elsewhere report them as absent rather than as zero.
   const bool measured = HasInertialInstruments(info.locationSourceType);
-  position->altitude = measured ? info.altitude : mojom::kBadAltitude;
+  position->altitude =
+      measured ? AltitudeOrSentinel(info.altitude) : mojom::kBadAltitude;
   position->altitude_accuracy =
       measured ? AltitudeAccuracyOrSentinel(info.altitudeAccuracy)
                : mojom::kBadAccuracy;

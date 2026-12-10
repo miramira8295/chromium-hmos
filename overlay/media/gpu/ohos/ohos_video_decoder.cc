@@ -4,6 +4,7 @@
 
 #include "media/gpu/ohos/ohos_video_decoder.h"
 
+#include <multimedia/drm_framework/native_mediakeysession.h>
 #include <multimedia/player_framework/native_avbuffer.h>
 #include <multimedia/player_framework/native_avcodec_videodecoder.h>
 #include <multimedia/player_framework/native_averrors.h>
@@ -427,6 +428,10 @@ void OhosVideoDecoder::Initialize(const VideoDecoderConfig& config,
   InitCB bound_init_cb = base::BindPostTaskToCurrentDefault(std::move(init_cb));
 
   if (!config.IsValidConfig()) {
+    AbortPendingDecodes(DecoderStatus::Codes::kAborted);
+    DestroyCodec();
+    ClearCdmContext();
+    state_ = State::kUninitialized;
     std::move(bound_init_cb).Run(DecoderStatus::Codes::kUnsupportedConfig);
     return;
   }
@@ -436,6 +441,10 @@ void OhosVideoDecoder::Initialize(const VideoDecoderConfig& config,
       (!cdm_context || !cdm_context->GetOhosMediaKeySession() ||
        (config.codec() != VideoCodec::kH264 &&
         config.codec() != VideoCodec::kHEVC))) {
+    AbortPendingDecodes(DecoderStatus::Codes::kAborted);
+    DestroyCodec();
+    ClearCdmContext();
+    state_ = State::kUninitialized;
     std::move(bound_init_cb)
         .Run(DecoderStatus::Codes::kUnsupportedEncryptionMode);
     return;
@@ -443,6 +452,10 @@ void OhosVideoDecoder::Initialize(const VideoDecoderConfig& config,
   // WebM alpha is separate auxiliary data; AVCodecKit's NV12/P010 output
   // cannot preserve it. Let Chromium select its software decoder instead.
   if (config.alpha_mode() != VideoDecoderConfig::AlphaMode::kIsOpaque) {
+    AbortPendingDecodes(DecoderStatus::Codes::kAborted);
+    DestroyCodec();
+    ClearCdmContext();
+    state_ = State::kUninitialized;
     std::move(bound_init_cb).Run(DecoderStatus::Codes::kUnsupportedConfig);
     return;
   }
@@ -450,6 +463,10 @@ void OhosVideoDecoder::Initialize(const VideoDecoderConfig& config,
                            [&config](const SupportedVideoDecoderConfig& s) {
                              return s.Matches(config);
                            })) {
+    AbortPendingDecodes(DecoderStatus::Codes::kAborted);
+    DestroyCodec();
+    ClearCdmContext();
+    state_ = State::kUninitialized;
     std::move(bound_init_cb).Run(DecoderStatus::Codes::kUnsupportedConfig);
     return;
   }
@@ -459,6 +476,7 @@ void OhosVideoDecoder::Initialize(const VideoDecoderConfig& config,
   // is the simpler path to the same state.
   AbortPendingDecodes(DecoderStatus::Codes::kAborted);
   DestroyCodec();
+  ClearCdmContext();
   config_ = config;
   low_delay_ = low_delay;
   estimated_fps_.reset();
@@ -467,8 +485,6 @@ void OhosVideoDecoder::Initialize(const VideoDecoderConfig& config,
   output_layout_.reset();
   surface_frame_count_ = 0;
   buffer_frame_logged_ = false;
-  waiting_for_key_ = false;
-  cdm_event_registration_.reset();
   cdm_context_ = config.is_encrypted() ? cdm_context : nullptr;
   if (cdm_context_) {
     // CdmContext posts the event back to this sequence.
@@ -574,6 +590,7 @@ void OhosVideoDecoder::FinishInitialize(InitCB init_cb) {
                  << " hardware initialization failed; trying next decoder: "
                  << status.message();
     DestroyCodec();
+    ClearCdmContext();
     state_ = State::kUninitialized;
     std::move(init_cb).Run(std::move(status));
     return;
@@ -726,6 +743,7 @@ void OhosVideoDecoder::OnCodecError(uint32_t generation, int32_t error_code) {
     return;
   }
   if (cdm_context_ && error_code == AV_ERR_DRM_DECRYPT_FAILED) {
+    need_flush_after_decrypt_error_ = true;
     if (!waiting_for_key_) {
       waiting_for_key_ = true;
       waiting_cb_.Run(WaitingReason::kNoDecryptionKey);
@@ -934,6 +952,16 @@ DecoderStatus OhosVideoDecoder::CreateCodec() {
     }
   }
   if (cdm_context_) {
+    const char* mime = OhosMimeTypeForCodec(config_.codec());
+    bool requires_secure = false;
+    if (mime &&
+        OH_MediaKeySession_RequireSecureDecoderModule(
+            cdm_context_->GetOhosMediaKeySession(), mime, &requires_secure) ==
+            DRM_ERR_OK &&
+        requires_secure) {
+      return {DecoderStatus::Codes::kUnsupportedEncryptionMode,
+              "DRM session requires secure decoder module"};
+    }
     // Must come before Prepare(). Software crypto only, so frames stay in
     // ordinary buffers and the zero-copy path is unchanged; a secure video
     // path would render past the GPU.
@@ -1051,7 +1079,15 @@ void OhosVideoDecoder::RecordOutputTimestampAndUpdateFrameRate(int64_t pts_us) {
   last_output_pts_us_ = pts_us;
 }
 
+void OhosVideoDecoder::ClearCdmContext() {
+  waiting_for_key_ = false;
+  need_flush_after_decrypt_error_ = false;
+  cdm_event_registration_.reset();
+  cdm_context_ = nullptr;
+}
+
 bool OhosVideoDecoder::FlushAndRestartCodec() {
+  need_flush_after_decrypt_error_ = false;
   if (!codec_) {
     return false;
   }
@@ -1075,6 +1111,9 @@ bool OhosVideoDecoder::FlushAndRestartCodec() {
 }
 
 void OhosVideoDecoder::PumpInput() {
+  if (waiting_for_key_) {
+    return;
+  }
   constexpr size_t kMaxQueuedSurfaceOutputs = 8;
   constexpr size_t kMaxBackgroundQueuedSurfaceOutputs = 4;
   while (state_ == State::kDecoding && !pending_decodes_.empty() &&
@@ -1087,9 +1126,13 @@ void OhosVideoDecoder::PumpInput() {
         return;
       }
     }
-    if (cdm_context_ && pending_decodes_.front().buffer->decrypt_config() &&
-        !cdm_context_->OhosHasUsableKey()) {
-      // Without a key the codec would fail the sample; wait for the license.
+    const DecryptConfig* decrypt_config =
+        pending_decodes_.front().buffer->decrypt_config();
+    if (cdm_context_ && decrypt_config &&
+        !cdm_context_->OhosHasUsableKeyForKeyId(
+            base::as_byte_span(decrypt_config->key_id()))) {
+      // Without a usable key for this sample's key ID the codec would fail;
+      // wait for the license before pushing into AVCodecKit.
       if (!waiting_for_key_) {
         waiting_for_key_ = true;
         waiting_cb_.Run(WaitingReason::kNoDecryptionKey);
@@ -1132,6 +1175,10 @@ OhosVideoDecoder::QueueResult OhosVideoDecoder::QueueInput(
   OH_AVCodecBufferAttr attr = {};
   if (buffer.end_of_stream()) {
     attr.flags = AVCODEC_BUFFER_FLAGS_EOS;
+    if (cdm_context_ && !AttachOhosCencInfo(nullptr, 0, input.buffer)) {
+      MEDIA_LOG(ERROR, media_log_) << "Failed to clear video CENC info on EOS";
+      return QueueResult::kError;
+    }
   } else {
     uint8_t* address = OH_AVBuffer_GetAddr(input.buffer);
     const int32_t capacity = OH_AVBuffer_GetCapacity(input.buffer);
@@ -1175,6 +1222,13 @@ void OhosVideoDecoder::OnCdmEvent(CdmContext::Event event) {
     return;
   }
   waiting_for_key_ = false;
+  if (need_flush_after_decrypt_error_) {
+    need_flush_after_decrypt_error_ = false;
+    if (state_ == State::kDecoding && !FlushAndRestartCodec()) {
+      EnterErrorState("flush after decrypt retry failed");
+      return;
+    }
+  }
   PumpInput();
 }
 

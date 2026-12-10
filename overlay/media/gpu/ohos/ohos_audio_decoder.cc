@@ -197,6 +197,10 @@ void OhosAudioDecoder::Initialize(const AudioDecoderConfig& config,
   InitCB bound_init_cb = base::BindPostTaskToCurrentDefault(std::move(init_cb));
 
   if (!config.IsValidConfig()) {
+    AbortPendingDecodes(DecoderStatus::Codes::kAborted);
+    DestroyCodec();
+    ClearCdmContext();
+    state_ = State::kUninitialized;
     std::move(bound_init_cb).Run(DecoderStatus::Codes::kUnsupportedConfig);
     return;
   }
@@ -204,6 +208,10 @@ void OhosAudioDecoder::Initialize(const AudioDecoderConfig& config,
   // session.
   if (config.is_encrypted() &&
       (!cdm_context || !cdm_context->GetOhosMediaKeySession())) {
+    AbortPendingDecodes(DecoderStatus::Codes::kAborted);
+    DestroyCodec();
+    ClearCdmContext();
+    state_ = State::kUninitialized;
     std::move(bound_init_cb)
         .Run(DecoderStatus::Codes::kUnsupportedEncryptionMode);
     return;
@@ -216,6 +224,10 @@ void OhosAudioDecoder::Initialize(const AudioDecoderConfig& config,
     mime = OH_AVCODEC_MIMETYPE_AUDIO_AAC;
   }
   if (!mime) {
+    AbortPendingDecodes(DecoderStatus::Codes::kAborted);
+    DestroyCodec();
+    ClearCdmContext();
+    state_ = State::kUninitialized;
     std::move(bound_init_cb).Run(DecoderStatus::Codes::kUnsupportedConfig);
     return;
   }
@@ -224,6 +236,7 @@ void OhosAudioDecoder::Initialize(const AudioDecoderConfig& config,
   // the simplest way to the new configuration.
   AbortPendingDecodes(DecoderStatus::Codes::kAborted);
   DestroyCodec();
+  ClearCdmContext();
   config_ = config;
   output_cb_ = output_cb;
   waiting_cb_ = waiting_cb;
@@ -232,8 +245,6 @@ void OhosAudioDecoder::Initialize(const AudioDecoderConfig& config,
   discard_sample_rate_ = 0;
   input_time_infos_.clear();
   logged_first_output_ = false;
-  waiting_for_key_ = false;
-  cdm_event_registration_.reset();
   cdm_context_ = config.is_encrypted() ? cdm_context : nullptr;
   if (cdm_context_) {
     // CdmContext posts the event back to this sequence.
@@ -244,6 +255,7 @@ void OhosAudioDecoder::Initialize(const AudioDecoderConfig& config,
 
   if (!CreateCodec(mime)) {
     DestroyCodec();
+    ClearCdmContext();
     state_ = State::kUninitialized;
     LOG(WARNING) << "OHOS audio decoder: " << GetCodecName(config_.codec())
                  << " initialization failed";
@@ -368,6 +380,7 @@ void OhosAudioDecoder::OnCodecError(uint32_t generation, int32_t error_code) {
     return;
   }
   if (cdm_context_ && error_code == AV_ERR_DRM_DECRYPT_FAILED) {
+    need_flush_after_decrypt_error_ = true;
     if (!waiting_for_key_) {
       waiting_for_key_ = true;
       waiting_cb_.Run(WaitingReason::kNoDecryptionKey);
@@ -519,9 +532,11 @@ bool OhosAudioDecoder::CreateCodec(const char* mime) {
                               SAMPLE_S16LE);
     }
     if (config_.codec() == AudioCodec::kAAC) {
-      // Standard AAC receives ADTS frames (NeedsBitstreamConversion()), whereas
-      // xHE-AAC receives raw USAC access units + AudioSpecificConfig (note:
-      // OH_MD_KEY_AAC_IS_ADTS=0 specifies LATM, so omit it for xHE-AAC).
+      // Standard AAC receives ADTS frames (NeedsBitstreamConversion()): in
+      // M158 both MSE (MP4StreamParser::PrepareAACBuffer) and FFmpegDemuxer
+      // adjust subsamples / populate ADTS and pass AudioSpecificConfig through
+      // config_.extra_data() (no separate aac_extra_data()). xHE-AAC uses raw
+      // USAC access units without ADTS (OH_MD_KEY_AAC_IS_ADTS=0 means LATM).
       if (config_.profile() != AudioCodecProfile::kXHE_AAC) {
         OH_AVFormat_SetIntValue(format.get(), OH_MD_KEY_AAC_IS_ADTS, 1);
       }
@@ -581,7 +596,15 @@ void OhosAudioDecoder::DestroyCodec() {
   discard_sample_rate_ = 0;
 }
 
+void OhosAudioDecoder::ClearCdmContext() {
+  waiting_for_key_ = false;
+  need_flush_after_decrypt_error_ = false;
+  cdm_event_registration_.reset();
+  cdm_context_ = nullptr;
+}
+
 bool OhosAudioDecoder::FlushAndRestartCodec() {
+  need_flush_after_decrypt_error_ = false;
   if (!codec_) {
     return false;
   }
@@ -603,11 +626,18 @@ bool OhosAudioDecoder::FlushAndRestartCodec() {
 }
 
 void OhosAudioDecoder::PumpInput() {
+  if (waiting_for_key_) {
+    return;
+  }
   while (state_ == State::kDecoding && !pending_decodes_.empty() &&
          !free_inputs_.empty()) {
-    if (cdm_context_ && pending_decodes_.front().buffer->decrypt_config() &&
-        !cdm_context_->OhosHasUsableKey()) {
-      // Without a key the codec would fail the sample; wait for the license.
+    const DecryptConfig* decrypt_config =
+        pending_decodes_.front().buffer->decrypt_config();
+    if (cdm_context_ && decrypt_config &&
+        !cdm_context_->OhosHasUsableKeyForKeyId(
+            base::as_byte_span(decrypt_config->key_id()))) {
+      // Without a usable key for this sample's key ID the codec would fail;
+      // wait for the license before pushing into AVCodecKit.
       if (!waiting_for_key_) {
         waiting_for_key_ = true;
         waiting_cb_.Run(WaitingReason::kNoDecryptionKey);
@@ -652,6 +682,10 @@ OhosAudioDecoder::QueueResult OhosAudioDecoder::QueueInput(
   OH_AVCodecBufferAttr attr = {};
   if (buffer.end_of_stream()) {
     attr.flags = AVCODEC_BUFFER_FLAGS_EOS;
+    if (cdm_context_ && !AttachOhosCencInfo(nullptr, 0, input.buffer)) {
+      MEDIA_LOG(ERROR, media_log_) << "Failed to clear audio CENC info on EOS";
+      return QueueResult::kError;
+    }
   } else {
     uint8_t* address = OH_AVBuffer_GetAddr(input.buffer);
     const int32_t capacity = OH_AVBuffer_GetCapacity(input.buffer);
@@ -695,6 +729,13 @@ void OhosAudioDecoder::OnCdmEvent(CdmContext::Event event) {
     return;
   }
   waiting_for_key_ = false;
+  if (need_flush_after_decrypt_error_) {
+    need_flush_after_decrypt_error_ = false;
+    if (state_ == State::kDecoding && !FlushAndRestartCodec()) {
+      EnterErrorState("flush after audio decrypt retry failed");
+      return;
+    }
+  }
   PumpInput();
 }
 

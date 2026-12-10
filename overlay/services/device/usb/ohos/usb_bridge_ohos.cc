@@ -22,6 +22,8 @@
 namespace device {
 namespace {
 
+constexpr int kMaxClosePipeRetries = 3;
+
 class UsbBridgeState {
  public:
   struct PendingResponse {
@@ -36,11 +38,36 @@ class UsbBridgeState {
   };
 
   void SetCommandCallback(UsbCommandCallbackOhos callback) {
+    const bool became_available = !callback.is_null();
     {
       base::AutoLock lock(lock_);
       command_callback_ = std::move(callback);
     }
     RetryPendingCloses();
+    if (became_available) {
+      // Trigger re-enumeration for services that initialized before ArkTS
+      // attached its bridge (or after a window teardown).
+      base::DictValue event;
+      event.Set("event", "devicesChanged");
+      DispatchEventDict(std::move(event));
+    }
+  }
+
+  void FailAllPending(const std::string& message) {
+    std::map<int, PendingResponse> orphaned;
+    {
+      base::AutoLock lock(lock_);
+      orphaned.swap(pending_responses_);
+    }
+    for (auto& [request_id, pending] : orphaned) {
+      base::DictValue response;
+      response.Set("id", request_id);
+      response.Set("ok", false);
+      response.Set("error", message);
+      pending.task_runner->PostTask(
+          FROM_HERE,
+          base::BindOnce(std::move(pending.callback), std::move(response)));
+    }
   }
 
   void SetEventCallback(UsbEventCallbackOhos callback) {
@@ -106,11 +133,10 @@ class UsbBridgeState {
       return;
     }
 
-    if (!dispatcher) {
+    if (!dispatcher || !dispatcher.Run(command_json)) {
       FailRequest(request_id, "HarmonyOS USB bridge is unavailable");
       return;
     }
-    dispatcher.Run(command_json);
   }
 
   void DispatchMessage(const std::string& message_json) {
@@ -125,7 +151,18 @@ class UsbBridgeState {
       return;
     }
 
-    base::DictValue event = std::move(value->GetDict());
+    DispatchEventDict(std::move(value->GetDict()));
+  }
+
+ private:
+  struct PendingClose {
+    std::string command;
+    scoped_refptr<base::SequencedTaskRunner> runner;
+    base::OnceClosure on_closed;
+    int attempts = 0;
+  };
+
+  void DispatchEventDict(base::DictValue event) {
     const std::string* event_type = event.FindString("event");
     const bool hid_only = event_type && event_type->starts_with("hid");
 
@@ -148,26 +185,38 @@ class UsbBridgeState {
     Deliver(serial_target, std::move(event));
   }
 
- private:
-  struct PendingClose {
-    std::string command;
-    scoped_refptr<base::SequencedTaskRunner> runner;
-    base::OnceClosure on_closed;
-  };
-
   void DispatchPendingClose(int id) {
     UsbCommandCallbackOhos dispatcher;
     std::string command;
+    base::OnceClosure exhausted_callback;
+    scoped_refptr<base::SequencedTaskRunner> runner;
     {
       base::AutoLock lock(lock_);
       auto it = pending_closes_.find(id);
-      if (it == pending_closes_.end() || !command_callback_) {
+      if (it == pending_closes_.end()) {
         return;
       }
-      dispatcher = command_callback_;
-      command = it->second.command;
+      if (it->second.attempts >= kMaxClosePipeRetries) {
+        runner = it->second.runner;
+        exhausted_callback = std::move(it->second.on_closed);
+        pending_closes_.erase(it);
+      } else if (command_callback_) {
+        ++it->second.attempts;
+        dispatcher = command_callback_;
+        command = it->second.command;
+      }
     }
-    dispatcher.Run(command);
+    if (exhausted_callback) {
+      if (runner) {
+        runner->PostTask(FROM_HERE, std::move(exhausted_callback));
+      } else {
+        std::move(exhausted_callback).Run();
+      }
+      return;
+    }
+    if (dispatcher) {
+      (void)dispatcher.Run(command);
+    }
   }
 
   void RetryPendingCloses() {
@@ -198,8 +247,14 @@ class UsbBridgeState {
       base::AutoLock lock(lock_);
       auto close = pending_closes_.find(request_id);
       if (close != pending_closes_.end()) {
-        // The kernel can still own transfer buffers until OHOS confirms close.
-        if (response.FindBool("ok").value_or(false)) {
+        const bool ok = response.FindBool("ok").value_or(false);
+        const int error_code = response.FindInt("errorCode").value_or(0);
+        const std::string* error_msg = response.FindString("error");
+        const bool permanent_failure =
+            error_code == 22 ||
+            (error_msg && *error_msg == "Unknown WebUSB pipe") ||
+            close->second.attempts >= kMaxClosePipeRetries;
+        if (ok || permanent_failure) {
           close->second.runner->PostTask(FROM_HERE,
                                          std::move(close->second.on_closed));
           pending_closes_.erase(close);
@@ -260,6 +315,10 @@ UsbBridgeState& GetBridge() {
 
 void SetUsbCommandCallbackOhos(UsbCommandCallbackOhos callback) {
   GetBridge().SetCommandCallback(std::move(callback));
+}
+
+void FailAllPendingUsbRequestsOhos(const std::string& message) {
+  GetBridge().FailAllPending(message);
 }
 
 void DispatchUsbMessageOhos(const std::string& message_json) {

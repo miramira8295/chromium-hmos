@@ -13,7 +13,7 @@
 namespace device {
 
 using BluetoothCommandCallbackOhos =
-    base::RepeatingCallback<void(const std::string &command_json)>;
+    base::RepeatingCallback<bool(const std::string &command_json)>;
 using BluetoothEventCallbackOhos =
     base::RepeatingCallback<void(const base::DictValue &event)>;
 using BluetoothResponseCallbackOhos =
@@ -32,6 +32,9 @@ void SetBluetoothEventCallbackOhos(BluetoothEventCallbackOhos callback);
 // Sends one command to ArkTS. The bridge adds a unique request id.
 void SendBluetoothCommandOhos(base::DictValue command,
                               BluetoothResponseCallbackOhos callback);
+
+// Fails every in-flight command when the ArkTS bridge disconnects.
+void FailAllPendingBluetoothRequestsOhos(const std::string &reason);
 
 } // namespace device
 

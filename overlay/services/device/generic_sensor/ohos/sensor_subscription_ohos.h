@@ -23,7 +23,7 @@ class SensorEventRelay;
 class SensorSubscription {
  public:
   using EventCallback =
-      base::RepeatingCallback<void(int64_t, double, double, double, double)>;
+      base::RepeatingCallback<void(double, double, double, double, double)>;
 
   static std::unique_ptr<SensorSubscription> Create(
       Sensor_Type type,

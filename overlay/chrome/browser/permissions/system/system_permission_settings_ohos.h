@@ -36,6 +36,7 @@ void SetOhosPermissionRequester(OhosPermissionRequester requester);
 
 // Asks the shell to open the app's own settings page.
 void SetOhosSettingsOpener(base::RepeatingClosure opener);
+void OpenOhosSystemSettings();
 
 }  // namespace system_permission_settings
 

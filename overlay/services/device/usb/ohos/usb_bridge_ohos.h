@@ -13,13 +13,14 @@
 namespace device {
 
 using UsbCommandCallbackOhos =
-    base::RepeatingCallback<void(const std::string& command_json)>;
+    base::RepeatingCallback<bool(const std::string& command_json)>;
 using UsbEventCallbackOhos =
     base::RepeatingCallback<void(const base::DictValue& event)>;
 using UsbResponseCallbackOhos =
     base::OnceCallback<void(base::DictValue response)>;
 
 void SetUsbCommandCallbackOhos(UsbCommandCallbackOhos callback);
+void FailAllPendingUsbRequestsOhos(const std::string& message);
 void DispatchUsbMessageOhos(const std::string& message_json);
 void SetUsbEventCallbackOhos(UsbEventCallbackOhos callback);
 void SetHidEventCallbackOhos(UsbEventCallbackOhos callback);

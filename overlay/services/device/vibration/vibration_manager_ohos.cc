@@ -26,7 +26,11 @@ VibrationManagerOhos::VibrationManagerOhos(
     mojo::PendingRemote<mojom::VibrationManagerListener> listener)
     : VibrationManagerImpl(std::move(listener)) {}
 
-VibrationManagerOhos::~VibrationManagerOhos() = default;
+VibrationManagerOhos::~VibrationManagerOhos() {
+  if (vibrating_) {
+    PlatformCancel();
+  }
+}
 
 void VibrationManagerOhos::PlatformVibrate(int64_t milliseconds) {
   if (milliseconds <= 0) {
@@ -43,10 +47,13 @@ void VibrationManagerOhos::PlatformVibrate(int64_t milliseconds) {
   const int32_t result = OH_Vibrator_PlayVibration(duration, attribute);
   if (result != kVibratorSuccess) {
     LOG(ERROR) << "OHOS vibration failed to start: " << result;
+    return;
   }
+  vibrating_ = true;
 }
 
 void VibrationManagerOhos::PlatformCancel() {
+  vibrating_ = false;
   const int32_t result = OH_Vibrator_Cancel();
   if (result != kVibratorSuccess) {
     LOG(ERROR) << "OHOS vibration failed to cancel: " << result;

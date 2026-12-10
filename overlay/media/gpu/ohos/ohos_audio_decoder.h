@@ -137,6 +137,7 @@ class MEDIA_GPU_EXPORT OhosAudioDecoder final : public AudioDecoder {
 
   bool CreateCodec(const char* mime);
   void DestroyCodec();
+  void ClearCdmContext();
   // Drops every index the codec handed out and starts it again: after end of
   // stream (it takes no input in that state) and on Reset().
   bool FlushAndRestartCodec();
@@ -166,6 +167,7 @@ class MEDIA_GPU_EXPORT OhosAudioDecoder final : public AudioDecoder {
   std::unique_ptr<CallbackRegistration> cdm_event_registration_;
   // Encrypted input is held while the CDM has no usable key.
   bool waiting_for_key_ = false;
+  bool need_flush_after_decrypt_error_ = false;
 
   // Identifies the codec instance and flush epoch. Every callback carries the
   // value current when AVCodecKit invoked it, so tasks that refer to a

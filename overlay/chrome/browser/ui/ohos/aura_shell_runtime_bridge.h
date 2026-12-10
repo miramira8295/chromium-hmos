@@ -172,6 +172,7 @@ std::u16string AuraShellUiMenuLabel();
 // restart.
 void RequestAuraShellBrowserChrome(const std::string& mode);
 bool RequestAuraShellSystemPrint(content::WebContents* contents);
+std::string GetAuraShellComponentIdForContents(content::WebContents* contents);
 // Sends `event` to the shell window hosting `widget`.
 void DispatchAuraShellRuntimeEventToWidget(gfx::AcceleratedWidget widget,
                                            base::DictValue event);
