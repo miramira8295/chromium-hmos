@@ -5249,6 +5249,11 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
     }
     return;
   }
+  if (*name == "setAccessibilityEnabled") {
+    chrome::ohos::SetShellAccessibilityEnabled(
+        command.FindBool("enabled").value_or(true));
+    return;
+  }
   if (HandleShellExtensionUpdateCommand(*name, widget, browser, command)) {
     return;
   }
@@ -5751,9 +5756,6 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
       }
       active->Paste();
     }
-  } else if (*name == "setAccessibilityEnabled") {
-    chrome::ohos::SetShellAccessibilityEnabled(
-        command.FindBool("enabled").value_or(true));
   } else if (*name == "groupTabs") {
     GroupTabsById(tabs, command);
   } else if (*name == "getPageContinuation") {
@@ -5873,6 +5875,7 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
       if (!tags.empty()) {
         const std::string joined = base::JoinString(tags, ",");
         std::set<Profile*> profiles;
+        std::vector<content::WebContents*> notify_contents;
         if (GlobalBrowserCollection* browsers =
                 GlobalBrowserCollection::GetInstance()) {
           browsers->ForEach([&](BrowserWindowInterface* candidate) {
@@ -5882,7 +5885,7 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
             if (TabStripModel* candidate_tabs = candidate->GetTabStripModel()) {
               for (int index = 0; index < candidate_tabs->count(); ++index) {
                 if (auto* contents = candidate_tabs->GetWebContentsAt(index)) {
-                  contents->NotifyPreferencesChanged();
+                  notify_contents.push_back(contents);
                 }
               }
             }
@@ -5893,6 +5896,9 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
           if (PrefService* prefs = profile->GetPrefs()) {
             prefs->SetString(language::prefs::kAcceptLanguages, joined);
           }
+        }
+        for (content::WebContents* contents : notify_contents) {
+          contents->NotifyPreferencesChanged();
         }
       }
     }
@@ -6673,6 +6679,8 @@ bool PostBrowserCommand(gfx::AcceleratedWidget widget,
       "startupProbe",
       "contextMenuAction",
       "contextMenuDismissed",
+      "setAccessibilityEnabled",
+      "updatePreferredLanguages",
   };
   if (!name || (!IsShellServiceCommand(*name) &&
                 std::ranges::find(kSupportedCommands, *name) ==
