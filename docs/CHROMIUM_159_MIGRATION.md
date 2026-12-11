@@ -2,7 +2,7 @@
 
 目标为 Chromium 159.0.8154.102，提交 ae6123d9913418135bb46a44cb8ceaea1f626601。M158 对照构建为 build-9208686f。
 
-适配提交 `b237f9f9` 已通过 ARM64 全量编译并生成 HAR。下表记录下一版发布候选的要求，方案 B 的实现及 Mate 70 Pro+ 真机验收待完成。
+适配提交 `25c4afec` 已实现方案 B，在独立 M159 源码树上通过 ARM64 的 `gn_all -j32` 并生成 HAR。引擎 Build ID 为 `754b47f21e9eb40ff3f1ff5ba46bc7e4ccc17842`。Lumie 壳提交 `fedbbe5` 已生成并校验手机和宽屏签名 HAP。
 
 | 事项 | 首包决策 |
 | --- | --- |
