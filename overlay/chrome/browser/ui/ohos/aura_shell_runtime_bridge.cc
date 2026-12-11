@@ -1011,11 +1011,7 @@ void RegisterOhosManagedPermissions() {
   for (ContentSettingsType type :
        {ContentSettingsType::MEDIASTREAM_CAMERA,
         ContentSettingsType::MEDIASTREAM_MIC}) {
-    if (::system_permission_settings::GetOhosSystemPermission(type) ==
-        ::system_permission_settings::SystemPermission::kNotDetermined) {
-      ::system_permission_settings::SetOhosSystemPermission(
-          type, ::system_permission_settings::SystemPermission::kNotDetermined);
-    }
+    ::system_permission_settings::RegisterOhosManagedPermission(type);
   }
 }
 

@@ -6,6 +6,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "base/functional/bind.h"
@@ -27,9 +28,11 @@ namespace {
 // enforces it -- a DCHECK would, but this build compiles those out, so a
 // future caller from another thread would produce stale reads rather than a
 // crash.
-std::map<ContentSettingsType, SystemPermission>& PermissionStates() {
-  static base::NoDestructor<std::map<ContentSettingsType, SystemPermission>>
-      states;
+using PermissionStateMap =
+    std::map<ContentSettingsType, std::optional<SystemPermission>>;
+
+PermissionStateMap& PermissionStates() {
+  static base::NoDestructor<PermissionStateMap> states;
   return *states;
 }
 
@@ -103,6 +106,20 @@ class PlatformHandleImpl : public PlatformHandle {
            IsSystemPermissionAllowed(GetOhosSystemPermission(type));
   }
 
+  bool HasInitializedPermissionState(ContentSettingsType type) const override {
+    // The shell's systemPermissionState snapshot reports these three types.
+    switch (type) {
+      case ContentSettingsType::MEDIASTREAM_CAMERA:
+      case ContentSettingsType::MEDIASTREAM_MIC:
+      case ContentSettingsType::GEOLOCATION: {
+        const auto it = PermissionStates().find(type);
+        return it != PermissionStates().end() && it->second.has_value();
+      }
+      default:
+        return true;
+    }
+  }
+
   void IsDeniedFresh(ContentSettingsType type,
                      SystemPermissionDeniedCallback callback) override {
     // The shell reports on its own whenever the state changes, so what is held
@@ -147,8 +164,17 @@ class PlatformHandleImpl : public PlatformHandle {
 
 SystemPermission GetOhosSystemPermission(ContentSettingsType type) {
   const auto it = PermissionStates().find(type);
-  return it == PermissionStates().end() ? SystemPermission::kNotDetermined
-                                        : it->second;
+  return it == PermissionStates().end()
+      ? SystemPermission::kNotDetermined
+      : it->second.value_or(SystemPermission::kNotDetermined);
+}
+
+void RegisterOhosManagedPermission(ContentSettingsType type) {
+  if (PermissionStates().try_emplace(type, std::nullopt).second) {
+    for (auto& observer : PermissionObservers()) {
+      observer.OnOhosPermissionChanged(type, /*is_denied=*/false);
+    }
+  }
 }
 
 void SetOhosSystemPermission(ContentSettingsType type, SystemPermission state) {
