@@ -40777,7 +40777,7 @@ index 68b71d7787ec8c90a25c2b629ba61bf2fd1b6a44..6eb197a59dc6c7fdcde99dc35e203bb6
              .EnsureEnvironmentVariables()
              .UpdatePreferredTextScaleFromDocument();
 diff --git a/third_party/blink/renderer/core/page/scrolling/root_scroller_controller.cc b/third_party/blink/renderer/core/page/scrolling/root_scroller_controller.cc
-index b4c424237d0b07830c34e116de217fba7d7b5853..f6ba7eb922ff3c9fb5b0e1729f364976928cffef 100644
+index b4c424237d0b07830c34e116de217fba7d7b5853..eb8f9a279ce7a9701cb9e917ee4d1577aaacc2da 100644
 --- a/third_party/blink/renderer/core/page/scrolling/root_scroller_controller.cc
 +++ b/third_party/blink/renderer/core/page/scrolling/root_scroller_controller.cc
 @@ -6,6 +6,8 @@
@@ -40803,7 +40803,7 @@ index b4c424237d0b07830c34e116de217fba7d7b5853..f6ba7eb922ff3c9fb5b0e1729f364976
 +        // descendants, frames, or horizontal-only scrollers this way.
 +        const bool viewport_fixed_scroller =
 +            style.GetPosition() == EPosition::kFixed &&
-+            element.GetLayoutObject()->ContainingBlock() == ancestor &&
++            element.GetLayoutObject()->ContainingBox() == ancestor &&
 +            !element.IsFrameOwnerElement() &&
 +            scrollable_area->HasVerticalOverflow() &&
 +            document_->GetPage()->GetBrowserControls().TotalHeight() > 0;
