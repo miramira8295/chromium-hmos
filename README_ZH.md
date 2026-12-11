@@ -4,7 +4,7 @@
 
 面向 HarmonyOS 的 Chromium 适配层，为 [Lumie 浏览器](https://github.com/miramira8295/Lumie)提供内核。本仓库维护原生平台补丁、系统集成源码、引擎桥接及构建工具；Lumie 的应用界面在独立仓库维护。
 
-本分支 **`hmos-157-adapter`** 将 155 适配迁移至 Chromium **157**，已于 2026-11-11 通过原生编译、engine HAR 打包与 CI 检查，详见[迁移记录](docs/CHROMIUM_157_MIGRATION.md)。真机回归仍待验证；稳定前继续维护 **`hmos-155-adapter`**。154 CI 已停用，分支保留作为历史。这是独立、非官方项目，不代表 Google、Chromium、华为或 OpenHarmony 官方立场。
+本分支 **`hmos-159-adapter`** 是当前主用的 Chromium **159**（`159.0.8154.102`，上游提交 `ae6123d9913418135bb46a44cb8ceaea1f626601`）适配分支，已完成原生编译、`engine.har` 打包、CI 检查及 Mate 70 Pro+ 全量真机验收（8 块能力回归、多进程/单进程/安全启动 MV3 扩展、OAuth/COOP 隔离以及 `build-89767954` 冷启动冒烟），详见[迁移与验收记录](docs/CHROMIUM_159_MIGRATION.md)。**`hmos-158-adapter`** 保留为上一代基线对照，其余旧分支保留作历史记录。这是独立、非官方项目，不代表 Google、Chromium、华为或 OpenHarmony 官方立场。
 
 [构建指南](BUILDING.md) · [引擎下载](https://github.com/miramira8295/chromium-hmos/releases) · [原生构建 CI](https://github.com/miramira8295/chromium-hmos/actions/workflows/incremental-build.yml) · [第三方许可](OPEN_SOURCE_NOTICES.md)
 
@@ -29,12 +29,12 @@
 
 ## 基线
 
-- Chromium：`157.0.8103.77`
-- 上游提交：`7d4508cbfffd289d7015f7703bce215d3ab123bf`
+- Chromium：`159.0.8154.102`
+- 上游提交：`ae6123d9913418135bb46a44cb8ceaea1f626601`
 - 目标系统：`ohos`，产品界面统一表述为 HarmonyOS
 - 目标架构：`arm64`
 - 单一产品：`kirin_pc`；CI 输出目录为 `out/ohos_arm64`
-- V8：构建包含 JIT 编译器，启动时探测能否映射可执行内存，能则启用 JIT（平板、2in1），不能则以 JITless 运行（手机正式包）。JITless 时 WebAssembly 由 DrumBrake 解释器执行
+- V8：构建包含 JIT 编译器，启动时探测能否映射可执行内存，能则启用 JIT（平板、2in1 及手机调试/测试包），不能则以 JITless 运行（手机正式签名包）。JITless 时 WebAssembly 由 DrumBrake 解释器执行
 - UI：大屏使用 Chromium Aura/Views；手机使用 ArkUI 浏览器栏和 Chromium 内容层
 - 媒体：测试配置启用 AAC/H.264 构建开关；不包含 Widevine CDM
 - 公开身份：Chromium HarmonyOS Adapter（`com.caidingding233.chromium`）；商业品牌和 AppGallery 签名保留在独立下游
@@ -45,19 +45,18 @@
 - PWA 通过独立且不导出的 `PWASmallAppExperience` UIAbility 启动，使用沉浸式胶囊与 Chromium 原生 PWA 菜单模型。
 - ArkUI 桥接 HarmonyOS 分享、投播、打印、文件选择、默认浏览器选择、AppGallery 更新、华为账号和钱包入口。
 - Ozone 输入路径区分鼠标与触控，并在生命周期变化时清除陈旧捕获状态，同时转发 HarmonyOS 输入法焦点。
-- Chromium 158 默认关闭远程调试。专用原生调试构建可通过 GN 参数 `ohos_enable_remote_debugging=true` 启用回环地址上的 CDP 与浏览内容 MCP。
+- Chromium 159 默认关闭远程调试。专用原生调试构建可通过 GN 参数 `ohos_enable_remote_debugging=true` 启用回环地址上的 CDP 与浏览内容 MCP。
+- 用户安装的 MV3 扩展采用方案 B 仅在多进程模式运行；手动单进程及安全启动模式暂缓加载并保留安装状态与数据。
 
 ## 仓库内容
 
-- `patches/migration-157/`：从 155 迁移的主仓与依赖适配，清单记录来源、校验值及已纳入的增量补丁。
-- `patches/migration-155/`：保留的 155 适配快照。
-- `patches/chromium-154-harmonyos.patch`：保留的历史 154 基线。
+- `patches/migration-159/`：迁移至 Chromium 159 的主仓与依赖适配，清单记录来源、校验值及已纳入的增量补丁。
+- `patches/migration-158/`、`patches/migration-157/`、`patches/migration-155/`、`patches/chromium-154-harmonyos.patch`：保留的历史版本适配基线。
 - `overlay/`：新增的 HarmonyOS、ArkWeb、Ozone、Aura shell 与 ArkUI 源码。
 - `external/deps_code/webview/`：适配层需要的 WebView 接口源码。
 - `config/args.plan_kirin_pc.gn`：本次原生构建使用的 GN 参数。
-- `scripts/prepare-chromium-157.sh`：复用已退役的 154 目录准备 157。
-- `scripts/prepare-chromium-155.sh`：维护独立的 155 源码。
-- `.github/workflows/`：GitHub Actions 适配检查、增量构建、运行时检查与稳定版跟踪；原生构建沿用 `self-hosted, harmonyos-chromium` 运行器。
+- `scripts/prepare-chromium-159.sh`：准备固定版本 159 源码树（封装调用 `scripts/prepare-pinned-chromium.sh` 与 `config/engines/159.json`）。
+- `.github/workflows/`：GitHub Actions 适配检查、`Incremental build`（159 采用 GitHub Actions 编排 + 按需 ECS 抢占式构建机）、运行时检查与稳定版跟踪。
 - `_bak/depot-workflows/`：Depot 工作流归档，不自动执行；历史配置见 [Depot CI](docs/DEPOT_CI.md)。
 - `licenses/`：许可证正文与第三方许可证清单。
 - `SOURCE_MANIFEST.sha256`：原始源码公开快照的校验清单；当前迁移输入以 Git 提交和迁移清单为准。
@@ -66,8 +65,8 @@
 
 ## 通过 CI 构建
 
-将 157 改动推送到 `hmos-157-adapter`，GitHub Actions 在 `/root/chromium-157/src` 构建并打包 engine HAR。155 改动继续推送到 `hmos-155-adapter`，使用原有 `/root/chromium-155/src`；157 迁移不写入其构建目录或缓存。两条正式分支共用已有自托管运行器，以同一并发组串行构建；手动运行可选择仅上传验证 HAR，不发布预发布版本。
+将 159 改动推送到 `hmos-159-adapter`，GitHub Actions 通过 `Incremental build` 调度按需 ECS 抢占式构建机在 `/root/chromium-159/src` 编译并打包 `engine.har`。`hmos-155-adapter` 保留独立旧运行器（`/root/chromium-155/src`），同一并发组串行调度原生构建任务；手动触发可选择仅上传验证 HAR，不发布预发布版本。
 
-目录和分支约定见 [BUILDING.md](BUILDING.md) 和[迁移说明](docs/CHROMIUM_155_MIGRATION.md)。`scripts/apply-adapter.sh` 保留用于历史 154 源码树。
+目录和分支约定见 [BUILDING.md](BUILDING.md) 和[迁移说明](docs/CHROMIUM_159_MIGRATION.md)。`scripts/apply-adapter.sh` 保留用于历史 154 源码树。
 
 许可证及对应源码说明见 [OPEN_SOURCE_NOTICES.md](OPEN_SOURCE_NOTICES.md) 与 [SOURCE_OFFER.md](SOURCE_OFFER.md)，DRM/编解码边界见 [docs/DRM_AND_MEDIA.md](docs/DRM_AND_MEDIA.md)，账号与同步信任模型见 [docs/HARMONYOS_SYNC.md](docs/HARMONYOS_SYNC.md)。

@@ -7,12 +7,7 @@ A Chromium adaptation for HarmonyOS that provides the browser engine used by
 platform patches, integration sources, the engine bridge and build tooling;
 Lumie's application UI is maintained in its own repository.
 
-This branch, **`hmos-157-adapter`**, ports the 155 adaptation to Chromium **157**.
-The native build, engine HAR packaging and CI checks passed on 2026-11-11;
-see the [migration record](docs/CHROMIUM_157_MIGRATION.md). Device regression is
-still pending. **`hmos-155-adapter`** remains the maintained baseline until then.
-154 CI is retired; its branch remains as history. This is an independent,
-unofficial project, not endorsed by Google, Chromium, Huawei or OpenHarmony.
+This branch, **`hmos-159-adapter`**, is the primary Chromium **159** (`159.0.8154.102`, upstream revision `ae6123d9913418135bb46a44cb8ceaea1f626601`) adaptation. Native compilation, `engine.har` packaging, CI checks, and Mate 70 Pro+ on-device verification (8 subsystem regression suites, multi-process/single-process/Safe Start MV3 extensions, OAuth/COOP isolation, and the `build-89767954` cold-start smoke check) passed; see the [migration record](docs/CHROMIUM_159_MIGRATION.md). **`hmos-158-adapter`** is retained as the previous-generation baseline, while older branches (`hmos-157-adapter`, `hmos-155-adapter`, `hmos-154-adapter`) remain as history. This is an independent, unofficial project, not endorsed by Google, Chromium, Huawei or OpenHarmony.
 
 [Build guide](BUILDING.md) · [Engine downloads](https://github.com/miramira8295/chromium-hmos/releases) · [Native build CI](https://github.com/miramira8295/chromium-hmos/actions/workflows/incremental-build.yml) · [Third-party notices](OPEN_SOURCE_NOTICES.md)
 
@@ -48,12 +43,12 @@ codec and DRM boundaries are described in [media policy](docs/DRM_AND_MEDIA.md).
 
 ## Baseline
 
-- Chromium: `157.0.8103.77`
-- Upstream revision: `7d4508cbfffd289d7015f7703bce215d3ab123bf`
+- Chromium: `159.0.8154.102`
+- Upstream revision: `ae6123d9913418135bb46a44cb8ceaea1f626601`
 - Target OS: `ohos` (presented to Chromium as HarmonyOS)
 - Target CPU: `arm64`
 - Product: `kirin_pc`; CI output: `out/ohos_arm64`
-- V8: JIT compilers in the build, used when the launch can map executable memory (tablets, 2in1); JITless otherwise (released phone packages), where WebAssembly runs on the DrumBrake interpreter
+- V8: JIT compilers in the build, enabled when the launch can map executable memory (tablets, 2in1, and phone debug/test builds); JITless otherwise (released phone packages), where WebAssembly runs on the DrumBrake interpreter
 - UI: Aura/Views on large screens; ArkUI mobile shell on phones
 - Media: AAC/H.264 build flags enabled; Widevine CDM disabled
 - Public identity: Chromium HarmonyOS Adapter (`com.caidingding233.chromium`).
@@ -70,34 +65,23 @@ codec and DRM boundaries are described in [media policy](docs/DRM_AND_MEDIA.md).
   browser selection, AppGallery update, Huawei account, and Wallet entry points.
 - The Ozone input path separates mouse and touch state, resets stale capture on
   lifecycle changes, and forwards IME focus through the HarmonyOS input method.
-- Chromium 158 keeps remote debugging off by default. A dedicated native debug build can enable loopback CDP and browser-content MCP with the GN argument `ohos_enable_remote_debugging=true`.
+- Chromium 159 keeps remote debugging off by default. A dedicated native debug build can enable loopback CDP and browser-content MCP with the GN argument `ohos_enable_remote_debugging=true`.
+- User-installed MV3 extensions run in multi-process mode (Option B); manual single-process and Safe Start launches pause extension loading while preserving installed state and data.
 
 ## Repository Layout
 
-- `patches/migration-157/`: native and DEPS adaptations ported from 155;
-  `manifest.json` records provenance, hashes and included incremental patches.
-- `patches/migration-155/`: retained 155 adaptation snapshots.
-- `patches/chromium-154-harmonyos.patch`: the historical 154 baseline.
-- `patches/deps/`: OHOS changes to DEPS repositories (V8, ANGLE, Dawn, FFmpeg,
-  PDFium, Skia, WebRTC, and others), listed in `patches/deps/series`. See
-  [docs/OHOS_DEVICE_FIXES.md](docs/OHOS_DEVICE_FIXES.md).
-- `tools/macos-container/`: build and deploy scripts for Apple silicon macOS
-  through Apple `container` and Rosetta; see
-  [docs/BUILDING_MACOS_CONTAINER.md](docs/BUILDING_MACOS_CONTAINER.md).
+- `patches/migration-159/`: native and DEPS adaptations ported to Chromium 159; `manifest.json` records provenance, hashes and included incremental patches.
+- `patches/migration-158/`, `patches/migration-157/`, `patches/migration-155/`, `patches/chromium-154-harmonyos.patch`: retained historical adaptation baselines.
+- `patches/deps/`: OHOS changes to DEPS repositories (V8, ANGLE, Dawn, FFmpeg, PDFium, Skia, WebRTC, and others), listed in `patches/deps/series`. See [docs/OHOS_DEVICE_FIXES.md](docs/OHOS_DEVICE_FIXES.md).
+- `tools/macos-container/`: build and deploy scripts for Apple silicon macOS through Apple `container` and Rosetta; see [docs/BUILDING_MACOS_CONTAINER.md](docs/BUILDING_MACOS_CONTAINER.md).
 - `overlay/`: new HarmonyOS, ArkWeb, Ozone, Aura shell, and ArkUI source files.
-- `external/deps_code/webview/`: WebView interface sources required by the
-  adapter.
+- `external/deps_code/webview/`: WebView interface sources required by the adapter.
 - `config/args.plan_kirin_pc.gn`: GN arguments used by the tested native build.
-- `scripts/prepare-chromium-157.sh`: prepares 157 using the retired 154 tree.
-- `scripts/prepare-chromium-155.sh`: maintains the separate 155 checkout.
-- `.github/workflows/`: GitHub Actions adapter checks, incremental native builds,
-  runtime inspection and stable tracking. Native builds use the existing
-  `self-hosted, harmonyos-chromium` runner.
-- `_bak/depot-workflows/`: archived Depot workflows (not automatically executed);
-  see [docs/DEPOT_CI.md](docs/DEPOT_CI.md) for historical setup.
+- `scripts/prepare-chromium-159.sh`: prepares the pinned 159 source tree (wrapper around `scripts/prepare-pinned-chromium.sh` and `config/engines/159.json`).
+- `.github/workflows/`: GitHub Actions adapter checks, `Incremental build` (GitHub-hosted orchestration + disposable ECS spot builder for 159), runtime inspection, and stable tracking.
+- `_bak/depot-workflows/`: archived Depot workflows (not automatically executed); see [docs/DEPOT_CI.md](docs/DEPOT_CI.md) for historical setup.
 - `licenses/`: applicable license texts and the generated third-party credits.
-- `SOURCE_MANIFEST.sha256`: the original source-publication checksum list;
-  current migration inputs are pinned by Git and the migration manifest.
+- `SOURCE_MANIFEST.sha256`: the original source-publication checksum list; current migration inputs are pinned by Git and the migration manifest.
 
 The source tree excludes the private HarmonyOS SDK and signing material.
 CI packages the unsigned engine HAR and publishes it with native symbols and
@@ -105,18 +89,9 @@ checksums as a GitHub prerelease. HAP signing stays on the developer machine.
 
 ## Build through CI
 
-Push 157 changes to `hmos-157-adapter`; GitHub Actions builds the native runtime
-and packages the engine HAR in `/root/chromium-157/src`. Continue pushing 155
-changes to `hmos-155-adapter`, which retains `/root/chromium-155/src` and its own
-build cache. Both branches share the existing self-hosted runner and serialize
-native work through the same concurrency group. Manual dispatch can upload a
-verification HAR without publishing a prerelease.
+Push 159 changes to `hmos-159-adapter`; GitHub Actions orchestrates `Incremental build` on a disposable ECS spot builder using `/root/chromium-159/src` and packages `engine.har`. `hmos-155-adapter` retains its isolated legacy runner (`/root/chromium-155/src`), and native jobs serialize through the same concurrency group. Manual dispatch can upload a verification HAR without publishing a prerelease.
 
-See [BUILDING.md](BUILDING.md) and the
-[migration notes](docs/CHROMIUM_155_MIGRATION.md) for the branch and path
-contract. `scripts/apply-adapter.sh` is retained for the historical 154 tree.
-DRM and codec boundaries are documented in [docs/DRM_AND_MEDIA.md](docs/DRM_AND_MEDIA.md),
-and the account/sync trust model is in [docs/HARMONYOS_SYNC.md](docs/HARMONYOS_SYNC.md).
+See [BUILDING.md](BUILDING.md) and the [migration record](docs/CHROMIUM_159_MIGRATION.md) for the branch and path contract. `scripts/apply-adapter.sh` is retained for the historical 154 tree. DRM and codec boundaries are documented in [docs/DRM_AND_MEDIA.md](docs/DRM_AND_MEDIA.md), and the account/sync trust model is in [docs/HARMONYOS_SYNC.md](docs/HARMONYOS_SYNC.md).
 
 ## Licensing
 
