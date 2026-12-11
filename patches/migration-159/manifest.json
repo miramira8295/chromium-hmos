@@ -8,8 +8,8 @@
       "path": ".",
       "patch": "chromium.patch",
       "source_base": "ae6123d9913418135bb46a44cb8ceaea1f626601",
-      "sha256": "8ea49de07fa80848e433dfb53a6aed9bab9d439c3717a9bd0621ccc6fdfa7282",
-      "bytes": 1886319
+      "sha256": "fe12af075dae4804134925fcf6d222d3893f50d3fc0cdbed016855a78c06de1d",
+      "bytes": 1888240
     },
     {
       "path": "v8",
