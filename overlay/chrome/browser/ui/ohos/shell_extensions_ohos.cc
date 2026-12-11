@@ -864,6 +864,13 @@ bool HandleShellExtensionCommand(std::string_view name,
   if (!profile) {
     return false;
   }
+  if (extensions::ohos::AreUserExtensionsPaused() &&
+      (name == "setExtensionEnabled" || name == "uninstallExtension" ||
+       name == "setExtensionSiteAccess" || name == "openExtensionOptions")) {
+    const auto* id = command.FindString("id");
+    DispatchFailed(widget, name, id ? *id : "", "requiresMultiprocess");
+    return true;
+  }
   EnsureRegistryWatcher(profile);
   if (name == "extensionSyncSession") {
     if (ExtensionSyncReady(profile)) {
