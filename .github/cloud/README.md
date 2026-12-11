@@ -13,7 +13,7 @@
 - 长期数据盘 `d-gw8fafb18ed971182e8k`，文件系统 UUID
   `7e5aa3ce-605e-432a-b833-89516c643543`。
 - OIDC Audience `sts.aliyuncs.com`，角色和身份提供商 ARN 也在配置文件内。
-- 当前数据盘仅用于 Chromium 158，编译并行数 32。
+- 数据盘由 Chromium 159 独占，包含其源码、编译产物和工具链，编译并行数为 32。
 
 ARN、资源 ID、UUID 均不是凭证。SSH 私钥只能存于 GitHub Actions Secret
 `ALIYUN_SSH_KEY`，不得提交到仓库。此 Secret 已由用户配置，2026-11-19 已确认仓库中存在。
@@ -115,7 +115,7 @@ DocumentSaveOptions.autoCreateEmptyFile。打包工具改为独立的 Linux CLT 
 
 ## 执行过程
 
-沿用 `Incremental build`，158 使用 GitHub 托管调度机；155 保留原有独立 runner。
+在 `Incremental build` 中，159 使用 GitHub 托管调度机，155 使用原有独立 runner。
 全局 workflow concurrency 锁保持原样。
 
 1. 从 GitHub OIDC 获取临时 STS 凭证，只留在调度端，每 50 分钟按需刷新。
@@ -125,7 +125,7 @@ DocumentSaveOptions.autoCreateEmptyFile。打包工具改为独立的 Linux CLT 
 4. 保存实例 ID，挂载长期盘时显式设置 `DeleteWithInstance=false`，并查询核实。
 5. 通过本轮独立 known_hosts 建立 SSH，上传包含指定提交历史的 Git bundle。
    实例不接收 GitHub token、云 API 凭证或 SSH 私钥。
-6. systemd 服务按 UUID 挂盘至 `/root/chromium-158`，取得与手动构建共用的
+6. systemd 服务按 UUID 挂盘至 `/root/chromium-159`，核对源码提交和输出目录所在的文件系统，再取得与手动构建共用的
    `ci/build.lock`，从 bundle 创建独立任务仓库，保留旧的手动 repo/。
 7. 校验源码版本、SDK 和适配，修复 Ninja 记录中零字节的可重建产物，
    执行现有 `ci-incremental-build.sh`，`NINJA_JOBS=32 SKIP_HAP=1`。

@@ -37,13 +37,15 @@ request_exports="$(python3 - "$bootstrap/request.json" <<'PY'
 import json,re,shlex,sys
 c=json.load(open(sys.argv[1]))
 assert re.fullmatch(r'[0-9a-f]{40}', c['sha'])
+assert re.fullmatch(r'[0-9a-f]{40}', c['revision'])
 assert re.fullmatch(r'\d+-\d+', c['run_key'])
 assert c['branch'] == f'hmos-{int(c["major"])}-adapter'
 assert re.fullmatch(r'harmonyos-clt-[0-9.]+/command-line-tools', c['packaging_clt'])
 values={
  'GITHUB_SHA':c['sha'], 'GITHUB_REF_NAME':c['branch'], 'GITHUB_ACTIONS':'true',
  'CLOUD_RUN_KEY':c['run_key'], 'CLOUD_DISK_UUID':c['disk_uuid'],
- 'CHROMIUM_MAJOR':str(int(c['major'])), 'NINJA_JOBS':str(int(c['jobs'])),
+ 'CHROMIUM_MAJOR':str(int(c['major'])), 'CHROMIUM_REVISION':c['revision'],
+ 'NINJA_JOBS':str(int(c['jobs'])),
  'CLOUD_PACKAGING_CLT':c['packaging_clt'],
  'CLOUD_PACKAGE':'true' if c['package'] else 'false',
  'CRASH_BUILD_ID':c['crash_build_id'], 'CRASH_ADDRESSES':c['crash_addresses']}
@@ -52,9 +54,6 @@ PY
 )"
 eval "$request_exports"
 root="/root/chromium-$CHROMIUM_MAJOR"
-task="$root/ci/cloud/$CLOUD_RUN_KEY"
-repo="$task/repo"
-status="$task/status"
 
 mkdir -p "$root"
 if mountpoint -q "$root"; then
@@ -69,9 +68,22 @@ fi
 [[ -d "$root/src/.git" && -f "$root/src/out/ohos_arm64/args.gn" ]] || {
   echo 'Retained disk does not contain a prepared build tree'; exit 1;
 }
-mkdir -p "$root/ci" "$task" "$status"
-exec 9>"$root/ci/build.lock"
+[[ "$(git -C "$root/src" rev-parse HEAD)" == "$CHROMIUM_REVISION" ]] || {
+  echo "Retained checkout differs from the Chromium $CHROMIUM_MAJOR pin"; exit 1;
+}
+for directory in "$root/src" "$root/src/out/ohos_arm64"; do
+  [[ "$(findmnt -n -o UUID --target "$directory")" == "$CLOUD_DISK_UUID" ]] || {
+    echo "Build directory is outside the retained filesystem: $directory"; exit 1;
+  }
+done
+mkdir -p "$root/ci"
+exec 9>>"$root/ci/build.lock"
 flock -n 9 || { echo 'A manual or CI build already owns the data disk'; exit 75; }
+
+task="$root/ci/cloud/$CLOUD_RUN_KEY"
+repo="$task/repo"
+status="$task/status"
+mkdir -p "$status"
 
 # Move the log onto the retained disk before building, while keeping a stable
 # bootstrap path for the controller. Re-open stdout after replacing the link.

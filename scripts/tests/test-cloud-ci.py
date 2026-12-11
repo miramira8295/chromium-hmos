@@ -96,6 +96,7 @@ class LifecycleTest(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.root = Path(self.folder.name)
+        (self.root / 'config').symlink_to(ROOT / 'config', target_is_directory=True)
         self.env = patch.dict(os.environ, {'GITHUB_REPOSITORY': 'owner/repo',
                               'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '1',
                               'GITHUB_REF_NAME': f'hmos-{CONFIG["engine_major"]}-adapter',
@@ -190,10 +191,12 @@ class LifecycleTest(unittest.TestCase):
         self.assertTrue(all(name.startswith('Describe') for name, _ in self.ecs.calls))
 
     def test_wrong_engine_cannot_touch_disk(self):
-        os.environ['GITHUB_REF_NAME'] = 'hmos-155-adapter'
-        with self.assertRaisesRegex(RuntimeError, 'does not match'):
-            self.controller.provision()
-        self.assertEqual(self.ecs.calls, [])
+        for branch in ('hmos-158-adapter', 'hmos-155-adapter'):
+            with self.subTest(branch=branch):
+                os.environ['GITHUB_REF_NAME'] = branch
+                with self.assertRaisesRegex(RuntimeError, 'does not match'):
+                    self.controller.provision()
+                self.assertEqual(self.ecs.calls, [])
 
     def test_rejects_template_data_disk_or_image_snapshot_before_create(self):
         for mode in ('template', 'image'):
@@ -306,6 +309,10 @@ class LifecycleTest(unittest.TestCase):
         with patch.object(cloud.subprocess, 'run'), self.assertRaisesRegex(RuntimeError, 'exit 17'):
             self.controller.run()
         self.assertEqual(self.controller.state['build_exit'], 17)
+        request = json.loads((self.root / 'chromium-123-1.json').read_text())
+        engine = json.loads((ROOT / 'config/engines/159.json').read_text())
+        self.assertEqual((request['major'], request['revision'], request['jobs']),
+                         (engine['major'], engine['revision'], 32))
         self.assertTrue(any('KillMode=control-group' in value for value in commands))
         launch = next(value for value in commands if value.startswith('systemd-run '))
         self.assertIn('--property=User=root', launch)
