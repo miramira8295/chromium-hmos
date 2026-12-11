@@ -100,6 +100,7 @@
 #include "extensions/browser/extension_action_manager.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_registry_observer.h"
+#include "extensions/browser/ohos_extension_mode.h"
 #include "extensions/browser/extension_action_icon_factory.h"
 #include "chrome/browser/extensions/extension_install_prompt.h"
 #include "extensions/browser/crx_installer.h"
@@ -2165,6 +2166,10 @@ void InstallExtensionFromFile(gfx::AcceleratedWidget widget,
                               const base::DictValue& command) {
   const std::string* path_value = command.FindString("path");
   const std::string path = path_value ? *path_value : std::string();
+  if (extensions::ohos::AreUserExtensionsPaused()) {
+    DispatchExtensionInstallFailed(widget, path, "requiresMultiprocess", u"");
+    return;
+  }
   const base::FilePath file = base::FilePath::FromUTF8Unsafe(path);
   content::WebContents* active =
       browser ? browser->GetTabStripModel()->GetActiveWebContents() : nullptr;
@@ -3233,6 +3238,7 @@ std::string BuildBrowserStateJson(std::string_view ui_family,
   PopulateWebAppIdentity(browser, app_metadata);
   const bool is_pwa_window = app_metadata.is_pwa;
   state.Set("isPwaWindow", is_pwa_window);
+  state.Set("userExtensionsPaused", extensions::ohos::AreUserExtensionsPaused());
   // Whether newIncognitoWindow will do anything on this device. False on
   // phones, where --single-process rules out a second profile entirely.
   state.Set("incognitoSupported",

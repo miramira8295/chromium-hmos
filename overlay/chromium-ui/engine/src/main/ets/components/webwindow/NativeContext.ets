@@ -136,6 +136,8 @@ export interface BrowserStateSnapshot {
   ready: boolean;
   tabCount: number;
   tabCloseReceipts?: boolean;
+  // The current renderer mode has suspended user-installed extensions.
+  userExtensionsPaused?: boolean;
   activeTabIndex: number;
   // Opaque identity of the active committed history entry and document.
   activeNavigationId?: string;

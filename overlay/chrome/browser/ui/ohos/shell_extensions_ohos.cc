@@ -37,6 +37,7 @@
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_registry_observer.h"
+#include "extensions/browser/ohos_extension_mode.h"
 #include "extensions/browser/extension_system.h"
 #include "extensions/browser/image_loader.h"
 #include "extensions/browser/management_policy.h"
@@ -189,7 +190,8 @@ const Extension* FindExtension(Profile* profile, const std::string& id) {
 // toolbar action list is not an authoritative inventory.
 bool ExtensionSyncReady(Profile* profile) {
   auto* system = extensions::ExtensionSystem::Get(profile);
-  return !profile->IsOffTheRecord() && !profile->IsGuestSession() &&
+  return !extensions::ohos::AreUserExtensionsPaused() &&
+         !profile->IsOffTheRecord() && !profile->IsGuestSession() &&
          !profile->IsSystemProfile() && !profile->ShutdownStarted() &&
          system && system->is_ready();
 }

@@ -27774,6 +27774,21 @@ index 497c4d5c266474c723fd868e1850d478a041bc19..a54652a1e49de0ef9e88b0cd215b809a
  // Allows the passkey unlock error UI to be shown.
  COMPONENT_EXPORT(FIDO_PUBLIC)
  BASE_DECLARE_FEATURE(kPasskeyUnlockErrorUi);
+diff --git a/extensions/browser/BUILD.gn b/extensions/browser/BUILD.gn
+index ef74db19640fd6473f711944ff559b52b05e704f..ce4b86146d11c1fd76c1eed4dc59ad49aa07a98f 100644
+--- a/extensions/browser/BUILD.gn
++++ b/extensions/browser/BUILD.gn
+@@ -618,6 +618,10 @@ source_set("browser_sources") {
+     "zipfile_installer.h",
+   ]
+ 
++  if (is_ohos) {
++    sources += [ "ohos_extension_mode.h" ]
++  }
++
+   deps = [
+     ":cws_item_service_proto",
+     "//base",
 diff --git a/extensions/browser/api/storage/storage_frontend.cc b/extensions/browser/api/storage/storage_frontend.cc
 index 635d64e014cfc3fd707c08bd5fc6a836fc7d7835..e410471349217314705cab41fa50c321f0edc05b 100644
 --- a/extensions/browser/api/storage/storage_frontend.cc
@@ -27845,10 +27860,37 @@ index 7734210021404df4515b60cc9ea7937b5fe1312f..e7726fdb0129e645204886ca9fdb8e42
    }
  
 diff --git a/extensions/browser/crx_installer.cc b/extensions/browser/crx_installer.cc
-index 9b74f8f0b9e87901f6168b5bc2aac4f565a3f906..8073547e7be4e4d8c4be0f6b758cf752cd053545 100644
+index 9b74f8f0b9e87901f6168b5bc2aac4f565a3f906..907f03de366c9745a81e0dd6907da51b3b34156b 100644
 --- a/extensions/browser/crx_installer.cc
 +++ b/extensions/browser/crx_installer.cc
-@@ -908,6 +908,9 @@ void CrxInstaller::OnInstallPromptDone(
+@@ -88,6 +88,10 @@
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
++#if BUILDFLAG(IS_OHOS)
++#include "extensions/browser/ohos_extension_mode.h"
++#endif
++
+ using content::BrowserThread;
+ 
+ namespace extensions {
+@@ -359,6 +363,15 @@ std::optional<CrxInstallError> CrxInstaller::AllowInstall(
+     const Extension* extension) {
+   DCHECK(shared_file_task_runner_->RunsTasksInCurrentSequence());
+ 
++#if BUILDFLAG(IS_OHOS)
++  if (ohos::IsExtensionPaused(extension->location())) {
++    return CrxInstallError(
++        CrxInstallErrorType::DECLINED,
++        CrxInstallErrorDetail::INSTALL_NOT_ENABLED,
++        l10n_util::GetStringUTF16(IDS_EXTENSION_INSTALL_NOT_ENABLED));
++  }
++#endif
++
+   if (minimum_version_.IsValid() &&
+       extension->version().CompareTo(minimum_version_) < 0) {
+     return CrxInstallError(
+@@ -908,6 +921,9 @@ void CrxInstaller::OnInstallPromptDone(
  void CrxInstaller::InitializeCreationFlagsForUpdate(const Extension* extension,
                                                      const int initial_flags) {
    DCHECK(extension);
@@ -27858,7 +27900,7 @@ index 9b74f8f0b9e87901f6168b5bc2aac4f565a3f906..8073547e7be4e4d8c4be0f6b758cf752
  
    creation_flags_ = initial_flags;
  
-@@ -1139,6 +1142,16 @@ void CrxInstaller::ReportSuccessFromUIThread() {
+@@ -1139,6 +1155,16 @@ void CrxInstaller::ReportSuccessFromUIThread() {
      return;
    }
  
@@ -27899,6 +27941,32 @@ index e0c04aa64a37e226d3fd8adfac4222d71a628d10..b0cf0757dbf6eae776a1111f6bbdb297
  
    // The flags for ExtensionService::OnExtensionInstalled.
    int install_flags_;
+diff --git a/extensions/browser/extension_prefs.cc b/extensions/browser/extension_prefs.cc
+index bee775affc2ed5a85715b802004e41c9f2c3b3f3..0f8c5df3466a5b46d48a0fb427aa57eb4428c706 100644
+--- a/extensions/browser/extension_prefs.cc
++++ b/extensions/browser/extension_prefs.cc
+@@ -68,6 +68,10 @@
+ 
+ using extensions::mojom::ManifestLocation;
+ 
++#if BUILDFLAG(IS_OHOS)
++#include "extensions/browser/ohos_extension_mode.h"
++#endif
++
+ namespace extensions {
+ 
+ namespace {
+@@ -2495,6 +2499,10 @@ void ExtensionPrefs::InitExtensionControlledPrefs(
+     bool is_enabled =
+         !IsExtensionDisabled(extension_id) &&
+         !blocklist_prefs::IsExtensionBlocklisted(extension_id, this);
++#if BUILDFLAG(IS_OHOS)
++    // Apply the pause to this session's preference map only.
++    is_enabled = is_enabled && !ohos::IsExtensionPaused(info.extension_location);
++#endif
+     bool is_incognito_enabled = IsolatedModeReplacesIncognito()
+                                     ? IsIsolatedModeEnabled(extension_id)
+                                     : IsIncognitoEnabled(extension_id);
 diff --git a/extensions/browser/extension_protocols.cc b/extensions/browser/extension_protocols.cc
 index f3ff290f30864e8af916537437708afdb912e7cc..9dedf9524a4760dd5c091c396cb00f1408a1966c 100644
 --- a/extensions/browser/extension_protocols.cc
@@ -27917,6 +27985,100 @@ index f3ff290f30864e8af916537437708afdb912e7cc..9dedf9524a4760dd5c091c396cb00f14
    // No special exceptions for cross-process loading. Block the load.
    return false;
  }
+diff --git a/extensions/browser/extension_registrar.cc b/extensions/browser/extension_registrar.cc
+index 49fa880c1f2df48acb273c12596de36244591f86..dcfc230ae65b1e10f377388899154fcd2c58a6dd 100644
+--- a/extensions/browser/extension_registrar.cc
++++ b/extensions/browser/extension_registrar.cc
+@@ -16,6 +16,7 @@
+ #include "base/notreached.h"
+ #include "base/stl_util.h"
+ #include "base/version_info/version_info.h"
++#include "build/build_config.h"
+ #include "build/chromeos_buildflags.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_thread.h"
+@@ -46,6 +47,10 @@
+ #include "extensions/common/switches.h"
+ #include "third_party/blink/public/common/service_worker/service_worker_status_code.h"
+ 
++#if BUILDFLAG(IS_OHOS)
++#include "extensions/browser/ohos_extension_mode.h"
++#endif
++
+ using content::DevToolsAgentHost;
+ using extensions::mojom::ManifestLocation;
+ 
+@@ -1411,6 +1416,12 @@ bool ExtensionRegistrar::CanAddExtension(const Extension* extension) const {
+ 
+ bool ExtensionRegistrar::ShouldBlockExtension(
+     const Extension* extension) const {
++#if BUILDFLAG(IS_OHOS)
++  if (ohos::AreUserExtensionsPaused() &&
++      (!extension || !Manifest::IsComponentLocation(extension->location()))) {
++    return true;
++  }
++#endif
+   if (!block_extensions_) {
+     return false;
+   }
+diff --git a/extensions/browser/ohos_extension_mode.h b/extensions/browser/ohos_extension_mode.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..09183a4b9bda4e5bc4f80fb056d653a04d0d7e51
+--- /dev/null
++++ b/extensions/browser/ohos_extension_mode.h
+@@ -0,0 +1,25 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef EXTENSIONS_BROWSER_OHOS_EXTENSION_MODE_H_
++#define EXTENSIONS_BROWSER_OHOS_EXTENSION_MODE_H_
++
++#include "content/public/browser/render_process_host.h"
++#include "extensions/common/manifest.h"
++
++namespace extensions::ohos {
++
++// During single-process recovery, user extensions stay installed until the
++// next multiprocess startup. Browser components keep their normal lifecycle.
++inline bool AreUserExtensionsPaused() {
++  return content::RenderProcessHost::run_renderer_in_process();
++}
++
++inline bool IsExtensionPaused(mojom::ManifestLocation location) {
++  return AreUserExtensionsPaused() && !Manifest::IsComponentLocation(location);
++}
++
++}  // namespace extensions::ohos
++
++#endif  // EXTENSIONS_BROWSER_OHOS_EXTENSION_MODE_H_
+diff --git a/extensions/browser/unpacked_installer.cc b/extensions/browser/unpacked_installer.cc
+index ea1612a8b843d46545a073acb1d003df278332e1..d84deb15a0757f64e816873604483b109ea8cae0 100644
+--- a/extensions/browser/unpacked_installer.cc
++++ b/extensions/browser/unpacked_installer.cc
+@@ -56,6 +56,10 @@
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
++#if BUILDFLAG(IS_OHOS)
++#include "extensions/browser/ohos_extension_mode.h"
++#endif
++
+ using content::BrowserThread;
+ using extensions::Extension;
+ using extensions::SharedModuleInfo;
+@@ -344,6 +348,11 @@ bool UnpackedInstaller::IndexAndPersistRulesIfNeeded(std::u16string* error) {
+ }
+ 
+ bool UnpackedInstaller::IsLoadingUnpackedAllowed() const {
++#if BUILDFLAG(IS_OHOS)
++  if (ohos::AreUserExtensionsPaused()) {
++    return false;
++  }
++#endif
+   if (!browser_context_) {
+     return true;
+   }
 diff --git a/extensions/browser/updater/extension_downloader.cc b/extensions/browser/updater/extension_downloader.cc
 index 765a97141fea8dfdfe6ef5e178c62961dd110ad3..86c4e387ed811de2824f119b432413a80e96d13b 100644
 --- a/extensions/browser/updater/extension_downloader.cc
