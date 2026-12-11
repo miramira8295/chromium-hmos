@@ -776,8 +776,7 @@ class CaptureDelegateOhos {
     if (!pending_take_photo_callbacks_.empty() &&
         (pixel_format == PIXEL_FORMAT_I420 ||
          pixel_format == PIXEL_FORMAT_NV12)) {
-      DeliverPhotoCallbacks(copy_scratch_.data(),
-                            static_cast<uint32_t>(frame_size), format);
+      DeliverPhotoCallbacks(copy_scratch_, format);
     }
     client_->OnIncomingCapturedData(
         copy_scratch_, format, color_space, rotation_, false, capture_time,
@@ -793,13 +792,12 @@ class CaptureDelegateOhos {
     }
   }
 
-  void DeliverPhotoCallbacks(const uint8_t* data,
-                             uint32_t size,
+  void DeliverPhotoCallbacks(base::span<const uint8_t> data,
                              const VideoCaptureFormat& format) {
     std::vector<VideoCaptureDevice::TakePhotoCallback> callbacks;
     callbacks.swap(pending_take_photo_callbacks_);
     for (auto& cb : callbacks) {
-      if (mojom::BlobPtr blob = RotateAndBlobify(data, size, format, 0)) {
+      if (mojom::BlobPtr blob = RotateAndBlobify(data, format, 0)) {
         std::move(cb).Run(std::move(blob));
       }
     }
@@ -875,7 +873,8 @@ class CaptureDelegateOhos {
       std::unique_ptr<VideoCaptureBufferHandle> access =
           buffer.handle_provider->GetHandleForInProcessAccess();
       base::span<uint8_t> destination = access->data();
-      if (destination.size() >= y_size + 2 * uv_size) {
+      const size_t frame_size = y_size + 2 * uv_size;
+      if (destination.size() >= frame_size) {
         const uint8_t* mapped = static_cast<const uint8_t*>(mapped_address);
         uint8_t* y = destination.data();
         converted = libyuv::Android420ToI420Rotate(
@@ -887,7 +886,7 @@ class CaptureDelegateOhos {
             dimensions.width() / 2, width, height, RotationModeFor(rotation_));
         if (converted == 0 && !pending_take_photo_callbacks_.empty()) {
           DeliverPhotoCallbacks(
-              y, static_cast<uint32_t>(y_size + 2 * uv_size),
+              destination.first(frame_size),
               VideoCaptureFormat(dimensions, frame_rate_, PIXEL_FORMAT_I420));
         }
       }
