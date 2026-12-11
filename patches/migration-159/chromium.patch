@@ -4051,7 +4051,7 @@ index d2299aa672d6011c7a1a1216b386d4600e751d1d..559521a0e7dff9358f6a47ff98c8e416
    map->Add<help_bubble::mojom::PdfHelpBubbleHandlerFactory>(
        &pdf::PdfHelpBubbleHandlerFactory::Create);
 diff --git a/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc b/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
-index 9f35623994a974d5fe998bcd81ef880cc2638f5b..a7f32f39535d76eff680248af42b0b7e6cdbbc3f 100644
+index 9f35623994a974d5fe998bcd81ef880cc2638f5b..079097543e56b08341b1490ed7651f783bed3a05 100644
 --- a/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
 +++ b/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop.cc
 @@ -128,7 +128,9 @@
@@ -4078,15 +4078,13 @@ index 9f35623994a974d5fe998bcd81ef880cc2638f5b..a7f32f39535d76eff680248af42b0b7e
  #if BUILDFLAG(IS_MAC)
  #include "chrome/browser/ui/webui/unexportable_keys_internals/unexportable_keys_internals.mojom.h"
  #include "chrome/browser/ui/webui/unexportable_keys_internals/unexportable_keys_internals_ui.h"
-@@ -517,6 +526,12 @@ void PopulateChromeWebUIFrameBindersPartsDesktop(
+@@ -517,6 +526,10 @@ void PopulateChromeWebUIFrameBindersPartsDesktop(
                                           webapps::AppHomeUI>(map);
  #endif
  
 +#if BUILDFLAG(IS_OHOS)
-+  if (syncer::IsReplaceSyncPromosWithSignInPromosEnabled()) {
-+    RegisterWebUIControllerInterfaceBinder<
-+        history_sync_optin::mojom::PageHandlerFactory, HistorySyncOptinUI>(map);
-+  }
++  RegisterWebUIControllerInterfaceBinder<
++      history_sync_optin::mojom::PageHandlerFactory, HistorySyncOptinUI>(map);
 +#endif
  #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
    RegisterWebUIControllerInterfaceBinder<updater_ui::mojom::PageHandlerFactory,
