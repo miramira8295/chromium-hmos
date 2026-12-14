@@ -88,9 +88,26 @@ bool ValidSharedPacket(const SharedPacket& p, size_t count) {
              p.color.mode == OhosOutputMode::kSdr8 && !p.color_generation &&
              p.result <= 2;
     case SharedOp::kAcquire:
-      return !count && !p.lease && !p.tail_bytes && p.width && p.height &&
-             p.width <= 8192 && p.height <= 8192 &&
-             uint64_t{p.width} * p.height * 4 <= kMaxFrameBytes;
+      if (count || p.lease || p.tail_bytes || !p.width || !p.height ||
+          p.width > 8192 || p.height > 8192 ||
+          uint64_t{p.width} * p.height * 4 > kMaxFrameBytes ||
+          p.prefix[0] > kSharedMaxCachedKeys)
+        return false;
+      for (size_t i = 1 + p.prefix[0]; i < p.prefix.size(); ++i) {
+        if (p.prefix[i])
+          return false;
+      }
+      return true;
+    case SharedOp::kCachedBuffer:
+      if (!p.lease || p.fd_count || p.tail_bytes || !p.width || !p.height ||
+          p.width > 8192 || p.height > 8192 ||
+          uint64_t{p.width} * p.height * 4 > kMaxFrameBytes)
+        return false;
+      for (size_t i = 1; i < p.prefix.size(); ++i) {
+        if (p.prefix[i])
+          return false;
+      }
+      return true;
     case SharedOp::kImage:
     case SharedOp::kBuffer: {
       const auto& v = p.prefix;

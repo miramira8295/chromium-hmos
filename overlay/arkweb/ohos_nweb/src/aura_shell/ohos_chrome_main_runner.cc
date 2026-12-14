@@ -789,8 +789,10 @@ std::vector<std::string> OhosChromeMainRunner::BuildArgumentsLocked(
 
   const bool supports_native_child_process =
       SupportsNativeChildProcess(config.device_class);
-  if (supports_native_child_process || config.experimental_phone_fork) {
+  if (supports_native_child_process) {
     arguments.push_back("--renderer-process-limit=16");
+  } else if (config.experimental_phone_fork) {
+    arguments.push_back("--renderer-process-limit=8");
   } else {
     arguments.push_back("--single-process");
   }

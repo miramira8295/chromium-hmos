@@ -9,6 +9,8 @@
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_ohos.h>
 #include "base/logging.h"
+#include "base/no_destructor.h"
+#include "base/synchronization/lock.h"
 #include "gpu/vulkan/vulkan_device_queue.h"
 #include "gpu/vulkan/vulkan_function_pointers.h"
 #include "gpu/vulkan/vulkan_image.h"
@@ -19,16 +21,40 @@ namespace ui {
 namespace {
 using GetProperties = PFN_vkGetNativeBufferPropertiesOHOS;
 GetProperties GetQuery(VkDevice device) {
-  return reinterpret_cast<GetProperties>(
-      vkGetDeviceProcAddr(device, "vkGetNativeBufferPropertiesOHOS"));
+  struct Cache {
+    base::Lock lock;
+    VkDevice device = VK_NULL_HANDLE;
+    GetProperties fn = nullptr;
+  };
+  static base::NoDestructor<Cache> cache;
+  base::AutoLock lock(cache->lock);
+  if (cache->device != device) {
+    cache->device = device;
+    cache->fn = reinterpret_cast<GetProperties>(
+        vkGetDeviceProcAddr(device, "vkGetNativeBufferPropertiesOHOS"));
+  }
+  return cache->fn;
 }
 
 std::optional<uint32_t> SelectNativeBufferMemoryType(
     gpu::VulkanDeviceQueue* queue,
     uint32_t memory_type_bits) {
   VkPhysicalDeviceMemoryProperties memory_properties{};
-  vkGetPhysicalDeviceMemoryProperties(queue->GetVulkanPhysicalDevice(),
-                                      &memory_properties);
+  {
+    struct Cache {
+      base::Lock lock;
+      VkPhysicalDevice physical_device = VK_NULL_HANDLE;
+      VkPhysicalDeviceMemoryProperties properties{};
+    };
+    static base::NoDestructor<Cache> cache;
+    const VkPhysicalDevice phys = queue->GetVulkanPhysicalDevice();
+    base::AutoLock lock(cache->lock);
+    if (cache->physical_device != phys) {
+      cache->physical_device = phys;
+      vkGetPhysicalDeviceMemoryProperties(phys, &cache->properties);
+    }
+    memory_properties = cache->properties;
+  }
   const uint32_t count =
       std::min<uint32_t>(memory_properties.memoryTypeCount, 32u);
   std::optional<uint32_t> fallback;

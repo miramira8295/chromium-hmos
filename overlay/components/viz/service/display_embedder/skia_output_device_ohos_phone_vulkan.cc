@@ -5,8 +5,11 @@
 
 #include <native_buffer/native_buffer.h>
 #include <unistd.h>
+#include <algorithm>
 #include <map>
+#include <memory>
 #include <utility>
+#include <vector>
 
 #include "base/files/scoped_file.h"
 #include "base/functional/bind.h"
@@ -140,19 +143,119 @@ struct SkiaOutputDeviceOhosPhoneVulkan::State {
   PFN_vkImportSemaphoreFdKHR import_fence = nullptr;
   PFN_vkGetSemaphoreFdKHR export_fence = nullptr;
 
+  struct SemaphorePool {
+    explicit SemaphorePool(VkDevice dev) : device(dev) {}
+    VkDevice device = VK_NULL_HANDLE;
+    bool destroyed = false;
+    size_t pending_retire = 0;
+    std::vector<VkSemaphore> free_begin;
+    std::vector<VkSemaphore> free_end;
+
+    VkSemaphore AcquireBegin() {
+      if (!free_begin.empty()) {
+        VkSemaphore sem = free_begin.back();
+        free_begin.pop_back();
+        return sem;
+      }
+      VkSemaphore sem = VK_NULL_HANDLE;
+      VkSemaphoreCreateInfo create{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+      Check(vkCreateSemaphore(device, &create, nullptr, &sem),
+            "acquire semaphore");
+      return sem;
+    }
+
+    VkSemaphore AcquireEnd() {
+      if (!free_end.empty()) {
+        VkSemaphore sem = free_end.back();
+        free_end.pop_back();
+        return sem;
+      }
+      VkSemaphore sem = VK_NULL_HANDLE;
+      VkExportSemaphoreCreateInfo export_info{
+          VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO};
+      export_info.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+      VkSemaphoreCreateInfo create{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+      create.pNext = &export_info;
+      Check(vkCreateSemaphore(device, &create, nullptr, &sem),
+            "completion semaphore");
+      return sem;
+    }
+
+    static void Recycle(const std::shared_ptr<SemaphorePool>& pool,
+                        gpu::VulkanFenceHelper* helper,
+                        VkSemaphore begin,
+                        VkSemaphore end) {
+      if (!begin && !end)
+        return;
+      helper->EnqueueCleanupTaskForSubmittedWork(base::BindOnce(
+          [](std::shared_ptr<SemaphorePool> self, VkSemaphore b, VkSemaphore e,
+             gpu::VulkanDeviceQueue*, bool device_lost) {
+            constexpr size_t kMaxPooled = 8;
+            if (self->destroyed || device_lost) {
+              if (b)
+                vkDestroySemaphore(self->device, b, nullptr);
+              if (e)
+                vkDestroySemaphore(self->device, e, nullptr);
+              return;
+            }
+            if (b) {
+              if (self->free_begin.size() < kMaxPooled)
+                self->free_begin.push_back(b);
+              else
+                vkDestroySemaphore(self->device, b, nullptr);
+            }
+            if (e) {
+              if (self->free_end.size() < kMaxPooled)
+                self->free_end.push_back(e);
+              else
+                vkDestroySemaphore(self->device, e, nullptr);
+            }
+          },
+          pool, begin, end));
+      if (++pool->pending_retire >= 4) {
+        pool->pending_retire = 0;
+        helper->GenerateCleanupFence();
+      }
+      helper->ProcessCleanupTasks();
+    }
+
+    void Drain(gpu::VulkanFenceHelper* helper, bool destroy_self) {
+      if (helper) {
+        if (pending_retire > 0) {
+          pending_retire = 0;
+          helper->GenerateCleanupFence();
+        }
+        helper->ProcessCleanupTasks();
+      }
+      if (destroy_self) {
+        destroyed = true;
+      }
+      for (VkSemaphore sem : free_begin)
+        vkDestroySemaphore(device, sem, nullptr);
+      free_begin.clear();
+      for (VkSemaphore sem : free_end)
+        vkDestroySemaphore(device, sem, nullptr);
+      free_end.clear();
+    }
+  };
+  std::shared_ptr<SemaphorePool> semaphore_pool;
+
+  ~State() {
+    if (semaphore_pool)
+      semaphore_pool->Drain(provider ? helper() : nullptr,
+                            /*destroy_self=*/true);
+  }
+
   VkDevice device() { return provider->GetDeviceQueue()->GetVulkanDevice(); }
   gpu::VulkanFenceHelper* helper() {
     return provider->GetDeviceQueue()->GetFenceHelper();
   }
   void RetireSemaphores() {
-    if (begin)
-      helper()->EnqueueSemaphoreCleanupForSubmittedWork(
-          std::exchange(begin, VK_NULL_HANDLE));
-    if (end)
-      helper()->EnqueueSemaphoreCleanupForSubmittedWork(
-          std::exchange(end, VK_NULL_HANDLE));
-    helper()->GenerateCleanupFence();
-    helper()->ProcessCleanupTasks();
+    const VkSemaphore b = std::exchange(begin, VK_NULL_HANDLE);
+    const VkSemaphore e = std::exchange(end, VK_NULL_HANDLE);
+    if (!b && !e)
+      return;
+    SemaphorePool::Recycle(semaphore_pool, helper(), b, e);
   }
   void AbandonLease() {
     if (!lease && !begin && !end)
@@ -166,6 +269,8 @@ struct SkiaOutputDeviceOhosPhoneVulkan::State {
   void Clear() {
     // Only resize/cache eviction/teardown. Normal frames never wait on the CPU.
     provider->GetGrContext()->flushAndSubmit(GrSyncCpu::kYes);
+    if (semaphore_pool)
+      semaphore_pool->Drain(helper(), /*destroy_self=*/false);
     current.reset();
     scratch.reset();
     for (auto& [key, item] : imports) {
@@ -299,6 +404,7 @@ SkiaOutputDeviceOhosPhoneVulkan::SkiaOutputDeviceOhosPhoneVulkan(
   s.provider = provider;
   s.tracker = memory_type_tracker_.get();
   s.widget = widget;
+  s.semaphore_pool = std::make_shared<State::SemaphorePool>(s.device());
   s.get_properties = reinterpret_cast<GetNativeProperties>(
       vkGetDeviceProcAddr(s.device(), "vkGetNativeBufferPropertiesOHOS"));
   s.import_fence = reinterpret_cast<PFN_vkImportSemaphoreFdKHR>(
@@ -486,8 +592,16 @@ SkSurface* SkiaOutputDeviceOhosPhoneVulkan::BeginPaint(
   frame.width = s.info.width();
   frame.height = s.info.height();
   ui::phone_gpu::SharedMessage message;
+  uint32_t cached_keys[ui::phone_gpu::kSharedMaxCachedKeys]{};
+  size_t cached_key_count = 0;
+  for (const auto& [k, _] : s.imports) {
+    if (cached_key_count >= ui::phone_gpu::kSharedMaxCachedKeys)
+      break;
+    cached_keys[cached_key_count++] = k;
+  }
   if (!ui::AcquireOhosPhoneGpuBuffer(frame, &message, s.color,
-                                     s.color_generation)) {
+                                     s.color_generation, cached_keys,
+                                     cached_key_count)) {
     if (message.packet.operation != ui::phone_gpu::SharedOp::kUnavailable ||
         message.packet.result !=
             static_cast<uint32_t>(ui::phone_gpu::Result::kDropped))
@@ -519,7 +633,10 @@ SkSurface* SkiaOutputDeviceOhosPhoneVulkan::BeginPaint(
   base::ScopedClosureRunner disarm(
       base::BindOnce(&base::Watchdog::Disarm, base::Unretained(&s.watchdog)));
   const uint32_t key = message.packet.prefix[0];
-  if (!s.imports.contains(key)) {
+  if (message.packet.operation == ui::phone_gpu::SharedOp::kCachedBuffer) {
+    if (!s.imports.contains(key))
+      s.ColorFailure("missing cached shared buffer");
+  } else if (!s.imports.contains(key)) {
     if (s.imports.size() >= 8)
       s.Clear();
     s.Import(message, s.imports[key]);
@@ -527,9 +644,7 @@ SkSurface* SkiaOutputDeviceOhosPhoneVulkan::BeginPaint(
   s.current = s.imports.at(key).surface;
   base::ScopedFD fence(message.TakeFence());
   if (fence.is_valid()) {
-    VkSemaphoreCreateInfo create{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    Check(vkCreateSemaphore(s.device(), &create, nullptr, &s.begin),
-          "acquire semaphore");
+    s.begin = s.semaphore_pool->AcquireBegin();
     VkImportSemaphoreFdInfoKHR import{
         VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR};
     import.semaphore = s.begin;
@@ -542,13 +657,7 @@ SkSurface* SkiaOutputDeviceOhosPhoneVulkan::BeginPaint(
     if (!s.current->wait(1, &semaphore, false))
       Fail("Skia acquire fence wait");
   }
-  VkExportSemaphoreCreateInfo export_info{
-      VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO};
-  export_info.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
-  VkSemaphoreCreateInfo create{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-  create.pNext = &export_info;
-  Check(vkCreateSemaphore(s.device(), &create, nullptr, &s.end),
-        "completion semaphore");
+  s.end = s.semaphore_pool->AcquireEnd();
   return s.current.get();
 }
 void SkiaOutputDeviceOhosPhoneVulkan::Submit(

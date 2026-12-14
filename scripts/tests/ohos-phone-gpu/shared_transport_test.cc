@@ -364,6 +364,82 @@ int main() {
                     p::kSharedImageRgba1010102, 0, 0, 0, 0, 1};
     assert(p::ValidSharedPacket(img10, 1));
   }
+  {
+    p::SharedPacket acq;
+    acq.operation = p::SharedOp::kAcquire;
+    acq.sequence = 11;
+    acq.widget = 42;
+    acq.width = 128;
+    acq.height = 128;
+    acq.prefix[0] = 3;
+    acq.prefix[1] = 101;
+    acq.prefix[2] = 102;
+    acq.prefix[3] = 103;
+    assert(p::ValidSharedPacket(acq, 0));
+
+    auto acq8 = acq;
+    acq8.prefix[0] = 8;
+    for (size_t i = 1; i <= 8; ++i)
+      acq8.prefix[i] = static_cast<uint32_t>(200 + i);
+    assert(p::ValidSharedPacket(acq8, 0));
+
+    auto acq_too_many = acq8;
+    acq_too_many.prefix[0] = 9;
+    assert(!p::ValidSharedPacket(acq_too_many, 0));
+
+    auto acq_dirty_tail = acq;
+    acq_dirty_tail.prefix[5] = 999;
+    assert(!p::ValidSharedPacket(acq_dirty_tail, 0));
+
+    int pair_cb[2];
+    assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair_cb));
+    for (bool with_fence : {false, true}) {
+      p::SharedMessage send, recv;
+      send.packet.operation = p::SharedOp::kCachedBuffer;
+      send.packet.sequence = 13;
+      send.packet.widget = 42;
+      send.packet.lease = 13;
+      send.packet.width = 128;
+      send.packet.height = 128;
+      send.packet.prefix[0] = 102;
+      send.packet.has_fence = with_fence ? 1u : 0u;
+      if (with_fence) {
+        int f = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        assert(f >= 0);
+        send.fds.push_back(f);
+      }
+      assert(p::SendSharedMessage(pair_cb[0], send));
+      assert(p::ReceiveSharedMessage(pair_cb[1], &recv, 100));
+      assert(recv.packet.operation == p::SharedOp::kCachedBuffer);
+      assert(recv.packet.prefix[0] == 102);
+      int fence = recv.TakeFence();
+      assert((fence >= 0) == with_fence);
+      if (fence >= 0)
+        close(fence);
+      assert(recv.fds.empty());
+    }
+    p::SharedPacket bad_cb;
+    bad_cb.operation = p::SharedOp::kCachedBuffer;
+    bad_cb.sequence = 14;
+    bad_cb.widget = 42;
+    bad_cb.lease = 14;
+    bad_cb.width = 128;
+    bad_cb.height = 128;
+    bad_cb.prefix[0] = 102;
+    bad_cb.fd_count = 1;
+    assert(!p::ValidSharedPacket(bad_cb, 1));
+    bad_cb.fd_count = 0;
+    bad_cb.tail_bytes = 4;
+    assert(!p::ValidSharedPacket(bad_cb, 0));
+    bad_cb.tail_bytes = 0;
+    bad_cb.lease = 0;
+    assert(!p::ValidSharedPacket(bad_cb, 0));
+    bad_cb.lease = 14;
+    bad_cb.prefix[1] = 1;
+    assert(!p::ValidSharedPacket(bad_cb, 0));
+    close(pair_cb[0]);
+    close(pair_cb[1]);
+  }
   std::cout << "Shared NativeBuffer transport: schema, fences, FD leaks and "
                "disconnect passed\n";
 }

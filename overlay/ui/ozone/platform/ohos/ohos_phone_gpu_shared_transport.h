@@ -13,6 +13,7 @@
 namespace ui::phone_gpu {
 inline constexpr uint32_t kSharedMagic = 0x50475335;
 inline constexpr size_t kSharedMaxFds = 8;
+inline constexpr size_t kSharedMaxCachedKeys = 8;
 // NativeBuffer format values, checked against the SDK by the allocator.
 inline constexpr uint32_t kSharedImageRgba8888 = 12;
 inline constexpr uint32_t kSharedImageBgra8888 = 20;
@@ -52,7 +53,11 @@ enum class SharedOp : uint32_t {
   kGlColorState,
   kOpenOverlayChannel,
   kOverlayChannel,
-  kOverlayPresented
+  kOverlayPresented,
+  // Zero-parcel fast-path reply for a buffer whose seqNum (prefix[0]) was
+  // advertised in the matching kAcquire's prefix[1..prefix[0]] key set.
+  // Carries no buffer FDs (fd_count=0, tail_bytes=0) and an optional fence FD.
+  kCachedBuffer
 };
 struct SharedPacket {
   uint32_t magic = kSharedMagic;

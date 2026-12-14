@@ -291,6 +291,7 @@ blink::UserAgentOverride AuraShellDesktopSiteUserAgent();
 
 void OnAuraShellTopControlsShownRatio(content::WebContents* contents,
                                       float ratio);
+void NotifyAuraShellExtensionActionsChanged(Profile* profile);
 
 }  // namespace chrome::ohos
 

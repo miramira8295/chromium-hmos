@@ -302,6 +302,7 @@ else
       apply_incremental_patch "${repo_root}/patches/ohos-interaction-speech-158.patch"
     elif [[ "${CHROMIUM_MAJOR:-157}" == 159 ]]; then
       apply_incremental_patch "${repo_root}/patches/ohos-device-trust-159.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-perf-wave1b2-159.patch"
     fi
     bash "${repo_root}/scripts/setup-adblock-rust.sh" || die "Rust toolchain setup failed"
   else

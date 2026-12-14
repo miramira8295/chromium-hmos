@@ -58,6 +58,8 @@ struct SkiaOutputDeviceOhosGraphite::State {
   struct Imported {
     OH_NativeBuffer* native = nullptr;
     wgpu::SharedTextureMemory memory;
+    wgpu::Texture texture;
+    sk_sp<SkSurface> surface;
     uint64_t bytes = 0;
   };
   scoped_refptr<gpu::SharedContextState> context;
@@ -88,6 +90,9 @@ struct SkiaOutputDeviceOhosGraphite::State {
   sk_sp<SkSurface> current;
   wgpu::Texture texture;
   wgpu::SharedTextureMemory memory;
+  bool texture_in_access = false;
+  wgpu::Texture scratch_texture;
+  sk_sp<SkSurface> scratch_surface;
   uint64_t lease = 0;
   bool submitted = false, logged = false;
   ImportTimeout timeout;
@@ -96,22 +101,45 @@ struct SkiaOutputDeviceOhosGraphite::State {
   // The same queue contract on both devices. The Pad owns its NativeWindow;
   // the phone broker owns it and exchanges only native handles and fences.
   ui::phone_gpu::SharedBufferColorState local_colors;
+  ui::phone_gpu::SharedBufferWindowCache local_window_cache;
   std::unique_ptr<ui::phone_gpu::SharedBufferLease> local_lease;
+  OH_NativeBuffer* pending_local_native = nullptr;
+  uint64_t pending_local_bytes = 0;
   uint64_t local_sequence = 0;
   void* local_window = nullptr;  // Referenced by local_colors after Prepare.
   std::unique_ptr<ui::OhosVSyncProvider> local_vsync;
+
+  void ClearPendingLocal() {
+    if (pending_local_native) {
+      OH_NativeBuffer_Unreference(pending_local_native);
+      pending_local_native = nullptr;
+    }
+    pending_local_bytes = 0;
+  }
 
   wgpu::Device device() {
     return context->dawn_context_provider()->GetDevice();
   }
   void Clear() {
+    ClearPendingLocal();
     if (!context->context_lost())
       context->graphite_shared_context()->submit(
           skgpu::graphite::SyncToCpu::kYes);
     current.reset();
     texture = nullptr;
     memory = nullptr;
+    texture_in_access = false;
+    scratch_surface.reset();
+    if (scratch_texture) {
+      scratch_texture.Destroy();
+      scratch_texture = nullptr;
+    }
     for (auto& [key, item] : imports) {
+      item.surface.reset();
+      if (item.texture) {
+        item.texture.Destroy();
+        item.texture = nullptr;
+      }
       item.memory = nullptr;
       OH_NativeBuffer_Unreference(item.native);
       tracker->TrackMemFree(item.bytes);
@@ -119,18 +147,17 @@ struct SkiaOutputDeviceOhosGraphite::State {
     imports.clear();
   }
   void AbandonLease() {
+    ClearPendingLocal();
     if (!lease && !local_lease && !texture)
       return;
-    if (texture) {
-      if (memory) {
-        wgpu::SharedTextureMemoryEndAccessState end{};
-        wgpu::SharedTextureMemoryVkImageLayoutEndState layout{};
-        end.nextInChain = &layout;
-        memory.EndAccess(texture, &end);
-      }
-      texture.Destroy();
-      texture = nullptr;
+    if (texture_in_access && texture && memory) {
+      wgpu::SharedTextureMemoryEndAccessState end{};
+      wgpu::SharedTextureMemoryVkImageLayoutEndState layout{};
+      end.nextInChain = &layout;
+      memory.EndAccess(texture, &end);
+      texture_in_access = false;
     }
+    texture = nullptr;
     current.reset();
     memory = nullptr;
     if (lease) {
@@ -147,6 +174,7 @@ struct SkiaOutputDeviceOhosGraphite::State {
                     bool probe,
                     ui::phone_gpu::SharedMessage* message) {
     CHECK(!local_lease);
+    ClearPendingLocal();
     auto surface = ui::AcquireOhosNativeSurfaceForPhoneGpu(widget);
     if (!surface && probe && ui::IsOhosNativeSurfaceExpected(widget)) {
       ui::WaitForOhosNativeSurface(widget, base::Seconds(2));
@@ -157,8 +185,10 @@ struct SkiaOutputDeviceOhosGraphite::State {
     base::ScopedClosureRunner unref(base::BindOnce(
         [](void* window) { OH_NativeWindow_NativeObjectUnreference(window); },
         surface->window));
-    if (local_window && local_window != surface->window)
+    if (local_window && local_window != surface->window) {
+      local_window_cache.InvalidateWindow(local_window);
       Clear();  // A same-sized replacement must not reuse old queue imports.
+    }
     local_window = surface->window;
     auto& p = message->packet;
     p.operation = ui::phone_gpu::SharedOp::kBuffer;
@@ -173,20 +203,31 @@ struct SkiaOutputDeviceOhosGraphite::State {
         (!probe && (surface->bounds.width() != info.width() ||
                     surface->bounds.height() != info.height())))
       return false;
-    if (!local_colors.Prepare(surface->window, widget, requested, true)) {
+    bool cleaned_cache = false;
+    if (!local_colors.Prepare(surface->window, widget, requested, true,
+                              &cleaned_cache)) {
+      if (cleaned_cache)
+        local_window_cache.InvalidateWindow(surface->window);
       if (probe)
         return false;
       Fail("native window color preparation");
     }
+    if (cleaned_cache)
+      local_window_cache.InvalidateWindow(surface->window);
     auto pending = std::make_unique<ui::phone_gpu::SharedBufferLease>();
-    auto result = pending->Acquire(surface->window, message);
+    auto result = pending->AcquireLocal(
+        surface->window, message, &local_window_cache, &pending_local_native,
+        &pending_local_bytes);
     if (result == ui::phone_gpu::SharedBufferLease::AcquireResult::kFailed) {
+      ClearPendingLocal();
       if (probe)
         return false;
       Fail("native window allocation");
     }
-    if (result != ui::phone_gpu::SharedBufferLease::AcquireResult::kAcquired)
+    if (result != ui::phone_gpu::SharedBufferLease::AcquireResult::kAcquired) {
+      ClearPendingLocal();
       return false;
+    }
     local_lease = std::move(pending);
     return true;
   }
@@ -203,9 +244,18 @@ struct SkiaOutputDeviceOhosGraphite::State {
   }
   bool Acquire(ui::phone_gpu::Frame frame,
                ui::phone_gpu::SharedMessage* message) {
-    if (ui::IsOhosPhoneGpuChild())
+    if (ui::IsOhosPhoneGpuChild()) {
+      uint32_t cached_keys[ui::phone_gpu::kSharedMaxCachedKeys]{};
+      size_t cached_key_count = 0;
+      for (const auto& [k, _] : imports) {
+        if (cached_key_count >= ui::phone_gpu::kSharedMaxCachedKeys)
+          break;
+        cached_keys[cached_key_count++] = k;
+      }
       return ui::AcquireOhosPhoneGpuBuffer(frame, message, color,
-                                           color_generation);
+                                           color_generation, cached_keys,
+                                           cached_key_count);
+    }
     if (AcquireLocal(color, false, message))
       return true;
     message->packet.operation = ui::phone_gpu::SharedOp::kUnavailable;
@@ -214,6 +264,7 @@ struct SkiaOutputDeviceOhosGraphite::State {
     return false;
   }
   void Cancel(uint64_t id) {
+    ClearPendingLocal();
     if (ui::IsOhosPhoneGpuChild()) {
       ui::CancelOhosPhoneGpuBuffer(widget, id);
     } else {
@@ -255,7 +306,13 @@ struct SkiaOutputDeviceOhosGraphite::State {
     return result;
   }
   void Import(ui::phone_gpu::SharedMessage& message, Imported& item) {
-    item.native = ui::phone_gpu::ImportSharedBuffer(message);
+    if (pending_local_native) {
+      item.native = std::exchange(pending_local_native, nullptr);
+      item.bytes = std::exchange(pending_local_bytes, 0);
+    } else {
+      item.native = ui::phone_gpu::ImportSharedBuffer(message);
+      item.bytes = message.packet.prefix[7];
+    }
     if (!item.native)
       Fail("NativeBuffer parcel import");
     wgpu::SharedTextureMemoryAHardwareBufferDescriptor native;
@@ -277,7 +334,6 @@ struct SkiaOutputDeviceOhosGraphite::State {
         (properties.usage & kUsage) != kUsage)
       Fail("Dawn output format/usage contract");
     imported_format = properties.format;
-    item.bytes = message.packet.prefix[7];
     tracker->TrackMemAlloc(item.bytes);
   }
   sk_sp<SkSurface> Wrap(wgpu::Texture target) {
@@ -496,14 +552,18 @@ SkSurface* SkiaOutputDeviceOhosGraphite::BeginPaint(
         message.packet.result !=
             static_cast<uint32_t>(ui::phone_gpu::Result::kDropped))
       Fail("acquire native output buffer");
-    wgpu::TextureDescriptor descriptor;
-    descriptor.format = s.color.mode == ui::OhosOutputMode::kSdr8
-                            ? wgpu::TextureFormat::RGBA8Unorm
-                            : wgpu::TextureFormat::RGB10A2Unorm;
-    descriptor.usage = kUsage;
-    descriptor.size = {frame.width, frame.height, 1};
-    s.texture = s.device().CreateTexture(&descriptor);
-    s.current = s.Wrap(s.texture);
+    if (!s.scratch_texture) {
+      wgpu::TextureDescriptor descriptor;
+      descriptor.format = s.color.mode == ui::OhosOutputMode::kSdr8
+                              ? wgpu::TextureFormat::RGBA8Unorm
+                              : wgpu::TextureFormat::RGB10A2Unorm;
+      descriptor.usage = kUsage;
+      descriptor.size = {frame.width, frame.height, 1};
+      s.scratch_texture = s.device().CreateTexture(&descriptor);
+      s.scratch_surface = s.Wrap(s.scratch_texture);
+    }
+    s.texture = s.scratch_texture;
+    s.current = s.scratch_surface;
     if (!s.current)
       Fail("temporary Graphite surface");
     return s.current.get();
@@ -515,6 +575,7 @@ SkSurface* SkiaOutputDeviceOhosGraphite::BeginPaint(
       s.Clear();
       s.color_generation = message.packet.color_generation;
     } else {
+      s.ClearPendingLocal();
       s.ColorFailure("stale output color generation");
     }
   }
@@ -523,18 +584,32 @@ SkSurface* SkiaOutputDeviceOhosGraphite::BeginPaint(
   base::ScopedClosureRunner disarm(
       base::BindOnce(&base::Watchdog::Disarm, base::Unretained(&s.watchdog)));
   const auto key = message.packet.prefix[0];
-  if (!s.imports.contains(key)) {
+  if (message.packet.operation == ui::phone_gpu::SharedOp::kCachedBuffer &&
+      ui::IsOhosPhoneGpuChild()) {
+    if (!s.imports.contains(key)) {
+      s.ClearPendingLocal();
+      s.ColorFailure("missing cached Graphite buffer");
+    }
+  } else if (!s.imports.contains(key)) {
     if (s.imports.size() >= 8)
       s.Clear();
     s.Import(message, s.imports[key]);
   }
-  s.memory = s.imports.at(key).memory;
+  s.ClearPendingLocal();
+  auto& item = s.imports.at(key);
+  if (!item.texture) {
+    wgpu::TextureDescriptor descriptor;
+    descriptor.format = s.imported_format;
+    descriptor.usage = kUsage;
+    descriptor.size = {frame.width, frame.height, 1};
+    item.texture = item.memory.CreateTexture(&descriptor);
+    item.surface = s.Wrap(item.texture);
+    if (!item.texture || !item.surface)
+      Fail("Graphite wrap native output");
+  }
+  s.memory = item.memory;
+  s.texture = item.texture;
   base::ScopedFD acquire(message.TakeFence());
-  wgpu::TextureDescriptor descriptor;
-  descriptor.format = s.imported_format;
-  descriptor.usage = kUsage;
-  descriptor.size = {frame.width, frame.height, 1};
-  s.texture = s.memory.CreateTexture(&descriptor);
   wgpu::SharedTextureMemoryBeginAccessDescriptor begin;
   // Full redraw, no reliance on old queue pixels. Dawn initializes safely.
   begin.initialized = false;
@@ -556,9 +631,8 @@ SkSurface* SkiaOutputDeviceOhosGraphite::BeginPaint(
   }
   if (s.memory.BeginAccess(s.texture, &begin) != wgpu::Status::Success)
     Fail("Dawn acquire fence/access");
-  s.current = s.Wrap(s.texture);
-  if (!s.current)
-    Fail("Graphite wrap native output");
+  s.texture_in_access = true;
+  s.current = item.surface;
   return s.current.get();
 }
 void SkiaOutputDeviceOhosGraphite::EndPaint() {}
@@ -588,6 +662,7 @@ void SkiaOutputDeviceOhosGraphite::Present(
     if (s.memory.EndAccess(s.texture, &end) != wgpu::Status::Success ||
         layout.newLayout != VK_IMAGE_LAYOUT_GENERAL)
       Fail("Dawn release native output");
+    s.texture_in_access = false;
     if (end.fenceCount != end.signaledValueCount)
       Fail("mismatched output completion fence count");
     base::ScopedFD completion;
@@ -632,8 +707,6 @@ void SkiaOutputDeviceOhosGraphite::Present(
     }
   }
   s.current.reset();
-  if (s.texture)
-    s.texture.Destroy();
   s.texture = nullptr;
   s.memory = nullptr;
   base::TimeTicks timebase;

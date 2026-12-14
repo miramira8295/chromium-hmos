@@ -8,17 +8,111 @@ use adblock::{
     request::Request,
     resources::{InMemoryResourceStorage, PermissionMask, Resource},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     ffi::{CString, c_char},
+    fmt::Write as _,
     panic::{AssertUnwindSafe, catch_unwind},
+    sync::OnceLock,
 };
 
 const MAX_SOURCE: usize = 16 * 1024 * 1024;
 const MAX_TOTAL: usize = 64 * 1024 * 1024;
 const MAX_RULES: usize = 500_000;
+const CACHE_MAGIC: &[u8; 4] = b"LADC";
+const CACHE_VERSION: u32 = 1;
+const RESOURCE_VERSION: &str = "4dd37d9c";
+
+const RESOURCES_JSON: &str = include_str!("../resources/resources.json");
+const EASYLIST_TXT: &str = include_str!("../lists/easylist.txt");
+const EASYLIST_CHINA_TXT: &str = include_str!("../lists/easylist-china.txt");
+const EASYPRIVACY_TXT: &str = include_str!("../lists/easyprivacy.txt");
+const BRAVE_SPECIFIC_TXT: &str = include_str!("../lists/brave-specific.txt");
+const BRAVE_UNBREAK_TXT: &str = include_str!("../lists/brave-unbreak.txt");
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity((data.len() + 9 + 63) & !63);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+    for block in padded.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (i, chunk) in block.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(delta);
+        }
+    }
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+fn bundled_fingerprint() -> [u8; 32] {
+    static FINGERPRINT: OnceLock<[u8; 32]> = OnceLock::new();
+    *FINGERPRINT.get_or_init(|| {
+        let mut buf = Vec::with_capacity(64 + 6 * 32);
+        buf.extend_from_slice(b"lumie-adblock-cache-v1");
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(RESOURCE_VERSION.as_bytes());
+        for part in [
+            RESOURCES_JSON.as_bytes(),
+            EASYLIST_TXT.as_bytes(),
+            EASYLIST_CHINA_TXT.as_bytes(),
+            EASYPRIVACY_TXT.as_bytes(),
+            BRAVE_SPECIFIC_TXT.as_bytes(),
+            BRAVE_UNBREAK_TXT.as_bytes(),
+        ] {
+            buf.extend_from_slice(&sha256(part));
+        }
+        sha256(&buf)
+    })
+}
 
 #[derive(Deserialize)]
 struct Source {
@@ -37,17 +131,21 @@ struct Snapshot {
     engine: Engine,
     ids: Vec<String>,
     generic: BTreeSet<String>,
+    generic_css: String,
+    counts: Vec<Value>,
 }
 
-fn build(input: Input) -> Result<(Snapshot, Value), Value> {
-    if input.sources.len() > 33
-        || input.sources.iter().map(|s| s.text.len()).sum::<usize>() > MAX_TOTAL
-    {
-        return Err(json!({"ok":false,"reason":"limit"}));
-    }
-    let resources: Vec<Resource> =
-        serde_json::from_str(include_str!("../resources/resources.json"))
-            .map_err(|_| json!({"ok":false,"reason":"invalidResources"}))?;
+#[derive(Serialize, Deserialize)]
+struct CacheMeta {
+    ids: Vec<String>,
+    counts: Vec<Value>,
+    generic: BTreeSet<String>,
+}
+
+fn build_resource_storage()
+-> Result<(std::collections::HashMap<String, u8>, InMemoryResourceStorage), Value> {
+    let resources: Vec<Resource> = serde_json::from_str(RESOURCES_JSON)
+        .map_err(|_| json!({"ok":false,"reason":"invalidResources"}))?;
     let resource_permissions: std::collections::HashMap<String, u8> = resources
         .iter()
         .flat_map(|r| {
@@ -62,6 +160,26 @@ fn build(input: Input) -> Result<(Snapshot, Value), Value> {
             .add_resource(resource)
             .map_err(|_| json!({"ok":false,"reason":"invalidResources"}))?;
     }
+    Ok((resource_permissions, storage))
+}
+
+fn build_generic_css(generic: &BTreeSet<String>) -> String {
+    let mut css = String::with_capacity(generic.len() * 32);
+    for s in generic {
+        if !s.contains(['{', '}']) && !s.contains("/*") {
+            let _ = writeln!(css, "{s}{{display:none!important;}}");
+        }
+    }
+    css
+}
+
+fn build(input: Input) -> Result<(Snapshot, Value), Value> {
+    if input.sources.len() > 33
+        || input.sources.iter().map(|s| s.text.len()).sum::<usize>() > MAX_TOTAL
+    {
+        return Err(json!({"ok":false,"reason":"limit"}));
+    }
+    let (resource_permissions, storage) = build_resource_storage()?;
     let mut filters = FilterSet::new(true);
     let mut ids = Vec::new();
     let mut counts = Vec::new();
@@ -76,17 +194,17 @@ fn build(input: Input) -> Result<(Snapshot, Value), Value> {
         };
         if source.bundled && source.text.is_empty() {
             source.text = match source.id.as_str() {
-                "easylist" => include_str!("../lists/easylist.txt"),
-                "easylist-china" => include_str!("../lists/easylist-china.txt"),
-                "easyprivacy" => include_str!("../lists/easyprivacy.txt"),
+                "easylist" => EASYLIST_TXT.to_owned(),
+                "easylist-china" => EASYLIST_CHINA_TXT.to_owned(),
+                "easyprivacy" => EASYPRIVACY_TXT.to_owned(),
                 "brave-compat" => concat!(
                     include_str!("../lists/brave-specific.txt"),
                     "\n",
                     include_str!("../lists/brave-unbreak.txt")
-                ),
-                _ => "",
-            }
-            .to_owned();
+                )
+                .to_owned(),
+                _ => String::new(),
+            };
         }
         let head = source
             .text
@@ -208,13 +326,72 @@ fn build(input: Input) -> Result<(Snapshot, Value), Value> {
     // Preserve source attribution; optimising can fuse rules from several lists.
     let mut engine = Engine::new_with_filter_set_no_optimize(filters);
     engine.use_resource_storage(storage);
+    let generic_css = build_generic_css(&generic);
     Ok((
         Snapshot {
             engine,
             ids,
             generic,
+            generic_css,
+            counts: counts.clone(),
         },
-        json!({"ok":true,"abiVersion":2,"counts":counts,"resourceVersion":"4dd37d9c"}),
+        json!({"ok":true,"abiVersion":2,"counts":counts,"resourceVersion":RESOURCE_VERSION,"cacheHit":false}),
+    ))
+}
+
+fn encode_cache(snapshot: &Snapshot, input_hash: &[u8; 32]) -> Option<Box<[u8]>> {
+    let meta = serde_json::to_vec(&CacheMeta {
+        ids: snapshot.ids.clone(),
+        counts: snapshot.counts.clone(),
+        generic: snapshot.generic.clone(),
+    })
+    .ok()?;
+    let meta_len = u32::try_from(meta.len()).ok()?;
+    let dat = snapshot.engine.serialize();
+    let mut out = Vec::with_capacity(4 + 4 + 32 + 32 + 4 + meta.len() + dat.len());
+    out.extend_from_slice(CACHE_MAGIC);
+    out.extend_from_slice(&CACHE_VERSION.to_le_bytes());
+    out.extend_from_slice(input_hash);
+    out.extend_from_slice(&bundled_fingerprint());
+    out.extend_from_slice(&meta_len.to_le_bytes());
+    out.extend_from_slice(&meta);
+    out.extend_from_slice(&dat);
+    Some(out.into_boxed_slice())
+}
+
+fn try_load_cache(cache: &[u8], input_hash: &[u8; 32]) -> Option<(Snapshot, Value)> {
+    const HEADER: usize = 4 + 4 + 32 + 32 + 4;
+    if cache.len() <= HEADER || &cache[0..4] != CACHE_MAGIC {
+        return None;
+    }
+    let version = u32::from_le_bytes(cache[4..8].try_into().ok()?);
+    if version != CACHE_VERSION
+        || &cache[8..40] != input_hash
+        || &cache[40..72] != bundled_fingerprint()
+    {
+        return None;
+    }
+    let meta_len = u32::from_le_bytes(cache[72..76].try_into().ok()?) as usize;
+    let meta_end = HEADER.checked_add(meta_len)?;
+    if meta_end >= cache.len() {
+        return None;
+    }
+    let meta: CacheMeta = serde_json::from_slice(&cache[HEADER..meta_end]).ok()?;
+    let (_, storage) = build_resource_storage().ok()?;
+    let mut engine = Engine::default();
+    engine.deserialize(&cache[meta_end..]).ok()?;
+    engine.use_resource_storage(storage);
+    let generic_css = build_generic_css(&meta.generic);
+    let info = json!({"ok":true,"abiVersion":2,"counts":meta.counts,"resourceVersion":RESOURCE_VERSION,"cacheHit":true});
+    Some((
+        Snapshot {
+            engine,
+            ids: meta.ids,
+            generic: meta.generic,
+            generic_css,
+            counts: meta.counts,
+        },
+        info,
     ))
 }
 
@@ -223,21 +400,41 @@ fn query(snapshot: &Snapshot, v: Value) -> Value {
     let url = get("url");
     if get("op") == "cosmetic" {
         let r = snapshot.engine.url_cosmetic_resources(url);
-        let mut selectors: BTreeSet<_> = r.hide_selectors.iter().cloned().collect();
-        if !r.generichide {
-            selectors.extend(
-                snapshot
-                    .generic
-                    .iter()
-                    .filter(|s| !r.exceptions.contains(*s))
-                    .cloned(),
-            );
-        }
-        let css: String = selectors
-            .into_iter()
-            .filter(|s| !s.contains(['{', '}']) && !s.contains("/*"))
-            .map(|s| format!("{s}{{display:none!important;}}\n"))
-            .collect();
+        let has_generic_exception =
+            !r.generichide && r.exceptions.iter().any(|s| snapshot.generic.contains(s));
+        let css = if !r.generichide && !has_generic_exception {
+            let mut css = String::with_capacity(snapshot.generic_css.len() + 512);
+            css.push_str(&snapshot.generic_css);
+            let mut extra = BTreeSet::new();
+            for s in &r.hide_selectors {
+                if !snapshot.generic.contains(s.as_str())
+                    && !s.contains(['{', '}'])
+                    && !s.contains("/*")
+                {
+                    extra.insert(s.as_str());
+                }
+            }
+            for s in extra {
+                let _ = writeln!(css, "{s}{{display:none!important;}}");
+            }
+            css
+        } else {
+            let mut selectors: BTreeSet<_> = r.hide_selectors.iter().cloned().collect();
+            if !r.generichide {
+                selectors.extend(
+                    snapshot
+                        .generic
+                        .iter()
+                        .filter(|s| !r.exceptions.contains(*s))
+                        .cloned(),
+                );
+            }
+            selectors
+                .into_iter()
+                .filter(|s| !s.contains(['{', '}']) && !s.contains("/*"))
+                .map(|s| format!("{s}{{display:none!important;}}\n"))
+                .collect()
+        };
         if css.len() > 4 * 1024 * 1024 {
             return json!({"css":""});
         }
@@ -290,18 +487,74 @@ pub unsafe extern "C" fn lumie_adblock_compile(
     len: usize,
     info: *mut *mut c_char,
 ) -> *mut std::ffi::c_void {
+    unsafe {
+        lumie_adblock_compile_cached(
+            data,
+            len,
+            std::ptr::null(),
+            0,
+            info,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lumie_adblock_compile_cached(
+    data: *const u8,
+    len: usize,
+    cache_data: *const u8,
+    cache_len: usize,
+    info: *mut *mut c_char,
+    new_cache_data: *mut *mut u8,
+    new_cache_len: *mut usize,
+) -> *mut std::ffi::c_void {
+    if !new_cache_data.is_null() {
+        unsafe { *new_cache_data = std::ptr::null_mut() };
+    }
+    if !new_cache_len.is_null() {
+        unsafe { *new_cache_len = 0 };
+    }
     if info.is_null() {
         return std::ptr::null_mut();
     }
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        let bytes = unsafe { input(data, len) }.ok_or(json!({"ok":false,"reason":"limit"}))?;
-        let parsed = serde_json::from_slice(bytes)
-            .map_err(|_| json!({"ok":false,"reason":"invalidRules","errorLine":1}))?;
-        build(parsed)
-    }))
-    .unwrap_or_else(|_| Err(json!({"ok":false,"reason":"compileFailed"})));
+    let want_cache = !new_cache_data.is_null() && !new_cache_len.is_null();
+    let result: Result<(Snapshot, Value, Option<Box<[u8]>>), Value> =
+        catch_unwind(AssertUnwindSafe(|| {
+            let bytes =
+                unsafe { input(data, len) }.ok_or_else(|| json!({"ok":false,"reason":"limit"}))?;
+            let input_hash = sha256(bytes);
+            if !cache_data.is_null() && cache_len > 0 && cache_len <= MAX_TOTAL + 16 * 1024 * 1024
+            {
+                let cache_bytes = unsafe { std::slice::from_raw_parts(cache_data, cache_len) };
+                if let Some((snapshot, meta)) = try_load_cache(cache_bytes, &input_hash) {
+                    return Ok((snapshot, meta, None));
+                }
+            }
+            let parsed = serde_json::from_slice(bytes)
+                .map_err(|_| json!({"ok":false,"reason":"invalidRules","errorLine":1}))?;
+            let (snapshot, meta) = build(parsed)?;
+            let blob = if want_cache {
+                encode_cache(&snapshot, &input_hash)
+            } else {
+                None
+            };
+            Ok((snapshot, meta, blob))
+        }))
+        .unwrap_or_else(|_| Err(json!({"ok":false,"reason":"compileFailed"})));
     match result {
-        Ok((snapshot, meta)) => {
+        Ok((snapshot, meta, blob)) => {
+            if let Some(blob) = blob {
+                if want_cache {
+                    let blob_len = blob.len();
+                    let ptr = Box::into_raw(blob).cast::<u8>();
+                    unsafe {
+                        *new_cache_data = ptr;
+                        *new_cache_len = blob_len;
+                    }
+                }
+            }
             unsafe {
                 *info = output(meta);
             }
@@ -313,6 +566,13 @@ pub unsafe extern "C" fn lumie_adblock_compile(
             }
             std::ptr::null_mut()
         }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lumie_adblock_free_bytes(data: *mut u8, len: usize) {
+    if !data.is_null() && len > 0 {
+        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(data, len)) });
     }
 }
 #[unsafe(no_mangle)]
@@ -731,5 +991,73 @@ mod tests {
         .unwrap();
         let r = query(&s, json!({"op":"cosmetic","url":"https://linkedin.com/"}));
         assert_eq!(r["resources"]["injected_script"], "");
+    }
+    #[test]
+    fn sha256_matches_nist_vectors() {
+        let empty = sha256(b"");
+        let empty_hex: String = empty.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            empty_hex,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        let abc = sha256(b"abc");
+        let abc_hex: String = abc.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            abc_hex,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+    #[test]
+    fn cache_round_trip_preserves_resources_attribution_and_cosmetics() {
+        let raw = serde_json::to_vec(&json!({
+            "sources": [
+                {"id": "custom", "text": "||ads.test^$redirect=noopjs\n##.generic-ad\n~ex.test##.neg-ad\nsite.test##.local-ad", "strict": false, "bundled": false},
+                {"id": "user", "text": "site.test##+js(set-constant, cachedFlag, true)", "strict": true, "bundled": false}
+            ]
+        }))
+        .unwrap();
+        let hash = sha256(&raw);
+        let parsed: Input = serde_json::from_slice(&raw).unwrap();
+        let (built, meta_miss) = build(parsed).unwrap();
+        assert_eq!(meta_miss["cacheHit"], false);
+        let blob = encode_cache(&built, &hash).unwrap();
+        let (loaded, meta_hit) = try_load_cache(&blob, &hash).expect("valid cache should load");
+        assert_eq!(meta_hit["cacheHit"], true);
+        let net = query(
+            &loaded,
+            json!({"url":"https://ads.test/a.js","source":"https://site.test","type":"script","method":"GET"}),
+        );
+        assert_eq!(net["blocked"], true);
+        assert_eq!(net["sourceId"], "custom");
+        assert!(net["redirect"].as_str().unwrap().starts_with("data:application/javascript"));
+        let cos_site = query(&loaded, json!({"op":"cosmetic","url":"https://site.test/"}));
+        assert!(cos_site["css"].as_str().unwrap().contains(".generic-ad{"));
+        assert!(cos_site["css"].as_str().unwrap().contains(".local-ad{"));
+        assert!(cos_site["css"].as_str().unwrap().contains(".neg-ad{"));
+        assert!(cos_site["resources"]["injected_script"].as_str().unwrap().contains("cachedFlag"));
+        let cos_ex = query(&loaded, json!({"op":"cosmetic","url":"https://ex.test/"}));
+        assert!(cos_ex["css"].as_str().unwrap().contains(".generic-ad{"));
+        assert!(!cos_ex["css"].as_str().unwrap().contains(".neg-ad{"));
+        assert!(try_load_cache(&blob, &sha256(b"other")).is_none());
+        let mut corrupt = blob.to_vec();
+        corrupt[20] ^= 0xff;
+        assert!(try_load_cache(&corrupt, &hash).is_none());
+    }
+    #[test]
+    fn generic_css_fast_path_matches_exception_fallback() {
+        let s = snapshot("##.ad-box\n##.promo\nexcept.test#@#.ad-box\nsite.test##.only-site");
+        let normal = query(&s, json!({"op":"cosmetic","url":"https://site.test/"}))["css"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(normal.contains(".ad-box{display:none!important;}\n"));
+        assert!(normal.contains(".promo{display:none!important;}\n"));
+        assert!(normal.contains(".only-site{display:none!important;}\n"));
+        let excepted = query(&s, json!({"op":"cosmetic","url":"https://except.test/"}))["css"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(!excepted.contains(".ad-box{"));
+        assert!(excepted.contains(".promo{display:none!important;}\n"));
     }
 }

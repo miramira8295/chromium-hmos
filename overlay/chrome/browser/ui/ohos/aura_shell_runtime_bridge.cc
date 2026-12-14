@@ -34,6 +34,7 @@
 #include <optional>
 #include <set>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -65,6 +66,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "base/trace_event/trace_event.h"
 #include "base/values.h"
 #include "cc/input/browser_controls_offset_tag_modifications.h"
@@ -1427,13 +1429,20 @@ bool IsMobileUiFamily(std::string_view ui_family) {
   return ui_family == "mobile_phone";
 }
 
-blink::UserAgentOverride BuildOhosUserAgentOverride(bool mobile) {
-  blink::UserAgentOverride ua_override;
-  ua_override.ua_string_override =
-      embedder_support::GetUserAgentForOhos(mobile);
-  ua_override.ua_metadata_override =
-      embedder_support::GetUserAgentMetadataForOhos(mobile);
-  return ua_override;
+const blink::UserAgentOverride& BuildOhosUserAgentOverride(bool mobile) {
+  static const base::NoDestructor<blink::UserAgentOverride> kMobileOverride([] {
+    blink::UserAgentOverride ua;
+    ua.ua_string_override = embedder_support::GetUserAgentForOhos(true);
+    ua.ua_metadata_override = embedder_support::GetUserAgentMetadataForOhos(true);
+    return ua;
+  }());
+  static const base::NoDestructor<blink::UserAgentOverride> kDesktopOverride([] {
+    blink::UserAgentOverride ua;
+    ua.ua_string_override = embedder_support::GetUserAgentForOhos(false);
+    ua.ua_metadata_override = embedder_support::GetUserAgentMetadataForOhos(false);
+    return ua;
+  }());
+  return mobile ? *kMobileOverride : *kDesktopOverride;
 }
 
 // Tabs whose user agent was set on purpose. A WebContents is erased from
@@ -1465,7 +1474,7 @@ bool ApplyUserAgentToWebContents(content::WebContents* contents,
   if (IsAuraShellUserAgentPinned(contents)) {
     return false;
   }
-  const blink::UserAgentOverride desired = BuildOhosUserAgentOverride(mobile);
+  const blink::UserAgentOverride& desired = BuildOhosUserAgentOverride(mobile);
   if (contents->GetUserAgentOverride() == desired) {
     return false;
   }
@@ -1776,6 +1785,47 @@ std::string EncodeExtensionIcon(const gfx::Image& image, int size_px) {
   return png ? base::Base64Encode(*png) : std::string();
 }
 
+// Per-profile 40 ms debouncer for extensionActionsChanged so startup/icon-load
+// bursts collapse into one notification instead of rebuilding the list N times.
+class ExtensionActionsChangeNotifier {
+ public:
+  explicit ExtensionActionsChangeNotifier(Profile* profile)
+      : profile_(profile) {}
+  ExtensionActionsChangeNotifier(const ExtensionActionsChangeNotifier&) =
+      delete;
+  ExtensionActionsChangeNotifier& operator=(
+      const ExtensionActionsChangeNotifier&) = delete;
+  ~ExtensionActionsChangeNotifier() = default;
+
+  void Schedule() {
+    timer_.Start(FROM_HERE, base::Milliseconds(40), this,
+                 &ExtensionActionsChangeNotifier::Dispatch);
+  }
+
+ private:
+  void Dispatch() {
+    base::DictValue event;
+    event.Set("event", "extensionActionsChanged");
+    DispatchAuraShellRuntimeEventToProfile(profile_, event);
+  }
+
+  const raw_ptr<Profile> profile_;
+  base::OneShotTimer timer_;
+};
+
+void QueueExtensionActionsChanged(Profile* profile) {
+  if (!profile) {
+    return;
+  }
+  static base::NoDestructor<PerProfile<ExtensionActionsChangeNotifier>>
+      notifiers(base::BindRepeating([](Profile* p) {
+        return std::make_unique<ExtensionActionsChangeNotifier>(p);
+      }));
+  if (ExtensionActionsChangeNotifier* notifier = notifiers->Get(profile)) {
+    notifier->Schedule();
+  }
+}
+
 // An extension that never calls setIcon has no explicitly set icon, and
 // GetExplicitlySetIcon() returns nothing for it -- which is why every icon
 // reached the shell empty. The manifest icon is what should be shown, and
@@ -1807,11 +1857,7 @@ class ExtensionIconSource : public extensions::ExtensionActionIconFactory::
   const extensions::ExtensionAction* action() const { return action_; }
 
   // extensions::ExtensionActionIconFactory::Observer:
-  void OnIconUpdated() override {
-    base::DictValue event;
-    event.Set("event", "extensionActionsChanged");
-    DispatchAuraShellRuntimeEventToProfile(profile_, event);
-  }
+  void OnIconUpdated() override { QueueExtensionActionsChanged(profile_); }
 
  private:
   const raw_ptr<Profile> profile_;
@@ -1836,6 +1882,7 @@ class ExtensionIconProfileCache
                                    extensions::ExtensionAction* action) {
     auto it = sources_.find(extension.id());
     if (it != sources_.end() && it->second->action() != action) {
+      EraseEncodedIcons(extension.id());
       sources_.erase(it);
       it = sources_.end();
     }
@@ -1849,6 +1896,27 @@ class ExtensionIconProfileCache
     return it->second.get();
   }
 
+  std::string EncodeCached(const std::string& extension_id,
+                           const gfx::Image& image,
+                           int size_px) {
+    if (image.IsEmpty()) {
+      return std::string();
+    }
+    const SkBitmap bitmap = image.AsBitmap();
+    const uint32_t gen_id = bitmap.getGenerationID();
+    if (gen_id == 0) {
+      return EncodeExtensionIcon(image, size_px);
+    }
+    const EncodedIconKey key{extension_id, size_px, gen_id, bitmap.width(),
+                             bitmap.height()};
+    if (auto it = encoded_icons_.Get(key); it != encoded_icons_.end()) {
+      return it->second;
+    }
+    std::string encoded = EncodeExtensionIcon(image, size_px);
+    encoded_icons_.Put(key, encoded);
+    return encoded;
+  }
+
   // extensions::ExtensionRegistryObserver:
   void OnExtensionUnloaded(
       content::BrowserContext* browser_context,
@@ -1856,29 +1924,56 @@ class ExtensionIconProfileCache
       extensions::UnloadedExtensionReason reason) override {
     if (extension) {
       sources_.erase(extension->id());
+      EraseEncodedIcons(extension->id());
     }
   }
 
  private:
+  using EncodedIconKey = std::tuple<std::string, int, uint32_t, int, int>;
+
+  void EraseEncodedIcons(const std::string& extension_id) {
+    for (auto it = encoded_icons_.begin(); it != encoded_icons_.end();) {
+      if (std::get<0>(it->first) == extension_id) {
+        it = encoded_icons_.Erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+
   const raw_ptr<Profile> profile_;
   std::map<std::string, std::unique_ptr<ExtensionIconSource>> sources_;
+  base::LRUCache<EncodedIconKey, std::string> encoded_icons_{256};
   base::ScopedObservation<extensions::ExtensionRegistry,
                           extensions::ExtensionRegistryObserver>
       registry_observation_{this};
 };
 
-ExtensionIconSource* IconSourceFor(Profile* profile,
-                                   const extensions::Extension& extension,
-                                   extensions::ExtensionAction* action) {
+ExtensionIconProfileCache* IconProfileCacheFor(Profile* profile) {
   static base::NoDestructor<PerProfile<ExtensionIconProfileCache>> caches(
       base::BindRepeating([](Profile* profile) {
         return std::make_unique<ExtensionIconProfileCache>(profile);
       }));
-  if (!profile || !action) {
+  return profile ? caches->Get(profile) : nullptr;
+}
+
+ExtensionIconSource* IconSourceFor(Profile* profile,
+                                   const extensions::Extension& extension,
+                                   extensions::ExtensionAction* action) {
+  if (!action) {
     return nullptr;
   }
-  ExtensionIconProfileCache* cache = caches->Get(profile);
+  ExtensionIconProfileCache* cache = IconProfileCacheFor(profile);
   return cache ? cache->GetOrCreate(extension, action) : nullptr;
+}
+
+std::string EncodeExtensionIconCached(Profile* profile,
+                                      const std::string& extension_id,
+                                      const gfx::Image& image,
+                                      int size_px) {
+  ExtensionIconProfileCache* cache = IconProfileCacheFor(profile);
+  return cache ? cache->EncodeCached(extension_id, image, size_px)
+               : EncodeExtensionIcon(image, size_px);
 }
 
 // Tells every window of a profile that a list it may be drawing has changed,
@@ -1926,6 +2021,10 @@ class ShellListWatcher : public sessions::TabRestoreServiceObserver,
 
  private:
   void Notify(std::string_view name) {
+    if (name == "extensionActionsChanged") {
+      QueueExtensionActionsChanged(profile_);
+      return;
+    }
     base::DictValue event;
     event.Set("event", name);
     DispatchAuraShellRuntimeEventToProfile(profile_, event);
@@ -1984,7 +2083,9 @@ void SendExtensionActions(gfx::AcceleratedWidget widget,
       item.Set("name", extension->name());
       ExtensionIconSource* icons = IconSourceFor(profile, *extension, action);
       item.Set("iconPngBase64",
-               icons ? EncodeExtensionIcon(icons->GetIcon(tab_id), icon_size_px)
+               icons ? EncodeExtensionIconCached(profile, id,
+                                                 icons->GetIcon(tab_id),
+                                                 icon_size_px)
                      : std::string());
       item.Set("badgeText",
                action ? action->GetDisplayBadgeText(tab_id) : std::string());
@@ -2016,7 +2117,9 @@ void SendExtensionActions(gfx::AcceleratedWidget widget,
           icons ? icons->GetIcon(tab_id)
                 : chrome::ohos::ExtensionManifestIcon(profile, *extension,
                                                       icon_size_px);
-      item.Set("iconPngBase64", EncodeExtensionIcon(icon, icon_size_px));
+      item.Set("iconPngBase64",
+               EncodeExtensionIconCached(profile, extension->id(), icon,
+                                         icon_size_px));
       item.Set("badgeText", std::string());
       item.Set("badgeColor", "#00000000");
       item.Set("enabled", false);
@@ -2028,11 +2131,9 @@ void SendExtensionActions(gfx::AcceleratedWidget widget,
   base::DictValue event;
   event.Set("event", "extensionActions");
   event.Set("requestId", command.FindInt("requestId").value_or(0));
-  // Said for each request: the shell timed out waiting for several of these,
-  // and this tells whether the request arrived and was answered.
-  LOG(WARNING) << "OHOS extension actions: request "
-               << command.FindInt("requestId").value_or(0) << " answered with "
-               << items.size() << " items";
+  VLOG(1) << "OHOS extension actions: request "
+          << command.FindInt("requestId").value_or(0) << " answered with "
+          << items.size() << " items";
   event.Set("items", std::move(items));
   DispatchRuntimeEvent(widget, std::move(event));
 }
@@ -3272,7 +3373,8 @@ std::string BuildBrowserStateJson(std::string_view ui_family,
   // can move it out -- and this runs after all of them. The change is made
   // after this snapshot rather than during it, so the strip is not edited
   // while it is being read; the next snapshot carries the result.
-  if (tabs->SupportsTabGroups()) {
+  if (tabs->SupportsTabGroups() && tabs->group_model() &&
+      !tabs->group_model()->ListTabGroups().empty()) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&DissolveSingleTabGroupsForWidget, widget));
   }
@@ -3591,8 +3693,86 @@ class ScopedBrowserStateUpdate {
   ScopedBrowserStateUpdate(const ScopedBrowserStateUpdate&) = delete;
   ScopedBrowserStateUpdate& operator=(const ScopedBrowserStateUpdate&) =
       delete;
-  ~ScopedBrowserStateUpdate() { RequestBrowserStateUpdate(); }
+  void Cancel() { active_ = false; }
+  ~ScopedBrowserStateUpdate() {
+    if (active_) {
+      RequestBrowserStateUpdate();
+    }
+  }
+
+ private:
+  bool active_ = true;
 };
+
+constexpr std::string_view kNoStateUpdateCommands[] = {
+    "dateTimePickerResult",
+    "selectPopupResult",
+    "contactsPickerResult",
+    "filePickerResult",
+    "nfcTagRead",
+    "nfcWriteResult",
+    "nfcError",
+    "nfcScanStarted",
+    "speechRecognitionEvent",
+    "getWebApps",
+    "exportWebAppIcon",
+    "systemPermissionState",
+    "permissionResult",
+    "sitePermissionDecision",
+    "passwordAuthReset",
+    "setAnchorRects",
+    "setSurfaceOffset",
+    "defaultBrowserState",
+    "systemCapabilities",
+    "startupProbe",
+    "pictureInPictureAction",
+    "setDownloadDirectory",
+    "setAccessibilityEnabled",
+    "findInPage",
+    "stopFind",
+    "getPageDisplayDiagnostics",
+    "getPageText",
+    "setBrowserControls",
+    "setBrowserControlsState",
+    "setViewportInsets",
+    // Read-only & sync-read service commands:
+    "listResources",
+    "getTranslationCapabilities",
+    "getTranslationState",
+    "getAdBlockState",
+    "getAdBlockPageState",
+    "getProtectionRuleSources",
+    "getUrlProtectionState",
+    "getSiteProtectionState",
+    "getBookmarks",
+    "searchBookmarks",
+    "getBookmarksForUrl",
+    "getBookmarkPath",
+    "getRecentBookmarks",
+    "getBookmarksForSync",
+    "queryHistory",
+    "autocomplete",
+    "getTopSites",
+    "listDownloads",
+    "getBrowsingDataCounts",
+    "getSearchEngines",
+    "getProxySettings",
+    "getProxyCredentials",
+    "getPrefs",
+    "getPageInfo",
+    "getSiteSettings",
+    "getSiteSettingsForOrigin",
+    "getAboutInfo",
+    "getSavedPasswords",
+    "revealPassword",
+    "getPasswordsForSync",
+    "getFavicons",
+};
+
+bool ShouldCancelStateUpdateForCommand(std::string_view name) {
+  return std::ranges::find(kNoStateUpdateCommands, name) !=
+         std::ranges::end(kNoStateUpdateCommands);
+}
 
 // Opt-in history diagnostics. No URLs/origins or page content are logged.
 // Visual-state and presentation callbacks are milestones after commit, not
@@ -4427,13 +4607,21 @@ void UpdateBrowserStateOnUiThread(uint64_t generation,
 // but that, so the state poll can slow down without a lost inset waiting for
 // it.
 
-constexpr base::TimeDelta kViewportInsetRetryInterval =
+constexpr base::TimeDelta kViewportInsetFastRetryInterval =
     base::Milliseconds(200);
+constexpr base::TimeDelta kViewportInsetSlowRetryInterval =
+    base::Milliseconds(1000);
+constexpr int kViewportInsetFastRetryTicks = 5;
 
 // UI thread only.
 bool& ViewportInsetRetryRunning() {
   static bool running = false;
   return running;
+}
+
+int& ViewportInsetFastTicksRemaining() {
+  static int remaining = kViewportInsetFastRetryTicks;
+  return remaining;
 }
 
 void RetryViewportInsetsOnUiThread(uint64_t generation) {
@@ -4442,7 +4630,8 @@ void RetryViewportInsetsOnUiThread(uint64_t generation) {
   {
     RuntimeBridgeState& state = GetState();
     base::AutoLock lock(state.lock);
-    if (!state.ui_task_runner || state.browser_generation != generation) {
+    if (!state.ui_task_runner || state.browser_generation != generation ||
+        !state.IsCameraForeground()) {
       ViewportInsetRetryRunning() = false;
       return;
     }
@@ -4466,12 +4655,17 @@ void RetryViewportInsetsOnUiThread(uint64_t generation) {
       return true;
     });
   }
+  const base::TimeDelta delay =
+      ViewportInsetFastTicksRemaining() > 0
+          ? (--ViewportInsetFastTicksRemaining(),
+             kViewportInsetFastRetryInterval)
+          : kViewportInsetSlowRetryInterval;
   task_runner->PostDelayedTask(
       FROM_HERE, base::BindOnce(&RetryViewportInsetsOnUiThread, generation),
-      kViewportInsetRetryInterval);
+      delay);
 }
 
-// Starts the retry if a window has an inset and it is not running.
+// Starts the retry if foregrounded, a window has an inset, and not running.
 void EnsureViewportInsetRetry(
     uint64_t generation,
     const std::map<gfx::AcceleratedWidget, int>& bottom_insets) {
@@ -4480,10 +4674,18 @@ void EnsureViewportInsetRetry(
                            [](const auto& entry) { return entry.second > 0; })) {
     return;
   }
+  {
+    RuntimeBridgeState& state = GetState();
+    base::AutoLock lock(state.lock);
+    if (!state.IsCameraForeground()) {
+      return;
+    }
+  }
+  ViewportInsetFastTicksRemaining() = kViewportInsetFastRetryTicks;
   ViewportInsetRetryRunning() = true;
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE, base::BindOnce(&RetryViewportInsetsOnUiThread, generation),
-      kViewportInsetRetryInterval);
+      kViewportInsetFastRetryInterval);
 }
 
 // The generation whose poll is running, or 0 when none is: it stops in the
@@ -4833,6 +5035,9 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
   }
   if (!name) {
     return;
+  }
+  if (ShouldCancelStateUpdateForCommand(*name)) {
+    update_state.Cancel();
   }
 
   if (*name == "dateTimePickerResult") {
@@ -5471,10 +5676,18 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
   }
   if (*name == "setViewportInsets") {
     const int bottom = std::max(0, command.FindInt("bottom").value_or(0));
+    uint64_t generation = 0;
+    std::map<gfx::AcceleratedWidget, int> bottom_insets;
     {
       RuntimeBridgeState& state = GetState();
       base::AutoLock lock(state.lock);
       state.viewport_bottom_inset[widget] = bottom;
+      generation = state.browser_generation;
+      bottom_insets = state.viewport_bottom_inset;
+    }
+    if (bottom > 0) {
+      ViewportInsetFastTicksRemaining() = kViewportInsetFastRetryTicks;
+      EnsureViewportInsetRetry(generation, bottom_insets);
     }
     ApplyViewportInsets(active, bottom);
     // Diagnostic, once per keyboard show or hide: whether the inset reached
@@ -7691,6 +7904,10 @@ void SetAuraShellBrowserFocused(gfx::AcceleratedWidget widget, bool focused) {
     ui_task_runner->PostTask(
         FROM_HERE, base::BindOnce(&ApplyWindowStateOnUiThread, widget, 0));
   }
+}
+
+void NotifyAuraShellExtensionActionsChanged(Profile* profile) {
+  QueueExtensionActionsChanged(profile);
 }
 
 void NotifyAuraShellThemeFontChanged(const std::string& font_id) {

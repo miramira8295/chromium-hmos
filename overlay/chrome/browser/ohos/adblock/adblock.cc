@@ -231,7 +231,7 @@ struct Compiled {
   std::shared_ptr<Engine> engine;
   base::DictValue info;
 };
-Compiled Compile(Config config) {
+Compiled Compile(Config config, const base::FilePath& cache_path) {
   base::ListValue sources;
   size_t bytes = config.user.size();
   for (const auto& s : config.sources)
@@ -253,7 +253,7 @@ Compiled Compile(Config config) {
                      .Set("strict", true));
   base::DictValue info;
   auto engine = Engine::Compile(
-      base::DictValue().Set("sources", std::move(sources)), &info);
+      base::DictValue().Set("sources", std::move(sources)), cache_path, &info);
   if (auto* counts = info.FindList("counts")) {
     for (const auto& count : *counts) {
       if (!count.is_dict())
@@ -329,7 +329,8 @@ class Service {
       : profile_(profile),
         worker_(base::ThreadPool::CreateSequencedTaskRunner(
             {base::MayBlock(), base::TaskPriority::USER_VISIBLE})),
-        path_(profile->GetPath().AppendASCII("LumieAdBlock.json")) {
+        path_(profile->GetPath().AppendASCII("LumieAdBlock.json")),
+        cache_path_(profile->GetPath().AppendASCII("LumieAdBlock.bin")) {
     if (profile->IsOffTheRecord()) {
       parent_ = Get(profile->GetOriginalProfile())->weak_.GetWeakPtr();
       subscription_ = parent_->Observe(
@@ -340,7 +341,10 @@ class Service {
     worker_->PostTaskAndReplyWithResult(
         FROM_HERE,
         base::BindOnce(
-            [](base::FilePath path) { return Compile(Restore(path)); }, path_),
+            [](base::FilePath path, base::FilePath cache_path) {
+              return Compile(Restore(path), cache_path);
+            },
+            path_, cache_path_),
         base::BindOnce(&Service::Installed, weak_.GetWeakPtr(), false,
                        Reply()));
     timer_.Start(FROM_HERE, base::Minutes(5), this, &Service::AutoUpdate);
@@ -505,7 +509,8 @@ class Service {
     error_.clear();
     Changed(false);
     worker_->PostTaskAndReplyWithResult(
-        FROM_HERE, base::BindOnce(&Compile, std::move(config)),
+        FROM_HERE,
+        base::BindOnce(&Compile, std::move(config), cache_path_),
         base::BindOnce(&Service::Installed, weak_.GetWeakPtr(), true,
                        std::move(reply)));
   }
@@ -593,6 +598,7 @@ class Service {
       base::ThreadPool::CreateSequencedTaskRunner(
           {base::TaskPriority::USER_VISIBLE});
   base::FilePath path_;
+  base::FilePath cache_path_;
   Config config_;
   std::shared_ptr<Engine> engine_;
   bool initialized_ = false, busy_ = false;
@@ -741,7 +747,7 @@ void Service::Mutate(std::string_view name,
     worker_->PostTaskAndReplyWithResult(
         FROM_HERE,
         base::BindOnce(
-            [](base::File file, Config config) {
+            [](base::File file, Config config, base::FilePath cache_path) {
               auto size = file.GetLength();
               if (size <= 0 || size > static_cast<int64_t>(kMaxBytes))
                 return Compiled{std::move(config), nullptr,
@@ -756,9 +762,9 @@ void Service::Mutate(std::string_view name,
               config.sources.back().text = std::move(text);
               config.sources.back().updated =
                   base::Time::Now().InMillisecondsFSinceUnixEpoch();
-              return Compile(std::move(config));
+              return Compile(std::move(config), cache_path);
             },
-            std::move(file), std::move(next)),
+            std::move(file), std::move(next), cache_path_),
         base::BindOnce(&Service::Installed, weak_.GetWeakPtr(), true,
                        std::move(reply)));
     return;

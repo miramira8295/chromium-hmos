@@ -39,7 +39,9 @@ bool ProbeOhosPhoneOutputColor(uint64_t widget,
 bool AcquireOhosPhoneGpuBuffer(phone_gpu::Frame frame,
                                phone_gpu::SharedMessage* response,
                                const OhosOutputColor& color = {},
-                               uint64_t color_generation = 0);
+                               uint64_t color_generation = 0,
+                               const uint32_t* cached_keys = nullptr,
+                               size_t cached_key_count = 0);
 // Takes ownership of completion_fd; -1 is an already-complete frame.
 phone_gpu::Result PresentOhosPhoneGpuBuffer(uint64_t widget,
                                             uint64_t lease,

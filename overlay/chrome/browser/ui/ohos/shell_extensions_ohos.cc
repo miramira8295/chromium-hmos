@@ -63,6 +63,10 @@ using extensions::Extension;
 using extensions::ExtensionRegistry;
 
 void Notify(Profile* profile, std::string_view name) {
+  if (name == "extensionActionsChanged") {
+    NotifyAuraShellExtensionActionsChanged(profile);
+    return;
+  }
   base::DictValue event;
   event.Set("event", name);
   DispatchAuraShellRuntimeEventToProfile(profile, event);
