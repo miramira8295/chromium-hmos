@@ -494,7 +494,8 @@ SkiaOutputDeviceOhosGraphite::SkiaOutputDeviceOhosGraphite(
   capabilities_.output_surface_origin = gfx::SurfaceOrigin::kTopLeft;
   capabilities_.orientation_mode = OutputSurface::OrientationMode::kLogic;
   const bool allow_partial =
-      s.buffer_queue_size >= 2 && s.buffer_queue_size <= 4 &&
+      s.buffer_queue_size >= 2 &&
+      s.buffer_queue_size <= ui::phone_gpu::kSharedMaxCachedKeys &&
       !base::CommandLine::ForCurrentProcess()->HasSwitch(
           "disable-ohos-partial-swap");
   s.partial_swap = allow_partial;
@@ -623,10 +624,9 @@ SkSurface* SkiaOutputDeviceOhosGraphite::BeginPaint(
     }
   }
   if (s.partial_swap && message.packet.result >= 2 &&
-      message.packet.result <= 8 &&
       message.packet.result != s.buffer_queue_size) {
     s.buffer_queue_size = message.packet.result;
-    if (s.buffer_queue_size > 4)
+    if (s.buffer_queue_size > ui::phone_gpu::kSharedMaxCachedKeys)
       s.warmup_full_frames = 0xFFFFFFFFu;
     else
       s.ResetDamageTracking();
