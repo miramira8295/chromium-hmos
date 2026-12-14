@@ -2043,8 +2043,9 @@ void OhosVideoDecoder::ConvertBrowserFrame(
     usage |= gpu::SHARED_IMAGE_USAGE_SCANOUT;
   if (allow_webgpu_native_video_)
     usage |= gpu::SHARED_IMAGE_USAGE_WEBGPU_READ;
-  const gpu::SharedImageInfo info(pixmap->GetSharedImageFormat(),
-                                  pixmap->GetBufferSize(), output.color_space,
+  const auto slot_format = pixmap->GetSharedImageFormat();
+  const auto slot_size = pixmap->GetBufferSize();
+  const gpu::SharedImageInfo info(slot_format, slot_size, output.color_space,
                                   kTopLeft_GrSurfaceOrigin, kOpaque_SkAlphaType,
                                   usage, "OhosPhoneVideo");
   const bool graphite = browser_sii_->GetCapabilities()
@@ -2101,10 +2102,10 @@ void OhosVideoDecoder::ConvertBrowserFrame(
 
     auto cached = browser_slot_cache_.find(*seq_num);
     if (cached != browser_slot_cache_.end() &&
-        (cached->second.format != info.meta.format ||
-         cached->second.coded_size != info.meta.size ||
-         cached->second.color_space != info.meta.color_space ||
-         cached->second.usage != info.meta.usage)) {
+        (cached->second.format != slot_format ||
+         cached->second.coded_size != slot_size ||
+         cached->second.color_space != output.color_space ||
+         cached->second.usage != usage)) {
       EvictBrowserSlot(*seq_num);
       cached = browser_slot_cache_.end();
     }
@@ -2203,10 +2204,10 @@ void OhosVideoDecoder::ConvertBrowserFrame(
         std::move(receiver), std::move(pixmap));
     BrowserSharedImageSlot slot;
     slot.seq_num = *seq_num;
-    slot.format = info.meta.format;
-    slot.coded_size = info.meta.size;
-    slot.color_space = info.meta.color_space;
-    slot.usage = info.meta.usage;
+    slot.format = slot_format;
+    slot.coded_size = slot_size;
+    slot.color_space = output.color_space;
+    slot.usage = usage;
     slot.image = std::move(image);
     slot.creation_sync_token = creation_token;
     slot.lease_slot_id = lease_slot_id;
