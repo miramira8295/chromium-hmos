@@ -86,6 +86,7 @@ struct SharedPacket {
   uint32_t result = 2;
   int64_t timebase_us = 0;
   int64_t interval_us = 0;
+  int64_t desired_present_time_us = 0;
   // OpenHarmony SurfaceBuffer parcel v1: sequence, presence, BufferHandle.
   // This is NOT a public ABI. Encode/decode reject unknown layouts.
   std::array<uint32_t, 14> prefix{};

@@ -1,0 +1,68 @@
+diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc b/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
+--- a/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
++++ b/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
+@@ -1095,17 +1095,63 @@
+ }
+ 
+ void ExternalVkImageBacking::Update(gfx::GpuFenceHandle in_fence) {
+ #if BUILDFLAG(IS_OHOS)
+   if (!in_fence.is_null() && format().PrefersExternalSampler()) {
+-    CHECK(!write_semaphore_);
++    if (write_semaphore_) {
++      std::vector<ExternalSemaphore> stale;
++      stale.emplace_back(std::move(write_semaphore_));
++      if (!context_state()->gr_context()->abandoned())
++        WaitSemaphoresOnGrContext(context_state()->gr_context(), &stale);
++      ReturnPendingSemaphoresWithFenceHelper(std::move(stale));
++    }
+     write_semaphore_ = ExternalSemaphore::CreateFromHandle(
+         context_state_->vk_context_provider(),
+         SemaphoreHandle(std::move(in_fence)));
+     if (!write_semaphore_)
+       context_state_->MarkContextLost();
+     latest_content_ = kInVkImage;
+     return;
+   }
++  if (in_fence.is_null() && format().PrefersExternalSampler() &&
++      !vk_textures_.empty() && image() && image()->native_pixmap() &&
++      ui::HasOhosVideoLeaseFd(*image()->native_pixmap())) {
++    const bool has_unconsumed_write = static_cast<bool>(write_semaphore_);
++    const bool has_external_read = ohos_has_external_read_semaphore_;
++    ohos_has_external_read_semaphore_ = false;
++    auto semaphores = std::move(read_semaphores_);
++    if (write_semaphore_)
++      semaphores.emplace_back(std::move(write_semaphore_));
++    if (!semaphores.empty() && !context_state()->gr_context()->abandoned()) {
++      if (has_unconsumed_write || has_external_read) {
++        const bool wait_enqueued =
++            WaitSemaphoresOnGrContext(context_state()->gr_context(), &semaphores);
++        auto* gr_context = context_state()->gr_context();
++        gr_context->flush();
++        if (!wait_enqueued || !gr_context->submit()) {
++          LOG(ERROR) << "OHOS video slot retire wait failed; retaining lease";
++          QuarantineOhosVideoAccess();
++          return;
++        }
++      }
++      ReturnPendingSemaphoresWithFenceHelper(std::move(semaphores));
++    }
++    if (context_state_->context_lost()) {
++      ui::SignalOhosVideoFrameRetired(*image()->native_pixmap());
++      return;
++    }
++    if (!context_state()->gr_context()->abandoned())
++      context_state()->gr_context()->submit();
++    scoped_refptr<gfx::NativePixmap> pixmap = image()->native_pixmap();
++    fence_helper()->EnqueueCleanupTaskForSubmittedWork(base::BindOnce(
++        [](scoped_refptr<gfx::NativePixmap> pixmap, VulkanDeviceQueue*,
++           bool is_lost) {
++          if (!is_lost && pixmap)
++            ui::SignalOhosVideoFrameRetired(*pixmap);
++        },
++        std::move(pixmap)));
++    ScheduleOhosVideoCleanup(context_state_);
++    return;
++  }
+ #endif
+   DCHECK(in_fence.is_null());
+ }

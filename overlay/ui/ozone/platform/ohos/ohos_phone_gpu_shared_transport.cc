@@ -62,6 +62,9 @@ bool ValidSharedPacket(const SharedPacket& p, size_t count) {
     return false;
   if (p.operation != SharedOp::kHdrDisplayState && p.display_id)
     return false;
+  if (p.desired_present_time_us < 0 ||
+      (p.operation != SharedOp::kPresent && p.desired_present_time_us != 0))
+    return false;
   switch (p.operation) {
     case SharedOp::kOverlayPresented:
     case SharedOp::kOpenOverlayChannel:

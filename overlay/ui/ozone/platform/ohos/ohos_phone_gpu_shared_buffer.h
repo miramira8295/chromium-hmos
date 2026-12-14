@@ -57,6 +57,8 @@ class SharedBufferWindowCache {
   void RecordColor(void* window, uint32_t seq, const OhosOutputColor& color);
   bool IsExported(void* window, uint32_t seq) const;
   void MarkExported(void* window, uint32_t seq);
+  bool HasDesiredPresentTimestamp(void* window) const;
+  void SetHasDesiredPresentTimestamp(void* window, bool active);
   void InvalidateWindow(void* window);
   void Prune();
   void Reset();
@@ -72,6 +74,7 @@ class SharedBufferWindowCache {
     uint32_t queue_size = 0;
     std::map<uint32_t, OhosOutputColor> colors;
     std::set<uint32_t> exported;
+    bool has_desired_present_timestamp = false;
   };
   std::map<void*, Entry> windows_;
 };
@@ -122,7 +125,9 @@ class SharedBufferLease {
   // to the queue; a disconnected lease is detached instead.
   bool Present(int completion_fd,
                bool* disconnected = nullptr,
-               const DamageRect* damage = nullptr);
+               const DamageRect* damage = nullptr,
+               int64_t desired_present_time_us = 0,
+               SharedBufferWindowCache* cache = nullptr);
   void CancelBeforeDrawing();
   void* window() const { return window_; }
 

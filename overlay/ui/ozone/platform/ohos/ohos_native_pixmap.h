@@ -27,6 +27,8 @@ struct OhosVideoGraphiteMetadata;
 // pixmaps have no reply endpoint and require no cross-process metadata.
 bool ReplyOhosVideoGraphiteMetadata(
     const gfx::NativePixmap& pixmap, const OhosVideoGraphiteMetadata& metadata);
+bool HasOhosVideoLeaseFd(const gfx::NativePixmap& pixmap);
+bool SignalOhosVideoFrameRetired(const gfx::NativePixmap& pixmap);
 
 // Native pixmaps on HarmonyOS: OH_NativeBuffers, shared as dma-buf fds.
 //

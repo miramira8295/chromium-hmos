@@ -466,6 +466,13 @@ int main() {
     bad_pres = pres_damage;
     bad_pres.prefix[0] = 2;
     assert(!p::ValidSharedPacket(bad_pres, 0));
+    pres_damage.desired_present_time_us = 123456789;
+    assert(p::ValidSharedPacket(pres_damage, 0));
+    bad_pres = pres_damage;
+    bad_pres.desired_present_time_us = -1;
+    assert(!p::ValidSharedPacket(bad_pres, 0));
+    acq.desired_present_time_us = 1;
+    assert(!p::ValidSharedPacket(acq, 0));
     close(pair_cb[0]);
     close(pair_cb[1]);
   }

@@ -406,7 +406,8 @@ void ReceiveFrames(std::shared_ptr<Connection> connection) {
           }
           if (current &&
               it->second.buffer->Present(request.TakeFence(), &disconnected,
-                                         damage_ptr)) {
+                                         damage_ptr, p.desired_present_time_us,
+                                         &window_cache)) {
             reply.result =
                 static_cast<uint32_t>(phone_gpu::Result::kPresented);
             if (!connection->presented.exchange(true)) {
@@ -868,7 +869,8 @@ phone_gpu::Result PresentOhosPhoneGpuBuffer(
     int completion_fd,
     const OhosOutputColor& color,
     uint64_t color_generation,
-    const phone_gpu::DamageRect* damage) {
+    const phone_gpu::DamageRect* damage,
+    int64_t desired_present_time_us) {
   if (completion_fd < -1)
     return phone_gpu::Result::kFailed;
   phone_gpu::SharedMessage request, response;
@@ -877,6 +879,8 @@ phone_gpu::Result PresentOhosPhoneGpuBuffer(
   request.packet.color_generation = color_generation;
   request.packet.widget = widget;
   request.packet.lease = lease;
+  request.packet.desired_present_time_us =
+      desired_present_time_us > 0 ? desired_present_time_us : 0;
   if (damage && damage->width > 0 && damage->height > 0 &&
       uint64_t{damage->x} + damage->width <= 8192 &&
       uint64_t{damage->y} + damage->height <= 8192) {

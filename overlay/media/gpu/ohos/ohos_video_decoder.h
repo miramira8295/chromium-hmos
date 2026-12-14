@@ -8,6 +8,7 @@
 #include <multimedia/player_framework/native_avcodec_base.h>
 #include <stdint.h>
 
+#include <atomic>
 #include <deque>
 #include <map>
 #include <memory>
@@ -23,7 +24,12 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "components/viz/common/resources/shared_image_format.h"
+#include "gpu/command_buffer/common/shared_image_usage.h"
+#include "gpu/command_buffer/common/sync_token.h"
 #include "gpu/config/gpu_driver_bug_workarounds.h"
+#include "ui/gfx/color_space.h"
+#include "ui/gfx/geometry/size.h"
 #include "media/base/callback_registry.h"
 #include "media/base/cdm_context.h"
 #include "media/base/decoder_buffer.h"
@@ -36,6 +42,7 @@
 #include "media/gpu/ohos/ohos_video_surface.h"
 
 namespace gpu {
+class ClientSharedImage;
 class SharedImageInterface;
 }
 
@@ -189,6 +196,26 @@ class MEDIA_GPU_EXPORT OhosVideoDecoder final : public VideoDecoder {
   uint64_t browser_metadata_ordinal_ = 0;
   uint64_t browser_metadata_output_ordinal_ = 0;
   std::map<uint64_t, scoped_refptr<VideoFrame>> browser_metadata_ready_;
+  struct BrowserSharedImageSlot {
+    BrowserSharedImageSlot();
+    BrowserSharedImageSlot(BrowserSharedImageSlot&&);
+    BrowserSharedImageSlot& operator=(BrowserSharedImageSlot&&);
+    ~BrowserSharedImageSlot();
+
+    uint32_t seq_num = 0;
+    viz::SharedImageFormat format;
+    gfx::Size coded_size;
+    gfx::ColorSpace color_space;
+    gpu::SharedImageUsageSet usage;
+    scoped_refptr<gpu::ClientSharedImage> image;
+    gpu::SyncToken creation_sync_token;
+    uint64_t lease_slot_id = 0;
+    uint64_t last_used_seq = 0;
+    std::shared_ptr<std::atomic<bool>> alive;
+  };
+  void ClearBrowserSlotCache();
+  void EvictBrowserSlot(uint32_t seq_num);
+  void EvictLruBrowserSlotIfFull();
   void WaitBrowserFrameLease(uint32_t generation,
                              base::ScopedFD receiver,
                              scoped_refptr<gfx::NativePixmap> pixmap,
@@ -241,6 +268,10 @@ class MEDIA_GPU_EXPORT OhosVideoDecoder final : public VideoDecoder {
   bool allow_webgpu_native_video_;
   const bool allow_video_overlay_;
   scoped_refptr<gpu::SharedImageInterface> browser_sii_;
+  std::map<uint32_t, BrowserSharedImageSlot> browser_slot_cache_;
+  uint64_t browser_slot_lru_ = 0;
+  uint64_t browser_slot_hits_ = 0;
+  uint64_t browser_slot_misses_ = 0;
   State state_ = State::kUninitialized;
   VideoDecoderConfig config_;
   bool low_delay_ = false;

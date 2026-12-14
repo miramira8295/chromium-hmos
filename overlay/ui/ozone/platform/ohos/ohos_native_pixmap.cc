@@ -17,6 +17,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #include "ui/ozone/platform/ohos/ohos_video_buffer_parcel.h"
 
@@ -1387,6 +1388,21 @@ bool ReplyOhosVideoGraphiteMetadata(
   const auto& native = static_cast<const OhosNativePixmap&>(pixmap);
   return native.video_metadata_fd() < 0 ||
          SendOhosVideoGraphiteMetadata(native.video_metadata_fd(), metadata);
+}
+
+bool HasOhosVideoLeaseFd(const gfx::NativePixmap& pixmap) {
+  return static_cast<const OhosNativePixmap&>(pixmap).video_metadata_fd() >= 0;
+}
+
+bool SignalOhosVideoFrameRetired(const gfx::NativePixmap& pixmap) {
+  const int fd =
+      static_cast<const OhosNativePixmap&>(pixmap).video_metadata_fd();
+  if (fd < 0)
+    return false;
+  const uint8_t signal = 1;
+  const ssize_t sent = HANDLE_EINTR(
+      send(fd, &signal, sizeof(signal), MSG_DONTWAIT | MSG_NOSIGNAL));
+  return sent == static_cast<ssize_t>(sizeof(signal));
 }
 
 std::unique_ptr<NativePixmapGLBinding> ImportOhosNativePixmap(

@@ -49,7 +49,8 @@ phone_gpu::Result PresentOhosPhoneGpuBuffer(
     int completion_fd,
     const OhosOutputColor& color = {},
     uint64_t color_generation = 0,
-    const phone_gpu::DamageRect* damage = nullptr);
+    const phone_gpu::DamageRect* damage = nullptr,
+    int64_t desired_present_time_us = 0);
 void DiscardOhosPhoneGpuBuffer(uint64_t widget, uint64_t lease);
 bool CancelOhosPhoneGpuBuffer(uint64_t widget, uint64_t lease);
 bool GetOhosPhoneGpuTiming(uint64_t widget,

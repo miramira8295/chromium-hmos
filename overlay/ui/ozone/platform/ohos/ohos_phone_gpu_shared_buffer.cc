@@ -9,9 +9,11 @@
 #include <native_window/external_window.h>
 #include <unistd.h>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <utility>
 #include "base/logging.h"
+#include "base/time/time.h"
 #include "ui/ozone/platform/ohos/ohos_native_window_registry.h"
 #include "ui/ozone/platform/ohos/ohos_output_color_config.h"
 
@@ -23,6 +25,9 @@ static_assert(kSharedImageRgba1010102 == NATIVEBUFFER_PIXEL_FMT_RGBA_1010102);
 static_assert(kSharedImageRgba16Float == NATIVEBUFFER_PIXEL_FMT_RGBA16_FLOAT);
 namespace {
 std::atomic<bool> ready{false};
+// NativeWindowOperation::SET_DESIRED_PRESENT_TIMESTAMP (HarmonyOS API 13+).
+constexpr int kSetDesiredPresentTimestampOp = 24;
+std::atomic<bool> desired_present_supported{true};
 bool IsDisconnectedConsumerError(int result) {
   return result == NATIVE_ERROR_NO_CONSUMER ||
          result == NATIVE_ERROR_CONSUMER_DISCONNECTED;
@@ -255,6 +260,7 @@ void SharedBufferWindowCache::RecordConfig(void* window,
   it->second.queue_size = queue_size;
   it->second.colors.clear();
   it->second.exported.clear();
+  it->second.has_desired_present_timestamp = false;
 }
 uint32_t SharedBufferWindowCache::QueueSize(void* window) const {
   auto it = windows_.find(window);
@@ -284,6 +290,16 @@ void SharedBufferWindowCache::MarkExported(void* window, uint32_t seq) {
   auto it = windows_.find(window);
   if (it != windows_.end())
     it->second.exported.insert(seq);
+}
+bool SharedBufferWindowCache::HasDesiredPresentTimestamp(void* window) const {
+  auto it = windows_.find(window);
+  return it != windows_.end() && it->second.has_desired_present_timestamp;
+}
+void SharedBufferWindowCache::SetHasDesiredPresentTimestamp(void* window,
+                                                            bool active) {
+  auto it = windows_.find(window);
+  if (it != windows_.end())
+    it->second.has_desired_present_timestamp = active;
 }
 void SharedBufferWindowCache::InvalidateWindow(void* window) {
   auto it = windows_.find(window);
@@ -719,7 +735,9 @@ SharedBufferLease::AcquireResult SharedBufferLease::AcquireLocal(
 }
 bool SharedBufferLease::Present(int completion_fd,
                                 bool* disconnected,
-                                const DamageRect* damage) {
+                                const DamageRect* damage,
+                                int64_t desired_present_time_us,
+                                SharedBufferWindowCache* cache) {
   if (disconnected)
     *disconnected = false;
   if (!window_ || !buffer_ || resolved_ || completion_fd < -1) {
@@ -740,6 +758,38 @@ bool SharedBufferLease::Present(int completion_fd,
     rect.h = damage->height;
     region.rects = &rect;
     region.rectNumber = 1;
+  }
+  int64_t steady_target_ns = 0;
+  if (desired_present_time_us > 0 &&
+      desired_present_supported.load(std::memory_order_relaxed)) {
+    const base::TimeTicks target =
+        base::TimeTicks() + base::Microseconds(desired_present_time_us);
+    const base::TimeDelta ahead = target - base::TimeTicks::Now();
+    if (ahead > base::TimeDelta() && ahead <= base::Milliseconds(200)) {
+      const int64_t steady_now_ns =
+          std::chrono::duration_cast<std::chrono::nanoseconds>(
+              std::chrono::steady_clock::now().time_since_epoch())
+              .count();
+      steady_target_ns = steady_now_ns + ahead.InNanoseconds();
+    }
+  }
+  const bool had_ts = cache && cache->HasDesiredPresentTimestamp(window_);
+  if ((steady_target_ns > 0 || had_ts) &&
+      desired_present_supported.load(std::memory_order_relaxed)) {
+    const int opt_ret = OH_NativeWindow_NativeWindowHandleOpt(
+        static_cast<OHNativeWindow*>(window_), kSetDesiredPresentTimestampOp,
+        steady_target_ns);
+    if (opt_ret != 0) {
+      if (desired_present_supported.exchange(false, std::memory_order_relaxed)) {
+        LOG(WARNING) << "OHOS shared buffer: SET_DESIRED_PRESENT_TIMESTAMP "
+                        "unsupported err="
+                     << opt_ret << "; disabling pacing";
+      }
+      if (cache)
+        cache->SetHasDesiredPresentTimestamp(window_, false);
+    } else if (cache) {
+      cache->SetHasDesiredPresentTimestamp(window_, steady_target_ns > 0);
+    }
   }
   int result = OH_NativeWindow_NativeWindowFlushBuffer(
       static_cast<OHNativeWindow*>(window_),

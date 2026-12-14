@@ -6,6 +6,8 @@
 #include <native_buffer/native_buffer.h>
 #include <unistd.h>
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <deque>
 #include <map>
 #include <memory>
@@ -144,6 +146,124 @@ struct SkiaOutputDeviceOhosPhoneVulkan::State {
   uint64_t frame_number = 0;
   uint32_t warmup_full_frames = 0;
   std::deque<gfx::Rect> recent_damages;
+  struct FramePacer {
+    bool enabled = true;
+    std::array<base::TimeDelta, 9> dt_ring{};
+    size_t dt_count = 0;
+    size_t dt_index = 0;
+    size_t consecutive_fast_frames = 0;
+    base::TimeTicks last_present_time;
+    base::TimeDelta last_vsync_interval;
+    base::TimeTicks last_target_vsync;
+    int active_stride = 1;
+    bool logged_active = false;
+
+    void Reset() {
+      dt_ring.fill(base::TimeDelta());
+      dt_count = 0;
+      dt_index = 0;
+      consecutive_fast_frames = 0;
+      last_present_time = base::TimeTicks();
+      last_vsync_interval = base::TimeDelta();
+      last_target_vsync = base::TimeTicks();
+      active_stride = 1;
+    }
+
+    int64_t ComputeDesiredPresentTimeUs(base::TimeTicks now,
+                                        base::TimeTicks timebase,
+                                        base::TimeDelta interval) {
+      if (!enabled || timebase.is_null() || interval < base::Milliseconds(4) ||
+          interval > base::Milliseconds(45)) {
+        Reset();
+        return 0;
+      }
+      if (!last_vsync_interval.is_zero() &&
+          (interval - last_vsync_interval).magnitude() >
+              base::Milliseconds(0.5)) {
+        Reset();
+      }
+      last_vsync_interval = interval;
+      if (!last_present_time.is_null()) {
+        const base::TimeDelta dt = now - last_present_time;
+        if (dt <= base::TimeDelta() || dt > base::Milliseconds(100)) {
+          Reset();
+          last_vsync_interval = interval;
+          last_present_time = now;
+          return 0;
+        }
+        if (dt < interval * 1.35) {
+          ++consecutive_fast_frames;
+          if (consecutive_fast_frames >= 3) {
+            active_stride = 1;
+            last_target_vsync = base::TimeTicks();
+          }
+        } else {
+          consecutive_fast_frames = 0;
+        }
+        dt_ring[dt_index] = dt;
+        dt_index = (dt_index + 1) % dt_ring.size();
+        if (dt_count < dt_ring.size())
+          ++dt_count;
+      }
+      last_present_time = now;
+      if (consecutive_fast_frames >= 3 || dt_count < 5)
+        return 0;
+
+      std::array<base::TimeDelta, 9> sorted = dt_ring;
+      std::sort(sorted.begin(), sorted.begin() + dt_count);
+      const base::TimeDelta med_dt = sorted[dt_count / 2];
+      const double ratio = med_dt.InMicrosecondsF() / interval.InMicrosecondsF();
+      const int stride = static_cast<int>(std::lround(ratio));
+      if (stride < 2 || stride > 5 || std::abs(ratio - stride) > 0.40) {
+        active_stride = 1;
+        last_target_vsync = base::TimeTicks();
+        return 0;
+      }
+      if (active_stride != stride) {
+        active_stride = stride;
+        last_target_vsync = base::TimeTicks();
+        if (!logged_active) {
+          logged_active = true;
+          LOG(WARNING) << "OHOS phone Vulkan: sub-refresh frame pacing active "
+                          "stride="
+                       << stride << " vsync_ms=" << interval.InMillisecondsF()
+                       << " med_dt_ms=" << med_dt.InMillisecondsF();
+        }
+      }
+      // OhosVSyncProvider adds +2 ms BeginFrame phase offset; subtract it back
+      // to recover RenderService's hardware VSync phase.
+      const base::TimeTicks raw_vsync = timebase - base::Milliseconds(2);
+      base::TimeTicks next_vsync = now.SnappedToNextTick(raw_vsync, interval);
+      if (next_vsync <= now)
+        next_vsync += interval;
+      const bool high_refresh = interval < base::Milliseconds(11);
+      const base::TimeTicks min_target =
+          high_refresh ? (next_vsync + interval) : next_vsync;
+      const base::TimeTicks ideal_target =
+          high_refresh ? (next_vsync + interval * 2) : (next_vsync + interval);
+      const base::TimeTicks max_target =
+          high_refresh ? (next_vsync + interval * 3) : (next_vsync + interval * 2);
+
+      base::TimeTicks target;
+      if (last_target_vsync.is_null()) {
+        target = ideal_target;
+      } else {
+        const base::TimeTicks raw_target =
+            last_target_vsync + interval * stride;
+        const int64_t ticks = std::llround(
+            (raw_target - raw_vsync).InMicrosecondsF() /
+            interval.InMicrosecondsF());
+        target = raw_vsync + interval * ticks;
+        if (target < min_target)
+          target = min_target;
+        else if (target > max_target)
+          target = max_target;
+      }
+      last_target_vsync = target;
+      const base::TimeTicks desired = target - interval / 2;
+      return desired > now ? desired.since_origin().InMicroseconds() : 0;
+    }
+  } pacer;
   bool paint_called = false;
   VkSemaphore begin = VK_NULL_HANDLE, end = VK_NULL_HANDLE;
   bool submitted = false, logged = false;
@@ -431,6 +551,8 @@ SkiaOutputDeviceOhosPhoneVulkan::SkiaOutputDeviceOhosPhoneVulkan(
   s.provider = provider;
   s.tracker = memory_type_tracker_.get();
   s.widget = widget;
+  s.pacer.enabled = !base::CommandLine::ForCurrentProcess()->HasSwitch(
+      "disable-ohos-frame-pacing");
   s.semaphore_pool = std::make_shared<State::SemaphorePool>(s.device());
   s.get_properties = reinterpret_cast<GetNativeProperties>(
       vkGetDeviceProcAddr(s.device(), "vkGetNativeBufferPropertiesOHOS"));
@@ -616,6 +738,7 @@ bool SkiaOutputDeviceOhosPhoneVulkan::Reshape(const ReshapeParams& params) {
   // dimensions or VkFormat. Preserve imports and avoid a CPU/GPU wait.
   if (s.info != params.image_info)
     s.Clear();
+  s.pacer.Reset();
   s.info = params.image_info;
   return !s.info.isEmpty();
 }
@@ -776,10 +899,17 @@ void SkiaOutputDeviceOhosPhoneVulkan::Present(
                   static_cast<uint32_t>(drawn.height())};
         damage_ptr = &damage;
       }
+      base::TimeTicks pre_timebase;
+      base::TimeDelta pre_interval;
+      ui::GetOhosPhoneGpuTiming(s.widget, &pre_timebase, &pre_interval);
+      const int64_t desired_present_us = s.pacer.ComputeDesiredPresentTimeUs(
+          base::TimeTicks::Now(), pre_timebase, pre_interval);
       // A successful Vulkan export may return -1 for an already signaled fence.
       result = ui::PresentOhosPhoneGpuBuffer(s.widget, std::exchange(s.lease, 0),
                                              fd, s.color, s.color_generation,
-                                             damage_ptr);
+                                             damage_ptr, desired_present_us);
+      if (result != ui::phone_gpu::Result::kPresented)
+        s.pacer.Reset();
       if (result == ui::phone_gpu::Result::kFailed)
         s.ColorFailure("present shared buffer");
       if (result == ui::phone_gpu::Result::kPresented) {
