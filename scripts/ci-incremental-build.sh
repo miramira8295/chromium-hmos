@@ -309,6 +309,9 @@ else
         "${src}/third_party/dawn"
       apply_incremental_patch "${repo_root}/patches/ohos-perf-wave3-angle-159.patch" \
         "${src}/third_party/angle"
+      apply_incremental_patch "${repo_root}/patches/ohos-perf-wave4-159.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-perf-wave4-dawn-159.patch" \
+        "${src}/third_party/dawn"
     fi
     bash "${repo_root}/scripts/setup-adblock-rust.sh" || die "Rust toolchain setup failed"
   else
@@ -562,6 +565,10 @@ else
   # ---- build -----------------------------------------------------------------
   # This tree keeps its own GN args. Sync the builtins PGO and context
   # snapshot choices, validate the profile, and report pending build work.
+  if [[ "${CHROMIUM_MAJOR:-157}" == 159 ]]; then
+    python3 "${repo_root}/scripts/sync-gn-args.py" \
+      "$src" "$out" "$status_dir" || die "GN args sync failed"
+  fi
   python3 "${repo_root}/scripts/configure-v8-builtins-pgo.py" \
     "$src" "$out" "$status_dir" || die "V8 builtins PGO setup failed"
   say "building (-j ${jobs})"

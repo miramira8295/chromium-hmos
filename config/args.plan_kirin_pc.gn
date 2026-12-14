@@ -9,7 +9,7 @@ optimize_for_size = true
 symbol_level = 0
 blink_symbol_level = 0
 v8_symbol_level = 0
-use_icf = false
+use_icf = true
 use_musl = true
 use_ohos_sdk_sysroot = true
 product_name = "kirin_pc"
@@ -64,4 +64,6 @@ root_extra_deps = [
 ]
 enable_compose = true
 enable_speech_service = true
+enable_background_mode = false
+enable_oop_printing = false
 
