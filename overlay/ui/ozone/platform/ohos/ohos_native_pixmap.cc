@@ -1355,7 +1355,16 @@ scoped_refptr<gfx::NativePixmap> ImportOhosVideoNativePixmap(
   }
   auto* window =
       OH_NativeWindow_CreateNativeWindowBufferFromNativeBuffer(native);
-  const uint32_t id = OH_NativeBuffer_GetSeqNum(native);
+  const uint32_t parcel_seq = handle.ohos_buffer_prefix[0];
+  const uint32_t native_seq = OH_NativeBuffer_GetSeqNum(native);
+  const uint32_t id = parcel_seq ? parcel_seq : native_seq;
+  if (parcel_seq != 0 && native_seq != parcel_seq) {
+    static std::atomic<bool> logged_seq_mismatch{false};
+    if (!logged_seq_mismatch.exchange(true, std::memory_order_relaxed)) {
+      LOG(WARNING) << "OHOS video native pixmap: parcel seq=" << parcel_seq
+                   << " differs from unparceled native_seq=" << native_seq;
+    }
+  }
   OH_NativeBuffer_Unreference(native);
   if (!window)
     return nullptr;

@@ -59,8 +59,8 @@ struct OhosGraphiteVideoCacheKey {
 
 class OhosVideoGraphiteCache {
  public:
-  static constexpr size_t kMaxSlots = 8;
-  static constexpr uint64_t kMaxBytes = 128ULL * 1024 * 1024;
+  static constexpr size_t kMaxSlots = 24;
+  static constexpr uint64_t kMaxBytes = 256ULL * 1024 * 1024;
   static constexpr base::TimeDelta kIdleTimeout = base::Seconds(10);
 
   struct Entry {

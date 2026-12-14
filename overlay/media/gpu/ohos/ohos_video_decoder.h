@@ -151,6 +151,8 @@ class MEDIA_GPU_EXPORT OhosVideoDecoder final : public VideoDecoder {
     // An end-of-stream buffer is in the codec; its decode callback runs once
     // the codec hands back the matching end-of-stream output.
     kDraining,
+    // Drain finished or surface codec reset; restart lazily on next Decode().
+    kDrained,
     kError,
   };
 
@@ -216,6 +218,7 @@ class MEDIA_GPU_EXPORT OhosVideoDecoder final : public VideoDecoder {
   // after end of stream (the codec takes no input in that state) and on
   // Reset().
   bool FlushAndRestartCodec();
+  bool RestartAfterDrain();
   void PumpInput();
   void OnCdmEvent(CdmContext::Event event);
   QueueResult QueueInput(const CodecBuffer& input, const DecoderBuffer& buffer);

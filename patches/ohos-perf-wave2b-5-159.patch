@@ -163,7 +163,7 @@ index 1b4903b..71eb3a4 100644
        FROM_HERE,
        base::BindOnce(&PollOhosVideoCleanup, std::move(context), fence),
 -      base::Milliseconds(4));
-+      base::Milliseconds(8));
++      base::Milliseconds(2));
  }
  #endif
  

@@ -8,6 +8,7 @@
 #include <native_image/graphic_error_code.h>
 #include <native_window/external_window.h>
 
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -22,6 +23,30 @@
 #include "base/trace_event/trace_event.h"
 
 namespace media {
+namespace {
+
+void EnsureOhosVideoReleaseThreadQoS() {
+  thread_local bool applied = false;
+  if (applied) {
+    return;
+  }
+  applied = true;
+  using SetThreadQoSFn = int (*)(int);
+  static const SetThreadQoSFn set_qos = []() -> SetThreadQoSFn {
+    void* handle = dlopen("libqos.so", RTLD_LAZY | RTLD_LOCAL);
+    if (!handle) {
+      handle = dlopen("libqos.z.so", RTLD_LAZY | RTLD_LOCAL);
+    }
+    return handle ? reinterpret_cast<SetThreadQoSFn>(
+                        dlsym(handle, "OH_QoS_SetThreadQoS"))
+                  : nullptr;
+  }();
+  if (set_qos) {
+    set_qos(5);  // QOS_USER_INTERACTIVE
+  }
+}
+
+}  // namespace
 
 OhosVideoSurface::OhosVideoSurface(
     scoped_refptr<base::SequencedTaskRunner> task_runner,
@@ -32,7 +57,7 @@ OhosVideoSurface::OhosVideoSurface(
       release_task_runner_(
           release_on_worker
               ? base::ThreadPool::CreateSequencedTaskRunner(
-                    {base::MayBlock(), base::TaskPriority::USER_VISIBLE})
+                    {base::MayBlock(), base::TaskPriority::USER_BLOCKING})
               : task_runner_),
       frame_available_(std::move(frame_available)) {}
 
@@ -176,6 +201,7 @@ OhosVideoSurface::AcquireResult OhosVideoSurface::Acquire(
 void OhosVideoSurface::ReleaseBuffer(BufferToRelease acquired,
                                      base::OnceClosure on_released) {
   TRACE_EVENT0("media", "OhosVideoSurface::ReleaseBuffer");
+  EnsureOhosVideoReleaseThreadQoS();
   // Post the decoder's in-flight decrement only after the native release and
   // after dropping the retirement lock. Enqueueing release is not completion.
   base::ScopedClosureRunner released(std::move(on_released));

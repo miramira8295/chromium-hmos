@@ -76,8 +76,8 @@ std::optional<uint32_t> SelectNativeBufferMemoryType(
 
 class OhosVideoVulkanCache {
  public:
-  static constexpr size_t kMaxSlots = 8;
-  static constexpr uint64_t kMaxBytes = 128ULL * 1024 * 1024;
+  static constexpr size_t kMaxSlots = 24;
+  static constexpr uint64_t kMaxBytes = 256ULL * 1024 * 1024;
   static constexpr base::TimeDelta kIdleTimeout = base::Seconds(10);
 
   struct Entry {
@@ -487,10 +487,23 @@ std::unique_ptr<gpu::VulkanImage> ImportOhosVideoVulkan(
     return nullptr;
   const VkDevice device = queue->GetVulkanDevice();
   if (auto cache_key = MakeOhosVideoVulkanCacheKey(*pixmap, color_space)) {
+    static std::atomic<uint64_t> cache_hits{0};
+    static std::atomic<uint64_t> cache_misses{0};
     if (auto cached = OhosVideoVulkanCache::Get().Take(device, *cache_key)) {
+      if (cache_hits.fetch_add(1, std::memory_order_relaxed) == 0) {
+        LOG(WARNING) << "OHOS video Vulkan: cache hit active seq="
+                     << cache_key->seq_num << " size=" << size.ToString()
+                     << " prior_misses="
+                     << cache_misses.load(std::memory_order_relaxed);
+      }
       cached->set_queue_family_index(VK_QUEUE_FAMILY_FOREIGN_EXT);
       cached->set_native_pixmap(std::move(pixmap));
       return cached;
+    }
+    if (cache_misses.fetch_add(1, std::memory_order_relaxed) + 1 == 60 &&
+        cache_hits.load(std::memory_order_relaxed) == 0) {
+      LOG(WARNING) << "OHOS video Vulkan: 0 cache hits after 60 imports seq="
+                   << cache_key->seq_num << " size=" << size.ToString();
     }
   }
   VkNativeBufferFormatPropertiesOHOS native_format{

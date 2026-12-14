@@ -77,6 +77,7 @@ namespace {
 // only bounds how far the demuxer can run ahead of free codec input slots.
 constexpr int kMaxDecodeRequests = 4;
 constexpr size_t kMaxSurfaceFramesInFlight = 4;
+constexpr size_t kMaxDeepQueueSurfaceFramesInFlight = 6;
 
 BASE_FEATURE(kOhosZeroCopyVideo,
              "OhosZeroCopyVideo",
@@ -163,8 +164,11 @@ class OhosVideoLeaseMonitor {
   };
 
   OhosVideoLeaseMonitor() : thread_("OhosVideoLeaseMonitor") {
-    thread_.StartWithOptions(
-        base::Thread::Options(base::MessagePumpType::IO, 0));
+    if (thread_.StartWithOptions(
+            base::Thread::Options(base::MessagePumpType::IO, 0))) {
+      thread_.task_runner()->PostTask(
+          FROM_HERE, base::BindOnce(&EnsureOhosMediaThreadQoS));
+    }
   }
   ~OhosVideoLeaseMonitor() = default;
 
@@ -611,6 +615,11 @@ void OhosVideoDecoder::Decode(scoped_refptr<DecoderBuffer> buffer,
                  : DecoderStatus::Codes::kNotInitialized);
     return;
   }
+  if (state_ == State::kDrained && !RestartAfterDrain()) {
+    std::move(bound_decode_cb).Run(DecoderStatus::Codes::kPlatformDecodeFailure);
+    EnterErrorState("restart after end of stream failed");
+    return;
+  }
   pending_decodes_.emplace_back(std::move(buffer), std::move(bound_decode_cb));
   PumpInput();
 }
@@ -619,8 +628,15 @@ void OhosVideoDecoder::Reset(base::OnceClosure closure) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   AbortPendingDecodes(DecoderStatus::Codes::kAborted);
   waiting_for_key_ = false;
-  if (state_ == State::kDecoding || state_ == State::kDraining) {
-    if (FlushAndRestartCodec()) {
+  if (state_ == State::kDrained) {
+    // Keep codec tore down until the next Decode() arrives.
+  } else if (state_ == State::kDecoding || state_ == State::kDraining) {
+    if (surface_enabled_) {
+      // Defer CreateCodec() to the next Decode() so EOS+loop or rapid seeks do
+      // not destroy and immediately re-create the OMX decoder instance.
+      DestroyCodec();
+      state_ = State::kDrained;
+    } else if (FlushAndRestartCodec()) {
       state_ = State::kDecoding;
     } else {
       EnterErrorState("flush on reset failed");
@@ -1601,7 +1617,9 @@ void OhosVideoDecoder::RenderNextSurfaceOutput() {
     }
     // If the optional capacity query fails, reserve one of the platform's
     // three default slots rather than assuming the old four-frame capacity.
-    size_t max_acquired = kMaxSurfaceFramesInFlight;
+    const size_t max_acquired = surface_queue_size_ >= 10
+                                    ? kMaxDeepQueueSurfaceFramesInFlight
+                                    : kMaxSurfaceFramesInFlight;
     surface_frame_limit_ =
         surface_queue_size_ > 1
             ? std::min(max_acquired,
@@ -2044,19 +2062,47 @@ void OhosVideoDecoder::MaybeCompleteSurfaceDrain() {
   }
 }
 
+bool OhosVideoDecoder::RestartAfterDrain() {
+  if (state_ != State::kDrained) {
+    return state_ == State::kDecoding;
+  }
+  need_flush_after_decrypt_error_ = false;
+  if (surface_enabled_) {
+    if (codec_) {
+      DestroyCodec();
+    }
+    if (!CreateCodec().is_ok()) {
+      return false;
+    }
+  } else if (!FlushAndRestartCodec()) {
+    return false;
+  }
+  state_ = State::kDecoding;
+  return true;
+}
+
 void OhosVideoDecoder::OnDrainComplete() {
   if (state_ != State::kDraining) {
     return;
   }
-  // The codec accepts no input after end of stream; restart it so decoding
-  // can continue without a Reset(), as the VideoDecoder contract allows.
-  if (!FlushAndRestartCodec()) {
-    EnterErrorState("restart after end of stream failed");
+  // Free a drained surface codec immediately and defer recreation until the
+  // next Decode(), avoiding double OMX creation on EOS followed by Seek/loop.
+  if (surface_enabled_) {
+    DestroyCodec();
+  }
+  state_ = State::kDrained;
+  auto weak_this = weak_factory_.GetWeakPtr();
+  std::move(eos_decode_cb_).Run(DecoderStatus::Codes::kOk);
+  if (!weak_this || state_ != State::kDrained) {
     return;
   }
-  state_ = State::kDecoding;
-  std::move(eos_decode_cb_).Run(DecoderStatus::Codes::kOk);
-  PumpInput();
+  if (!pending_decodes_.empty()) {
+    if (!RestartAfterDrain()) {
+      EnterErrorState("restart after end of stream failed");
+      return;
+    }
+    PumpInput();
+  }
 }
 
 void OhosVideoDecoder::EnterErrorState(const char* reason) {
