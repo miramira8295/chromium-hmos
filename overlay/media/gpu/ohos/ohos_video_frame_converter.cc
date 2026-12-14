@@ -268,10 +268,11 @@ void OhosVideoFrameConverter::Convert(uint32_t generation,
   // GLES and the opt-out path on their existing imports/cache policy.
   const bool webgpu_native_video =
       !workarounds_.disable_webgpu_shared_images &&
+      base::CommandLine::ForCurrentProcess()->HasSwitch(
+          "enable-unsafe-webgpu") &&
       (use_vulkan_ || use_graphite_ ||
        (gl::GetANGLEImplementation() == gl::ANGLEImplementation::kVulkan &&
-        gl::GLFence::IsGpuFenceSupported() &&
-        base::CommandLine::ForCurrentProcess()->HasSwitch("enable-unsafe-webgpu")));
+        gl::GLFence::IsGpuFenceSupported()));
   // Read-only GPU uses. Each API still takes exclusive queue ownership.
   gpu::SharedImageUsageSet usage = gpu::SHARED_IMAGE_USAGE_DISPLAY_READ |
                                    gpu::SHARED_IMAGE_USAGE_RASTER_READ;

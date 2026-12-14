@@ -26,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/command_line.h"
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
@@ -411,7 +412,13 @@ OhosVideoDecoder::OhosVideoDecoder(
                                  workarounds)
                            : nullptr),
       get_browser_sii_(std::move(get_browser_sii)),
-      allow_webgpu_native_video_(!workarounds.disable_webgpu_shared_images) {
+      allow_webgpu_native_video_(
+          !workarounds.disable_webgpu_shared_images &&
+          base::CommandLine::ForCurrentProcess()->HasSwitch(
+              "enable-unsafe-webgpu")),
+      allow_video_overlay_(
+          base::CommandLine::ForCurrentProcess()->HasSwitch(
+              "ohos-video-overlays")) {
   DETACH_FROM_SEQUENCE(sequence_checker_);
 }
 
@@ -568,7 +575,10 @@ void OhosVideoDecoder::OnBrowserGpuInitialized(
     return;
   }
   browser_sii_ = std::move(sii);
-  allow_webgpu_native_video_ = !workarounds.disable_webgpu_shared_images;
+  allow_webgpu_native_video_ =
+      !workarounds.disable_webgpu_shared_images &&
+      base::CommandLine::ForCurrentProcess()->HasSwitch(
+          "enable-unsafe-webgpu");
   surface_enabled_ =
       browser_sii_ && !browser_sii_->IsLost() &&
       browser_sii_->GetCapabilities().supports_ohos_video_native_buffers;
@@ -1883,7 +1893,9 @@ void OhosVideoDecoder::ConvertBrowserFrame(
   surface_overlay_sdr_pristine_ &=
       !output.color_space.IsHDR() && output.hdr_metadata.IsEmpty();
   const uint64_t overlay_token =
-      ui::RegisterOhosVideoOverlay(pixmap, surface_overlay_sdr_pristine_);
+      allow_video_overlay_
+          ? ui::RegisterOhosVideoOverlay(pixmap, surface_overlay_sdr_pristine_)
+          : 0;
   handle.ohos_overlay_token = overlay_token;
   auto pixel_format = SharedImageFormatToVideoPixelFormat([&] {
     auto format = pixmap->GetSharedImageFormat();

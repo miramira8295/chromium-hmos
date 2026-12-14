@@ -239,6 +239,7 @@ class MEDIA_GPU_EXPORT OhosVideoDecoder final : public VideoDecoder {
 
   const OhosGetSharedImageInterfaceCB get_browser_sii_;
   bool allow_webgpu_native_video_;
+  const bool allow_video_overlay_;
   scoped_refptr<gpu::SharedImageInterface> browser_sii_;
   State state_ = State::kUninitialized;
   VideoDecoderConfig config_;

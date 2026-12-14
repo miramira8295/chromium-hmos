@@ -1,0 +1,356 @@
+diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_backing.h b/gpu/command_buffer/service/shared_image/external_vk_image_backing.h
+index bdefc6d1ebb..849312a0101 100644
+--- a/gpu/command_buffer/service/shared_image/external_vk_image_backing.h
++++ b/gpu/command_buffer/service/shared_image/external_vk_image_backing.h
+@@ -175,6 +175,15 @@ class GPU_GLES2_EXPORT ExternalVkImageBacking final
+ #if BUILDFLAG(IS_OHOS) && BUILDFLAG(USE_DAWN)
+   void EndOhosDawnAccess(std::vector<ExternalSemaphore> semaphores);
+ #endif
++#if BUILDFLAG(IS_OHOS)
++ private:
++  // True only when a non-Skia queue (Dawn or Overlay) recorded read
++  // semaphores that ~ExternalVkImageBacking must wait on before retiring the
++  // decoder lease. Skia reads on the same VulkanDeviceQueue are ordered ahead
++  // of VulkanFenceHelper cleanup.
++  bool ohos_has_external_read_semaphore_ = false;
++ public:
++#endif
+ 
+   // SharedImageBacking implementation.
+   SharedImageBackingType GetType() const override;
+diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc b/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
+index 0346b0a..5b1d9f0 100644
+--- a/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
++++ b/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
+@@ -106,17 +106,91 @@ namespace {
+ 
+ #if BUILDFLAG(IS_OHOS)
+-void PollOhosVideoCleanup(scoped_refptr<SharedContextState> context,
+-                          VulkanFenceHelper::FenceHandle fence) {
+-  if (context->context_lost())
++struct OhosVideoCleanupState {
++  uintptr_t device_id = 0;
++  uint32_t pending_retirements = 0;
++  bool flush_scheduled = false;
++  bool poll_active = false;
++  VulkanFenceHelper::FenceHandle latest_fence;
++};
++
++OhosVideoCleanupState& GetOhosVideoCleanupState() {
++  static base::NoDestructor<OhosVideoCleanupState> state;
++  return *state;
++}
++
++void PollOhosVideoCleanup(scoped_refptr<SharedContextState> context) {
++  auto& state = GetOhosVideoCleanupState();
++  if (!context || context->context_lost() ||
++      !context->vk_context_provider() ||
++      !context->vk_context_provider()->GetDeviceQueue()) {
++    state.poll_active = false;
++    state.latest_fence = VulkanFenceHelper::FenceHandle();
+     return;
++  }
+   auto* helper =
+       context->vk_context_provider()->GetDeviceQueue()->GetFenceHelper();
+-  if (helper->HasPassed(fence))
++  helper->ProcessCleanupTasks();
++  if (!state.latest_fence.is_valid() || helper->HasPassed(state.latest_fence)) {
++    state.poll_active = false;
++    state.latest_fence = VulkanFenceHelper::FenceHandle();
+     return;
++  }
+   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+       FROM_HERE,
+-      base::BindOnce(&PollOhosVideoCleanup, std::move(context), fence),
+-      base::Milliseconds(2));
++      base::BindOnce(&PollOhosVideoCleanup, std::move(context)),
++      base::Milliseconds(4));
++}
++
++void FlushOhosVideoCleanup(scoped_refptr<SharedContextState> context) {
++  auto& state = GetOhosVideoCleanupState();
++  state.flush_scheduled = false;
++  if (!context || context->context_lost() ||
++      !context->vk_context_provider() ||
++      !context->vk_context_provider()->GetDeviceQueue() ||
++      state.pending_retirements == 0) {
++    return;
++  }
++  auto* helper =
++      context->vk_context_provider()->GetDeviceQueue()->GetFenceHelper();
++  helper->ProcessCleanupTasks();
++  state.pending_retirements = 0;
++  auto fence = helper->GenerateCleanupFence();
++  if (!fence.is_valid())
++    return;
++  state.latest_fence = fence;
++  if (!state.poll_active) {
++    state.poll_active = true;
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE,
++        base::BindOnce(&PollOhosVideoCleanup, std::move(context)),
++        base::Milliseconds(4));
++  }
++}
++
++void ScheduleOhosVideoCleanup(scoped_refptr<SharedContextState> context) {
++  if (!context || context->context_lost() ||
++      !context->vk_context_provider() ||
++      !context->vk_context_provider()->GetDeviceQueue()) {
++    return;
++  }
++  auto* queue = context->vk_context_provider()->GetDeviceQueue();
++  const uintptr_t current_device_id =
++      reinterpret_cast<uintptr_t>(queue->GetVulkanDevice());
++  auto& state = GetOhosVideoCleanupState();
++  if (state.device_id != current_device_id) {
++    state = OhosVideoCleanupState{};
++    state.device_id = current_device_id;
++  }
++  queue->GetFenceHelper()->ProcessCleanupTasks();
++  if (++state.pending_retirements >= 2) {
++    FlushOhosVideoCleanup(std::move(context));
++  } else if (!state.flush_scheduled) {
++    state.flush_scheduled = true;
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE,
++        base::BindOnce(&FlushOhosVideoCleanup, std::move(context)),
++        base::Milliseconds(20));
++  }
+ }
+ #endif
+ 
+@@ -761,30 +835,34 @@ ExternalVkImageBacking::~ExternalVkImageBacking() {
+ #if BUILDFLAG(IS_OHOS)
+   const bool release_decoder_buffer =
+       format().PrefersExternalSampler() && image()->native_pixmap();
++  const bool has_unconsumed_write = static_cast<bool>(write_semaphore_);
+ #endif
+   auto semaphores = std::move(read_semaphores_);
+   if (write_semaphore_) {
+     semaphores.emplace_back(std::move(write_semaphore_));
+   }
+ 
+   if (!semaphores.empty() && !context_state()->gr_context()->abandoned()) {
+-    const bool wait_enqueued =
+-        WaitSemaphoresOnGrContext(context_state()->gr_context(), &semaphores);
+ #if BUILDFLAG(IS_OHOS)
+-    if (release_decoder_buffer) {
+-      TRACE_EVENT("gpu", "OhosVideoRetireWait");
+-      // GrContext::wait only records a dependency. Submit it before placing
+-      // VulkanFenceHelper cleanup on the queue, otherwise cleanup can destroy
+-      // the semaphore/image while Skia still has an unsubmitted wait for it.
+-      auto* gr_context = context_state()->gr_context();
+-      gr_context->flush();
+-      if (!wait_enqueued || !gr_context->submit()) {
+-        LOG(ERROR) << "OHOS video retirement wait failed; retaining decoder lease";
+-        QuarantineOhosVideoAccess();
++    if (!release_decoder_buffer || has_unconsumed_write ||
++        ohos_has_external_read_semaphore_) {
++      const bool wait_enqueued =
++          WaitSemaphoresOnGrContext(context_state()->gr_context(), &semaphores);
++      if (release_decoder_buffer) {
++        TRACE_EVENT("gpu", "OhosVideoRetireWait");
++        // GrContext::wait only records a dependency. Submit it before placing
++        // VulkanFenceHelper cleanup on the queue, otherwise cleanup can destroy
++        // the semaphore/image while Skia still has an unsubmitted wait for it.
++        auto* gr_context = context_state()->gr_context();
++        gr_context->flush();
++        if (!wait_enqueued || !gr_context->submit()) {
++          LOG(ERROR) << "OHOS video retirement wait failed; retaining decoder lease";
++          QuarantineOhosVideoAccess();
++        }
+       }
+     }
+ #else
+-    static_cast<void>(wait_enqueued);
++    WaitSemaphoresOnGrContext(context_state()->gr_context(), &semaphores);
+ #endif
+     ReturnPendingSemaphoresWithFenceHelper(std::move(semaphores));
+   }
+@@ -830,12 +908,7 @@ ExternalVkImageBacking::~ExternalVkImageBacking() {
+   vk_textures_.clear();
+ #if BUILDFLAG(IS_OHOS)
+   if (release_decoder_buffer && !context_state_->context_lost()) {
+-    // The decoder's finite queue cannot depend on another compositor frame
+-    // to retire imports. Submit a cleanup fence and poll without blocking the
+-    // GPU thread, including when every frame was dropped or playback paused.
+-    auto fence = fence_helper()->GenerateCleanupFence();
+-    if (fence.is_valid())
+-      PollOhosVideoCleanup(context_state_, fence);
++    ScheduleOhosVideoCleanup(context_state_);
+   }
+ #endif
+ 
+@@ -1072,5 +1145,7 @@ void ExternalVkImageBacking::AbortOhosOverlayAccess(
+   // No external read was submitted. Preserve every dependency for the next
+   // reader (or destruction), including after a failed sync-file merge.
++  if (!semaphores.empty())
++    ohos_has_external_read_semaphore_ = true;
+   std::move(semaphores.begin(), semaphores.end(),
+             std::back_inserter(read_semaphores_));
+ }
+@@ -1096,7 +1171,9 @@ void ExternalVkImageBacking::EndOhosDawnAccess(
+   if (!semaphores.empty()) {
+     last = std::move(semaphores.back());
+     semaphores.pop_back();
+   }
++  if (!semaphores.empty() || last)
++    ohos_has_external_read_semaphore_ = true;
+   EndAccess(/*readonly=*/false, std::move(last), /*is_gl=*/false);
+   std::move(semaphores.begin(), semaphores.end(),
+             std::back_inserter(read_semaphores_));
+diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_skia_representation.cc b/gpu/command_buffer/service/shared_image/external_vk_image_skia_representation.cc
+index 1bda5b3c686..6a3f28b0101 100644
+--- a/gpu/command_buffer/service/shared_image/external_vk_image_skia_representation.cc
++++ b/gpu/command_buffer/service/shared_image/external_vk_image_skia_representation.cc
+@@ -13,6 +13,10 @@
+ #include "base/trace_event/trace_event.h"
+ #include "components/viz/common/resources/shared_image_format_utils.h"
+ #if BUILDFLAG(IS_OHOS)
++#include <map>
++#include "base/no_destructor.h"
++#include "base/synchronization/lock.h"
++#include "gpu/command_buffer/common/shared_image_usage.h"
+ #include "gpu/command_buffer/service/vulkan_context_provider.h"
+ #endif
+ #include "gpu/vulkan/vulkan_fence_helper.h"
+@@ -197,7 +201,60 @@ ExternalVkImageSkiaImageRepresentation::BeginReadAccess(
+         skgpu::MutableTextureStates::MakeVulkan(VK_IMAGE_LAYOUT_GENERAL,
+                                                 VK_QUEUE_FAMILY_FOREIGN_EXT));
+   }
+ #endif
+   access_mode_ = AccessMode::kRead;
+   return promise_textures;
+ }
++#if BUILDFLAG(IS_OHOS)
++namespace {
++class OhosSyncFdSemaphorePool {
++ public:
++  static OhosSyncFdSemaphorePool& Get() {
++    static base::NoDestructor<OhosSyncFdSemaphorePool> instance;
++    return *instance;
++  }
++  VkSemaphore Acquire(VkDevice device) {
++    {
++      base::AutoLock lock(lock_);
++      auto it = pooled_.find(device);
++      if (it != pooled_.end() && !it->second.empty()) {
++        VkSemaphore sem = it->second.back();
++        it->second.pop_back();
++        return sem;
++      }
++    }
++    return CreateExternalVkSemaphore(
++        device, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT);
++  }
++  void Return(VkDevice device, VkSemaphore sem) {
++    if (sem == VK_NULL_HANDLE)
++      return;
++    {
++      base::AutoLock lock(lock_);
++      auto& vec = pooled_[device];
++      if (vec.size() < 8) {
++        vec.push_back(sem);
++        return;
++      }
++    }
++    vkDestroySemaphore(device, sem, nullptr);
++  }
++  void Clear(VkDevice device) {
++    std::vector<VkSemaphore> to_destroy;
++    {
++      base::AutoLock lock(lock_);
++      auto it = pooled_.find(device);
++      if (it == pooled_.end())
++        return;
++      to_destroy.swap(it->second);
++      pooled_.erase(it);
++    }
++    for (VkSemaphore sem : to_destroy)
++      vkDestroySemaphore(device, sem, nullptr);
++  }
++ private:
++  base::Lock lock_;
++  std::map<VkDevice, std::vector<VkSemaphore>> pooled_ GUARDED_BY(lock_);
++};
++}  // namespace
++#endif
+@@ -220,21 +277,28 @@ ExternalVkImageSkiaImageRepresentation::BeginAccess(
+   DCHECK(begin_access_semaphores_.empty());
+ #if BUILDFLAG(IS_OHOS)
+   DCHECK_EQ(ohos_end_access_semaphore_, VK_NULL_HANDLE);
+-  if (format().PrefersExternalSampler() &&
+-      backing_impl()->image()->native_pixmap() &&
++  const bool is_ohos_video =
++      format().PrefersExternalSampler() &&
++      backing_impl()->image()->native_pixmap();
++  const bool ohos_skip_skia_end_semaphore =
++      is_ohos_video &&
++      !backing_impl()->usage().HasAny(SHARED_IMAGE_USAGE_WEBGPU_READ |
++                                      SHARED_IMAGE_USAGE_SCANOUT);
++  if (is_ohos_video && !ohos_skip_skia_end_semaphore &&
+       backing_impl()->need_synchronization()) {
+     // Maleoon supports SYNC_FD, not OPAQUE_FD. Allocate before acquiring the
+     // backing so failure leaves all producer dependencies and access intact.
+     auto* queue = context_state_->vk_context_provider()->GetDeviceQueue();
+-    ohos_end_access_semaphore_ = CreateExternalVkSemaphore(
+-        queue->GetVulkanDevice(), VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT);
++    ohos_end_access_semaphore_ =
++        OhosSyncFdSemaphorePool::Get().Acquire(queue->GetVulkanDevice());
+     if (ohos_end_access_semaphore_ == VK_NULL_HANDLE)
+       return {};
+   }
+   // Allocate the signal semaphore before taking backing access. A failed
+   // allocation must not leave a reader registered or consume producer fences.
+   if (backing_impl()->need_synchronization() &&
+-      ohos_end_access_semaphore_ == VK_NULL_HANDLE) {
++      ohos_end_access_semaphore_ == VK_NULL_HANDLE &&
++      !ohos_skip_skia_end_semaphore) {
+     end_access_semaphore_ =
+         backing_impl()->external_semaphore_pool()->GetOrCreateSemaphore();
+     if (!end_access_semaphore_) {
+@@ -249,9 +313,9 @@ ExternalVkImageSkiaImageRepresentation::BeginAccess(
+                                    /*is_gl=*/false)) {
+ #if BUILDFLAG(IS_OHOS)
+     if (ohos_end_access_semaphore_ != VK_NULL_HANDLE) {
+-      vkDestroySemaphore(
++      OhosSyncFdSemaphorePool::Get().Return(
+           context_state_->vk_context_provider()->GetDeviceQueue()->GetVulkanDevice(),
+-          ohos_end_access_semaphore_, nullptr);
++          ohos_end_access_semaphore_);
+       ohos_end_access_semaphore_ = VK_NULL_HANDLE;
+     }
+     if (end_access_semaphore_) {
+@@ -286,7 +350,7 @@ ExternalVkImageSkiaImageRepresentation::BeginAccess(
+     if (ohos_end_access_semaphore_ != VK_NULL_HANDLE) {
+       end_semaphores->emplace_back(
+           GrBackendSemaphores::MakeVk(ohos_end_access_semaphore_));
+-    } else
++    } else if (!ohos_skip_skia_end_semaphore)
+ #endif
+     {
+       end_semaphores->emplace_back(
+@@ -349,6 +413,20 @@ void ExternalVkImageSkiaImageRepresentation::EndAccess(bool readonly) {
+     // fd == -1 is an already-signaled payload, not an export failure.
+-    fence_helper()->EnqueueSemaphoresCleanupForSubmittedWork(
+-        {ohos_end_access_semaphore_});
++    const VkSemaphore retired_sem = ohos_end_access_semaphore_;
+     ohos_end_access_semaphore_ = VK_NULL_HANDLE;
++    if (valid) {
++      fence_helper()->EnqueueCleanupTaskForSubmittedWork(base::BindOnce(
++          [](VkDevice dev, VkSemaphore sem, gpu::VulkanDeviceQueue*,
++             bool is_lost) {
++            if (is_lost) {
++              OhosSyncFdSemaphorePool::Get().Clear(dev);
++              vkDestroySemaphore(dev, sem, nullptr);
++              return;
++            }
++            OhosSyncFdSemaphorePool::Get().Return(dev, sem);
++          },
++          device, retired_sem));
++    } else {
++      fence_helper()->EnqueueSemaphoresCleanupForSubmittedWork({retired_sem});
++    }
+     if (!valid) {
+       LOG(ERROR) << "OHOS Skia video completion export failed; retaining lease"
