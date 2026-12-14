@@ -2,7 +2,7 @@ diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_backing.c
 index c3001a4..24cf146 100644
 --- a/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
 +++ b/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
-@@ -1,5 +1,10 @@
+@@ -1210,5 +1210,10 @@
    }
 +#if BUILDFLAG(IS_OHOS)
 +  if (ohos_pending_slot_retire_ && reads_in_progress() == 0) {
@@ -13,7 +13,7 @@ index c3001a4..24cf146 100644
  
  #if BUILDFLAG(IS_OHOS)
  void ExternalVkImageBacking::AbortOhosOverlayAccess(
-@@ -17,6 +22,55 @@ void ExternalVkImageBacking::AbortOhosOverlayAccess(
+@@ -1226,6 +1231,55 @@ void ExternalVkImageBacking::AbortOhosOverlayAccess(
  void ExternalVkImageBacking::ClearOhosSyncFdSemaphorePool(VkDevice device) {
    OhosSyncFdSemaphorePool::Get().Clear(device);
  }
@@ -69,7 +69,7 @@ index c3001a4..24cf146 100644
  #endif
  
  #if BUILDFLAG(IS_OHOS) && BUILDFLAG(USE_DAWN)
-@@ -44,7 +98,39 @@ SharedImageBackingType ExternalVkImageBacking::GetType() const {
+@@ -1253,7 +1307,39 @@ SharedImageBackingType ExternalVkImageBacking::GetType() const {
  void ExternalVkImageBacking::Update(gfx::GpuFenceHandle in_fence) {
  #if BUILDFLAG(IS_OHOS)
    if (!in_fence.is_null() && format().PrefersExternalSampler()) {
@@ -110,7 +110,7 @@ index c3001a4..24cf146 100644
      write_semaphore_ = ExternalSemaphore::CreateFromHandle(
          context_state_->vk_context_provider(),
          SemaphoreHandle(std::move(in_fence)));
-@@ -53,6 +139,24 @@ void ExternalVkImageBacking::Update(gfx::GpuFenceHandle in_fence) {
+@@ -1262,6 +1348,24 @@ void ExternalVkImageBacking::Update(gfx::GpuFenceHandle in_fence) {
      latest_content_ = kInVkImage;
      return;
    }
@@ -139,7 +139,7 @@ diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_backing.h
 index 2b14a77..b386f8d 100644
 --- a/gpu/command_buffer/service/shared_image/external_vk_image_backing.h
 +++ b/gpu/command_buffer/service/shared_image/external_vk_image_backing.h
-@@ -3,6 +3,8 @@
+@@ -188,6 +188,8 @@
    // decoder lease. Skia reads on the same VulkanDeviceQueue are ordered ahead
    // of VulkanFenceHelper cleanup.
    bool ohos_has_external_read_semaphore_ = false;
