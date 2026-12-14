@@ -469,6 +469,25 @@ int main() {
     close(pair_cb[0]);
     close(pair_cb[1]);
   }
+  {
+    assert(ui::phone_gpu::IsSharedImageFormat(
+        ui::phone_gpu::kSharedImageRgbx8888));
+    assert(ui::phone_gpu::SharedImageBytesPerPixel(
+               ui::phone_gpu::kSharedImageRgbx8888) == 4);
+    assert(ui::phone_gpu::SharedImageBytesPerPixel(
+               ui::phone_gpu::kSharedImageRgba1010102) == 4);
+    ui::phone_gpu::SharedPacket image{};
+    image.operation = ui::phone_gpu::SharedOp::kImage;
+    image.sequence = 9;
+    image.widget = 1;
+    image.width = 640;
+    image.height = 480;
+    image.fd_count = 1;
+    image.prefix[8] = ui::phone_gpu::kSharedImageRgbx8888;
+    assert(ui::phone_gpu::ValidSharedPacket(image, 1));
+    image.prefix[8] = ui::phone_gpu::kSharedImageRgba1010102;
+    assert(ui::phone_gpu::ValidSharedPacket(image, 1));
+  }
   std::cout << "Shared NativeBuffer transport: schema, fences, FD leaks and "
                "disconnect passed\n";
 }

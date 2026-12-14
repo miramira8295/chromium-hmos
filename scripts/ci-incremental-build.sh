@@ -304,6 +304,11 @@ else
       apply_incremental_patch "${repo_root}/patches/ohos-device-trust-159.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-perf-wave1b2-159.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-perf-wave2b-5-159.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-perf-wave3-159.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-perf-wave3-dawn-159.patch" \
+        "${src}/third_party/dawn"
+      apply_incremental_patch "${repo_root}/patches/ohos-perf-wave3-angle-159.patch" \
+        "${src}/third_party/angle"
     fi
     bash "${repo_root}/scripts/setup-adblock-rust.sh" || die "Rust toolchain setup failed"
   else

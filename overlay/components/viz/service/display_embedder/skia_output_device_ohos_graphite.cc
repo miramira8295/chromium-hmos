@@ -652,6 +652,10 @@ SkSurface* SkiaOutputDeviceOhosGraphite::BeginPaint(
   auto& item = s.imports.at(key);
   if (!item.texture) {
     wgpu::TextureDescriptor descriptor;
+    descriptor.label = base::CommandLine::ForCurrentProcess()->HasSwitch(
+                           "ohos-graphite-force-general-present")
+                           ? "OhosRequireGeneralLayout"
+                           : "OhosGraphiteOutput";
     descriptor.format = s.imported_format;
     descriptor.usage = kUsage;
     descriptor.size = {frame.width, frame.height, 1};
@@ -725,13 +729,18 @@ void SkiaOutputDeviceOhosGraphite::Present(
              s.buffer_queue_size);
     // The recording has been submitted. EndAccess releases foreign ownership
     // and exports the GPU completion fence, without a CPU wait or pixel copy.
+    const int32_t expected_layout =
+        (it != s.imports.end() &&
+         it->second.last_layout != VK_IMAGE_LAYOUT_UNDEFINED)
+            ? it->second.last_layout
+            : VK_IMAGE_LAYOUT_GENERAL;
     wgpu::SharedTextureMemoryVkImageLayoutEndState layout;
-    layout.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-    layout.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    layout.oldLayout = expected_layout;
+    layout.newLayout = expected_layout;
     wgpu::SharedTextureMemoryEndAccessState end;
     end.nextInChain = &layout;
     if (s.memory.EndAccess(s.texture, &end) != wgpu::Status::Success ||
-        layout.newLayout != VK_IMAGE_LAYOUT_GENERAL)
+        layout.newLayout == VK_IMAGE_LAYOUT_UNDEFINED)
       Fail("Dawn release native output");
     s.texture_in_access = false;
     if (it != s.imports.end())

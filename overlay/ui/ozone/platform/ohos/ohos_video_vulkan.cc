@@ -287,6 +287,8 @@ std::unique_ptr<gpu::VulkanImage> ImportOhosOffscreenVulkan(
   viz::SharedImageFormat format;
   if (prefix[8] == NATIVEBUFFER_PIXEL_FMT_RGBA_8888)
     format = viz::SinglePlaneFormat::kRGBA_8888;
+  else if (prefix[8] == NATIVEBUFFER_PIXEL_FMT_RGBX_8888)
+    format = viz::SinglePlaneFormat::kRGBX_8888;
   else if (prefix[8] == NATIVEBUFFER_PIXEL_FMT_BGRA_8888)
     format = viz::SinglePlaneFormat::kBGRA_8888;
   else if (prefix[8] == NATIVEBUFFER_PIXEL_FMT_RGBA_1010102)
@@ -306,10 +308,11 @@ std::unique_ptr<gpu::VulkanImage> ImportOhosOffscreenVulkan(
   if (!CanImportOhosVideoVulkan(queue) || !pixmap)
     return nullptr;
   const auto format = pixmap->GetSharedImageFormat();
+  const bool rgbx = format == viz::SinglePlaneFormat::kRGBX_8888;
   const bool bgra = format == viz::SinglePlaneFormat::kBGRA_8888;
   const bool rgba10 = format == viz::SinglePlaneFormat::kRGBA_1010102;
   const bool half_float = format == viz::SinglePlaneFormat::kRGBA_F16;
-  if (!bgra && !rgba10 && !half_float &&
+  if (!rgbx && !bgra && !rgba10 && !half_float &&
       format != viz::SinglePlaneFormat::kRGBA_8888)
     return nullptr;
   const auto size = pixmap->GetBufferSize();
@@ -324,7 +327,8 @@ std::unique_ptr<gpu::VulkanImage> ImportOhosOffscreenVulkan(
       half_float ? NATIVEBUFFER_PIXEL_FMT_RGBA16_FLOAT
                  : rgba10 ? NATIVEBUFFER_PIXEL_FMT_RGBA_1010102
                           : bgra ? NATIVEBUFFER_PIXEL_FMT_BGRA_8888
-                                 : NATIVEBUFFER_PIXEL_FMT_RGBA_8888;
+                                 : rgbx ? NATIVEBUFFER_PIXEL_FMT_RGBX_8888
+                                        : NATIVEBUFFER_PIXEL_FMT_RGBA_8888;
   const VkFormat vk_format =
       half_float ? VK_FORMAT_R16G16B16A16_SFLOAT
                  : rgba10 ? VK_FORMAT_A2B10G10R10_UNORM_PACK32

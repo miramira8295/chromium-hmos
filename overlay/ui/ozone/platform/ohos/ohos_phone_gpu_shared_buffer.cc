@@ -16,6 +16,7 @@
 #include "ui/ozone/platform/ohos/ohos_output_color_config.h"
 
 namespace ui::phone_gpu {
+static_assert(kSharedImageRgbx8888 == NATIVEBUFFER_PIXEL_FMT_RGBX_8888);
 static_assert(kSharedImageRgba8888 == NATIVEBUFFER_PIXEL_FMT_RGBA_8888);
 static_assert(kSharedImageBgra8888 == NATIVEBUFFER_PIXEL_FMT_BGRA_8888);
 static_assert(kSharedImageRgba1010102 == NATIVEBUFFER_PIXEL_FMT_RGBA_1010102);

@@ -411,6 +411,27 @@ bool OhosChromeMainRunner::EnsureStarted(const AuraStartupConfig& config) {
     if (!config.user_data_dir.empty()) {
       unlink((config.user_data_dir + "/GpuOutputColorFailed").c_str());
       unlink((config.user_data_dir + "/GpuGraphiteFailed").c_str());
+      const base::FilePath data_dir(config.user_data_dir);
+      const base::FilePath shader_marker =
+          data_dir.AppendASCII("GpuShaderCacheCorrupt");
+      if (base::PathExists(shader_marker)) {
+        base::DeletePathRecursively(data_dir.AppendASCII("ShaderCache"));
+        base::DeletePathRecursively(data_dir.AppendASCII("GrShaderCache"));
+        base::DeletePathRecursively(
+            data_dir.AppendASCII("Default").AppendASCII("GPUCache"));
+        unlink(shader_marker.value().c_str());
+        AURA_LOG_I("AuraShell cleared corrupt GPU shader disk cache");
+      }
+      const base::FilePath persistent_marker =
+          data_dir.AppendASCII("GpuPersistentCacheCorrupt");
+      if (base::PathExists(persistent_marker)) {
+        base::DeletePathRecursively(
+            data_dir.AppendASCII("GPUPersistentCache"));
+        base::DeletePathRecursively(
+            data_dir.AppendASCII("GraphiteDawnCache"));
+        unlink(persistent_marker.value().c_str());
+        AURA_LOG_I("AuraShell cleared corrupt GPU persistent disk cache");
+      }
     }
     startup_config_ = config;
     ApplySystemTimeZone();
