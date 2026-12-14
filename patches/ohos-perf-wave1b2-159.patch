@@ -2,7 +2,7 @@ diff --git a/content/renderer/render_thread_impl.cc b/content/renderer/render_th
 index 000000000000..111111111111 100644
 --- a/content/renderer/render_thread_impl.cc
 +++ b/content/renderer/render_thread_impl.cc
-@@ -164,9 +164,10 @@
+@@ -164,8 +164,9 @@
  #include "third_party/blink/public/web/web_user_level_memory_pressure_signal_generator.h"
  #include "third_party/blink/public/web/web_v8_features.h"
  #include "third_party/blink/public/web/web_view.h"
