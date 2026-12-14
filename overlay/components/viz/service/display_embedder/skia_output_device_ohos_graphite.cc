@@ -735,7 +735,7 @@ void SkiaOutputDeviceOhosGraphite::Present(
       Fail("Dawn release native output");
     s.texture_in_access = false;
     if (it != s.imports.end())
-      it->second.last_layout = layout.newLayout;
+      it->second.last_layout = static_cast<VkImageLayout>(layout.newLayout);
     if (end.fenceCount != end.signaledValueCount)
       Fail("mismatched output completion fence count");
     base::ScopedFD completion;
