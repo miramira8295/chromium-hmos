@@ -156,7 +156,7 @@ struct SkiaOutputDeviceOhosPhoneVulkan::State {
     base::TimeDelta last_vsync_interval;
     base::TimeTicks last_target_vsync;
     int active_stride = 1;
-    bool logged_active = false;
+    int logged_transitions = 0;
 
     void Reset() {
       dt_ring.fill(base::TimeDelta());
@@ -206,15 +206,20 @@ struct SkiaOutputDeviceOhosPhoneVulkan::State {
           ++dt_count;
       }
       last_present_time = now;
-      if (consecutive_fast_frames >= 3 || dt_count < 5)
+      if (consecutive_fast_frames >= 3 || dt_count < 7)
         return 0;
 
       std::array<base::TimeDelta, 9> sorted = dt_ring;
       std::sort(sorted.begin(), sorted.begin() + dt_count);
-      const base::TimeDelta med_dt = sorted[dt_count / 2];
+      const size_t mid = dt_count / 2;
+      const base::TimeDelta med_dt = sorted[mid];
       const double ratio = med_dt.InMicrosecondsF() / interval.InMicrosecondsF();
       const int stride = static_cast<int>(std::lround(ratio));
-      if (stride < 2 || stride > 5 || std::abs(ratio - stride) > 0.40) {
+      const double expected_us = stride * interval.InMicrosecondsF();
+      const double tol_us = 0.45 * interval.InMicrosecondsF();
+      if (stride < 2 || stride > 5 || std::abs(ratio - stride) > 0.40 ||
+          std::abs(sorted[mid - 1].InMicrosecondsF() - expected_us) > tol_us ||
+          std::abs(sorted[mid + 1].InMicrosecondsF() - expected_us) > tol_us) {
         active_stride = 1;
         last_target_vsync = base::TimeTicks();
         return 0;
@@ -222,8 +227,8 @@ struct SkiaOutputDeviceOhosPhoneVulkan::State {
       if (active_stride != stride) {
         active_stride = stride;
         last_target_vsync = base::TimeTicks();
-        if (!logged_active) {
-          logged_active = true;
+        if (logged_transitions < 4) {
+          ++logged_transitions;
           LOG(WARNING) << "OHOS phone Vulkan: sub-refresh frame pacing active "
                           "stride="
                        << stride << " vsync_ms=" << interval.InMillisecondsF()

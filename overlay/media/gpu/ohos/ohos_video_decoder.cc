@@ -2052,8 +2052,12 @@ void OhosVideoDecoder::ConvertBrowserFrame(
                             .supports_ohos_graphite_video_native_buffers;
   const std::optional<uint32_t> seq_num =
       ui::GetOhosVideoNativePixmapId(*pixmap);
+  static const bool slot_reuse_disabled =
+      base::CommandLine::ForCurrentProcess()->HasSwitch(
+          "disable-ohos-video-slot-reuse");
   const bool can_reuse_slot =
-      !graphite && !overlay_token && seq_num.has_value() && *seq_num != 0;
+      !slot_reuse_disabled && !graphite && !overlay_token &&
+      !allow_webgpu_native_video_ && seq_num.has_value() && *seq_num != 0;
 
   auto wrap_and_init_frame = [&](const scoped_refptr<gpu::ClientSharedImage>& image,
                                  const gpu::SyncToken& ready,
