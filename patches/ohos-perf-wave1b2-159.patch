@@ -2,13 +2,39 @@ diff --git a/content/renderer/render_thread_impl.cc b/content/renderer/render_th
 index 000000000000..111111111111 100644
 --- a/content/renderer/render_thread_impl.cc
 +++ b/content/renderer/render_thread_impl.cc
-@@ -673,6 +673,6 @@ void RenderThreadImpl::Init() {
+@@ -164,9 +164,10 @@
+ #include "third_party/blink/public/web/web_user_level_memory_pressure_signal_generator.h"
+ #include "third_party/blink/public/web/web_v8_features.h"
+ #include "third_party/blink/public/web/web_view.h"
+ #if BUILDFLAG(IS_OHOS)
++#include <dlfcn.h>
+ #include "third_party/blink/renderer/platform/fonts/ohos/font_cache_ohos.h"
+ #endif
+ #include "third_party/perfetto/include/perfetto/tracing/track.h"
+ #include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
+@@ -673,6 +674,23 @@ void RenderThreadImpl::Init() {
    base::DiscardableMemoryAllocator::SetInstance(
        discardable_memory_allocator_.get());
  #endif
  
--#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OHOS)
++#if BUILDFLAG(IS_OHOS)
++  if (auto* child = ChildProcess::current(); child && child->io_task_runner()) {
++    child->io_task_runner()->PostTask(FROM_HERE, base::BindOnce([]() {
++      void* handle = dlopen("libqos.so", RTLD_LAZY | RTLD_LOCAL);
++      if (!handle) {
++        handle = dlopen("libqos.z.so", RTLD_LAZY | RTLD_LOCAL);
++      }
++      if (handle) {
++        using SetFn = int (*)(int);
++        if (auto set_fn = reinterpret_cast<SetFn>(
++                dlsym(handle, "OH_QoS_SetThreadQoS"))) {
++          set_fn(5);  // QOS_USER_INTERACTIVE
++        }
++      }
++    }));
++  }
++#endif
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
    ChildProcess::current()->SetIOThreadType(base::ThreadType::kPresentation);
 diff --git a/gpu/command_buffer/service/shared_image/shared_image_factory.cc b/gpu/command_buffer/service/shared_image/shared_image_factory.cc
 index 000000000000..111111111111 100644

@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 #include "ui/ozone/platform/ohos/ohos_phone_gpu_channel.h"
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <native_window/external_window.h>
 #include <sys/socket.h>
@@ -23,7 +24,6 @@
 #include "base/synchronization/lock.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/task/thread_pool.h"
-#include "base/threading/platform_thread.h"
 #include "ui/ozone/platform/ohos/ohos_gpu_child_channel.h"
 #include "ui/ozone/platform/ohos/ohos_native_window_registry.h"
 #include "ui/ozone/platform/ohos/ohos_output_color_config.h"
@@ -74,10 +74,42 @@ ChildState& Child() {
   return *state;
 }
 
+void SetOhosCurrentThreadQoS(bool interactive) {
+  struct OhosQosApi {
+    using SetFn = int (*)(int);
+    using ResetFn = int (*)();
+    SetFn set = nullptr;
+    ResetFn reset = nullptr;
+  };
+  static const OhosQosApi api = []() {
+    OhosQosApi resolved;
+    void* handle = dlopen("libqos.so", RTLD_LAZY | RTLD_LOCAL);
+    if (!handle) {
+      handle = dlopen("libqos.z.so", RTLD_LAZY | RTLD_LOCAL);
+    }
+    if (handle) {
+      resolved.set = reinterpret_cast<OhosQosApi::SetFn>(
+          dlsym(handle, "OH_QoS_SetThreadQoS"));
+      resolved.reset = reinterpret_cast<OhosQosApi::ResetFn>(
+          dlsym(handle, "OH_QoS_ResetThreadQoS"));
+    }
+    return resolved;
+  }();
+  if (interactive) {
+    if (api.set) {
+      api.set(5);  // QOS_USER_INTERACTIVE
+    }
+  } else if (api.reset) {
+    api.reset();
+  } else if (api.set) {
+    api.set(2);  // QOS_DEFAULT
+  }
+}
+
 void ReceiveFrames(std::shared_ptr<Connection> connection) {
-  base::PlatformThread::SetCurrentThreadType(base::ThreadType::kPresentation);
-  base::ScopedClosureRunner restore_thread_type(base::BindOnce(
-      [] { base::PlatformThread::SetCurrentThreadType(base::ThreadType::kDefault); }));
+  SetOhosCurrentThreadQoS(true);
+  base::ScopedClosureRunner restore_thread_type(
+      base::BindOnce([] { SetOhosCurrentThreadQoS(false); }));
   // A previous receiver may still hold HDR leases when the GPU is replaced.
   // Wait on this MayBlock worker, never on UI or under the presentation lock.
   // The next generation must not acquire buffers before the old queue is clean.
