@@ -1,10 +1,8 @@
 diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc b/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
-index cecc793..ce26354 100644
+index c3001a4..24cf146 100644
 --- a/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
 +++ b/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
-@@ -3,6 +3,11 @@ void ExternalVkImageBacking::EndAccess(bool readonly,
-                                        bool is_gl) {
-   if (readonly) {
+@@ -1,5 +1,10 @@
    }
 +#if BUILDFLAG(IS_OHOS)
 +  if (ohos_pending_slot_retire_ && reads_in_progress() == 0) {
@@ -14,7 +12,8 @@ index cecc793..ce26354 100644
  }
  
  #if BUILDFLAG(IS_OHOS)
-@@ -13,6 +18,55 @@ void ExternalVkImageBacking::AbortOhosOverlayAccess(
+ void ExternalVkImageBacking::AbortOhosOverlayAccess(
+@@ -17,6 +22,55 @@ void ExternalVkImageBacking::AbortOhosOverlayAccess(
  void ExternalVkImageBacking::ClearOhosSyncFdSemaphorePool(VkDevice device) {
    OhosSyncFdSemaphorePool::Get().Clear(device);
  }
@@ -70,7 +69,7 @@ index cecc793..ce26354 100644
  #endif
  
  #if BUILDFLAG(IS_OHOS) && BUILDFLAG(USE_DAWN)
-@@ -28,7 +82,39 @@ SharedImageBackingType ExternalVkImageBacking::GetType() const {
+@@ -44,7 +98,39 @@ SharedImageBackingType ExternalVkImageBacking::GetType() const {
  void ExternalVkImageBacking::Update(gfx::GpuFenceHandle in_fence) {
  #if BUILDFLAG(IS_OHOS)
    if (!in_fence.is_null() && format().PrefersExternalSampler()) {
@@ -111,7 +110,7 @@ index cecc793..ce26354 100644
      write_semaphore_ = ExternalSemaphore::CreateFromHandle(
          context_state_->vk_context_provider(),
          SemaphoreHandle(std::move(in_fence)));
-@@ -37,6 +123,24 @@ void ExternalVkImageBacking::Update(gfx::GpuFenceHandle in_fence) {
+@@ -53,6 +139,24 @@ void ExternalVkImageBacking::Update(gfx::GpuFenceHandle in_fence) {
      latest_content_ = kInVkImage;
      return;
    }
@@ -137,10 +136,10 @@ index cecc793..ce26354 100644
    DCHECK(in_fence.is_null());
  }
 diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_backing.h b/gpu/command_buffer/service/shared_image/external_vk_image_backing.h
-index 865437c..a14aeb6 100644
+index 2b14a77..b386f8d 100644
 --- a/gpu/command_buffer/service/shared_image/external_vk_image_backing.h
 +++ b/gpu/command_buffer/service/shared_image/external_vk_image_backing.h
-@@ -11,6 +11,8 @@ class GPU_GLES2_EXPORT ExternalVkImageBacking final {
+@@ -3,6 +3,8 @@
    // decoder lease. Skia reads on the same VulkanDeviceQueue are ordered ahead
    // of VulkanFenceHelper cleanup.
    bool ohos_has_external_read_semaphore_ = false;
@@ -148,4 +147,4 @@ index 865437c..a14aeb6 100644
 +  void RetireOhosVideoSlotIfIdle();
   public:
  #endif
- };
+ 
