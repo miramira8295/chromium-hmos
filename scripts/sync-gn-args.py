@@ -7,7 +7,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-MANAGED_KEYS = ('use_icf', 'enable_background_mode', 'enable_oop_printing')
+MANAGED_KEYS = ('use_icf', 'enable_oop_printing')
+REMOVED_KEYS = ('enable_background_mode',)
 
 
 def setting(text, name, value):
@@ -18,6 +19,11 @@ def setting(text, name, value):
     if re.search(pattern, text):
         return re.sub(pattern, lambda _: line, text)
     return text.rstrip() + '\n' + line + '\n'
+
+
+def remove_setting(text, name):
+    pattern = rf'(?m)^[ \t]*{re.escape(name)}[ \t]*=.*(?:\n|$)'
+    return re.sub(pattern, '', text)
 
 
 def parse_managed_args(config_text, keys=MANAGED_KEYS):
@@ -52,9 +58,17 @@ def sync_args(src, out, status_dir, config_path=None):
     original = args_path.read_text(encoding='utf-8')
     updated = original
     changed_keys = []
+    removed_keys = []
     for key in MANAGED_KEYS:
         next_text = setting(updated, key, desired[key])
         if next_text != updated:
+            changed_keys.append(key)
+        updated = next_text
+
+    for key in REMOVED_KEYS:
+        next_text = remove_setting(updated, key)
+        if next_text != updated:
+            removed_keys.append(key)
             changed_keys.append(key)
         updated = next_text
 
@@ -68,6 +82,7 @@ def sync_args(src, out, status_dir, config_path=None):
     report = {
         'synced': desired,
         'changed': changed_keys,
+        'removed': removed_keys,
         'gn_gen_ran': gn_gen_ran,
     }
     status_dir.mkdir(parents=True, exist_ok=True)

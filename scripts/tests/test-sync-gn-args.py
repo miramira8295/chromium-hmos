@@ -27,17 +27,17 @@ class SyncGnArgsTest(unittest.TestCase):
         self.config_path = self.root / 'args.plan_kirin_pc.gn'
         self.config_path.write_text(
             'use_icf = true\n'
-            'enable_background_mode = false\n'
             'enable_oop_printing = false\n',
             encoding='utf-8',
         )
 
-    def test_updates_and_appends_while_preserving_runner_args_and_idempotency(self):
+    def test_updates_removes_stale_and_appends_while_preserving_runner_args_and_idempotency(self):
         args_path = self.out_dir / 'args.gn'
         args_path.write_text(
             '# retained runner args\n'
             'target_cpu = "arm64"\n'
             'use_icf = false\n'
+            'enable_background_mode = false\n'
             'v8_builtins_profiling_log_file = "tools/builtins-pgo/profiles/x64.profile"\n',
             encoding='utf-8',
         )
@@ -52,12 +52,12 @@ class SyncGnArgsTest(unittest.TestCase):
             check=True,
         )
         self.assertTrue(report['gn_gen_ran'])
-        self.assertEqual(report['changed'], ['use_icf', 'enable_background_mode', 'enable_oop_printing'])
+        self.assertEqual(report['changed'], ['use_icf', 'enable_oop_printing', 'enable_background_mode'])
+        self.assertEqual(report['removed'], ['enable_background_mode'])
         self.assertEqual(
             report['synced'],
             {
                 'use_icf': 'true',
-                'enable_background_mode': 'false',
                 'enable_oop_printing': 'false',
             },
         )
@@ -68,7 +68,6 @@ class SyncGnArgsTest(unittest.TestCase):
             'target_cpu = "arm64"\n'
             'use_icf = true\n'
             'v8_builtins_profiling_log_file = "tools/builtins-pgo/profiles/x64.profile"\n'
-            'enable_background_mode = false\n'
             'enable_oop_printing = false\n',
         )
 
@@ -80,6 +79,7 @@ class SyncGnArgsTest(unittest.TestCase):
         run_mock.assert_not_called()
         self.assertFalse(second_report['gn_gen_ran'])
         self.assertEqual(second_report['changed'], [])
+        self.assertEqual(second_report['removed'], [])
         self.assertEqual(args_path.stat().st_mtime_ns, before_mtime)
         status_json = json.loads((self.status_dir / 'gn-args-sync.json').read_text(encoding='utf-8'))
         self.assertEqual(status_json, second_report)
@@ -94,7 +94,6 @@ class SyncGnArgsTest(unittest.TestCase):
         self.config_path.write_text(
             'use_icf = true\n'
             'use_icf = false\n'
-            'enable_background_mode = false\n'
             'enable_oop_printing = false\n',
             encoding='utf-8',
         )

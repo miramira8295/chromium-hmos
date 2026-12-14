@@ -64,6 +64,5 @@ root_extra_deps = [
 ]
 enable_compose = true
 enable_speech_service = true
-enable_background_mode = false
 enable_oop_printing = false
 
