@@ -1,12 +1,16 @@
 diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_backing.h b/gpu/command_buffer/service/shared_image/external_vk_image_backing.h
-index bdefc6d1ebb..849312a0101 100644
+index bdefc6d1ebb..9f4012a0101 100644
 --- a/gpu/command_buffer/service/shared_image/external_vk_image_backing.h
 +++ b/gpu/command_buffer/service/shared_image/external_vk_image_backing.h
-@@ -175,6 +175,15 @@ class GPU_GLES2_EXPORT ExternalVkImageBacking final
+@@ -175,6 +175,19 @@ class GPU_GLES2_EXPORT ExternalVkImageBacking final
  #if BUILDFLAG(IS_OHOS) && BUILDFLAG(USE_DAWN)
    void EndOhosDawnAccess(std::vector<ExternalSemaphore> semaphores);
  #endif
 +#if BUILDFLAG(IS_OHOS)
++  static VkSemaphore AcquireOhosSyncFdSemaphore(VkDevice device);
++  static void ReturnOhosSyncFdSemaphore(VkDevice device, VkSemaphore sem);
++  static void ClearOhosSyncFdSemaphorePool(VkDevice device);
++
 + private:
 +  // True only when a non-Skia queue (Dawn or Overlay) recorded read
 +  // semaphores that ~ExternalVkImageBacking must wait on before retiring the
@@ -19,15 +23,99 @@ index bdefc6d1ebb..849312a0101 100644
    // SharedImageBacking implementation.
    SharedImageBackingType GetType() const override;
 diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc b/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
-index 0346b0a..5b1d9f0 100644
+index 0346b0a..8c3a41d 100644
 --- a/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
 +++ b/gpu/command_buffer/service/shared_image/external_vk_image_backing.cc
-@@ -106,17 +106,91 @@ namespace {
+@@ -57,6 +57,8 @@
+ #include "ui/gfx/buffer_types.h"
+ #include "ui/gfx/gpu_fence.h"
+ #if BUILDFLAG(IS_OHOS)
++#include "gpu/vulkan/vulkan_function_pointers.h"
++#include "gpu/vulkan/vulkan_util.h"
+ #include "ui/ozone/platform/ohos/ohos_video_vulkan.h"
+ #endif
+ #include "ui/gl/buildflags.h"
+@@ -106,17 +108,166 @@ namespace {
  
  #if BUILDFLAG(IS_OHOS)
 -void PollOhosVideoCleanup(scoped_refptr<SharedContextState> context,
 -                          VulkanFenceHelper::FenceHandle fence) {
 -  if (context->context_lost())
++class OhosSyncFdSemaphorePool {
++ public:
++  static OhosSyncFdSemaphorePool& Get() {
++    static base::NoDestructor<OhosSyncFdSemaphorePool> instance;
++    return *instance;
++  }
++
++  VkSemaphore Acquire(VkDevice device) {
++    {
++      base::AutoLock lock(lock_);
++      for (auto& [dev, vec] : pooled_) {
++        if (dev == device && !vec.empty()) {
++          VkSemaphore sem = vec.back();
++          vec.pop_back();
++          return sem;
++        }
++      }
++    }
++    return CreateExternalVkSemaphore(
++        device, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT);
++  }
++
++  void Return(VkDevice device, VkSemaphore sem) {
++    if (sem == VK_NULL_HANDLE)
++      return;
++    {
++      base::AutoLock lock(lock_);
++      for (auto& [dev, vec] : pooled_) {
++        if (dev == device) {
++          if (vec.size() < 8) {
++            vec.push_back(sem);
++            return;
++          }
++          break;
++        }
++      }
++      if (pooled_.size() < 4) {
++        bool found = false;
++        for (const auto& [dev, _] : pooled_) {
++          if (dev == device) {
++            found = true;
++            break;
++          }
++        }
++        if (!found) {
++          pooled_.emplace_back(device, std::vector<VkSemaphore>{sem});
++          return;
++        }
++      }
++    }
++    vkDestroySemaphore(device, sem, nullptr);
++  }
++
++  void Clear(VkDevice device) {
++    std::vector<VkSemaphore> to_destroy;
++    {
++      base::AutoLock lock(lock_);
++      for (auto it = pooled_.begin(); it != pooled_.end(); ++it) {
++        if (it->first == device) {
++          to_destroy.swap(it->second);
++          pooled_.erase(it);
++          break;
++        }
++      }
++    }
++    for (VkSemaphore sem : to_destroy)
++      vkDestroySemaphore(device, sem, nullptr);
++  }
++
++ private:
++  base::Lock lock_;
++  std::vector<std::pair<VkDevice, std::vector<VkSemaphore>>> pooled_
++      GUARDED_BY(lock_);
++};
++
 +struct OhosVideoCleanupState {
 +  uintptr_t device_id = 0;
 +  uint32_t pending_retirements = 0;
@@ -120,7 +208,7 @@ index 0346b0a..5b1d9f0 100644
  }
  #endif
  
-@@ -761,30 +835,34 @@ ExternalVkImageBacking::~ExternalVkImageBacking() {
+@@ -761,30 +912,34 @@ ExternalVkImageBacking::~ExternalVkImageBacking() {
  #if BUILDFLAG(IS_OHOS)
    const bool release_decoder_buffer =
        format().PrefersExternalSampler() && image()->native_pixmap();
@@ -168,7 +256,7 @@ index 0346b0a..5b1d9f0 100644
  #endif
      ReturnPendingSemaphoresWithFenceHelper(std::move(semaphores));
    }
-@@ -830,12 +908,7 @@ ExternalVkImageBacking::~ExternalVkImageBacking() {
+@@ -830,12 +985,7 @@ ExternalVkImageBacking::~ExternalVkImageBacking() {
    vk_textures_.clear();
  #if BUILDFLAG(IS_OHOS)
    if (release_decoder_buffer && !context_state_->context_lost()) {
@@ -182,7 +270,7 @@ index 0346b0a..5b1d9f0 100644
    }
  #endif
  
-@@ -1072,5 +1145,7 @@ void ExternalVkImageBacking::AbortOhosOverlayAccess(
+@@ -1072,16 +1222,35 @@ void ExternalVkImageBacking::AbortOhosOverlayAccess(
    // No external read was submitted. Preserve every dependency for the next
    // reader (or destruction), including after a failed sync-file merge.
 +  if (!semaphores.empty())
@@ -190,7 +278,35 @@ index 0346b0a..5b1d9f0 100644
    std::move(semaphores.begin(), semaphores.end(),
              std::back_inserter(read_semaphores_));
  }
-@@ -1096,7 +1171,9 @@ void ExternalVkImageBacking::EndOhosDawnAccess(
+ 
+ void ExternalVkImageBacking::QuarantineOhosVideoAccess() {
+   static base::NoDestructor<OhosVideoQuarantinedLeases> quarantine;
+   {
+     base::AutoLock lock(quarantine->lock);
+     quarantine->pixmaps.push_back(image()->native_pixmap());
+   }
+   // Leave access locked: completion is unknown, so no new reader is safe.
+   context_state_->MarkContextLost();
+ }
++
++// static
++VkSemaphore ExternalVkImageBacking::AcquireOhosSyncFdSemaphore(
++    VkDevice device) {
++  return OhosSyncFdSemaphorePool::Get().Acquire(device);
++}
++
++// static
++void ExternalVkImageBacking::ReturnOhosSyncFdSemaphore(VkDevice device,
++                                                       VkSemaphore sem) {
++  OhosSyncFdSemaphorePool::Get().Return(device, sem);
++}
++
++// static
++void ExternalVkImageBacking::ClearOhosSyncFdSemaphorePool(VkDevice device) {
++  OhosSyncFdSemaphorePool::Get().Clear(device);
++}
+ #endif
+@@ -1096,7 +1265,9 @@ void ExternalVkImageBacking::EndOhosDawnAccess(
    if (!semaphores.empty()) {
      last = std::move(semaphores.back());
      semaphores.pop_back();
@@ -201,83 +317,18 @@ index 0346b0a..5b1d9f0 100644
    std::move(semaphores.begin(), semaphores.end(),
              std::back_inserter(read_semaphores_));
 diff --git a/gpu/command_buffer/service/shared_image/external_vk_image_skia_representation.cc b/gpu/command_buffer/service/shared_image/external_vk_image_skia_representation.cc
-index 1bda5b3c686..6a3f28b0101 100644
+index 1bda5b3c686..b9a1f320101 100644
 --- a/gpu/command_buffer/service/shared_image/external_vk_image_skia_representation.cc
 +++ b/gpu/command_buffer/service/shared_image/external_vk_image_skia_representation.cc
-@@ -13,6 +13,10 @@
+@@ -13,6 +13,7 @@
  #include "base/trace_event/trace_event.h"
  #include "components/viz/common/resources/shared_image_format_utils.h"
  #if BUILDFLAG(IS_OHOS)
-+#include <map>
-+#include "base/no_destructor.h"
-+#include "base/synchronization/lock.h"
 +#include "gpu/command_buffer/common/shared_image_usage.h"
  #include "gpu/command_buffer/service/vulkan_context_provider.h"
  #endif
  #include "gpu/vulkan/vulkan_fence_helper.h"
-@@ -197,7 +201,60 @@ ExternalVkImageSkiaImageRepresentation::BeginReadAccess(
-         skgpu::MutableTextureStates::MakeVulkan(VK_IMAGE_LAYOUT_GENERAL,
-                                                 VK_QUEUE_FAMILY_FOREIGN_EXT));
-   }
- #endif
-   access_mode_ = AccessMode::kRead;
-   return promise_textures;
- }
-+#if BUILDFLAG(IS_OHOS)
-+namespace {
-+class OhosSyncFdSemaphorePool {
-+ public:
-+  static OhosSyncFdSemaphorePool& Get() {
-+    static base::NoDestructor<OhosSyncFdSemaphorePool> instance;
-+    return *instance;
-+  }
-+  VkSemaphore Acquire(VkDevice device) {
-+    {
-+      base::AutoLock lock(lock_);
-+      auto it = pooled_.find(device);
-+      if (it != pooled_.end() && !it->second.empty()) {
-+        VkSemaphore sem = it->second.back();
-+        it->second.pop_back();
-+        return sem;
-+      }
-+    }
-+    return CreateExternalVkSemaphore(
-+        device, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT);
-+  }
-+  void Return(VkDevice device, VkSemaphore sem) {
-+    if (sem == VK_NULL_HANDLE)
-+      return;
-+    {
-+      base::AutoLock lock(lock_);
-+      auto& vec = pooled_[device];
-+      if (vec.size() < 8) {
-+        vec.push_back(sem);
-+        return;
-+      }
-+    }
-+    vkDestroySemaphore(device, sem, nullptr);
-+  }
-+  void Clear(VkDevice device) {
-+    std::vector<VkSemaphore> to_destroy;
-+    {
-+      base::AutoLock lock(lock_);
-+      auto it = pooled_.find(device);
-+      if (it == pooled_.end())
-+        return;
-+      to_destroy.swap(it->second);
-+      pooled_.erase(it);
-+    }
-+    for (VkSemaphore sem : to_destroy)
-+      vkDestroySemaphore(device, sem, nullptr);
-+  }
-+ private:
-+  base::Lock lock_;
-+  std::map<VkDevice, std::vector<VkSemaphore>> pooled_ GUARDED_BY(lock_);
-+};
-+}  // namespace
-+#endif
-@@ -220,21 +277,28 @@ ExternalVkImageSkiaImageRepresentation::BeginAccess(
-   DCHECK(begin_access_semaphores_.empty());
+@@ -220,27 +221,35 @@ ExternalVkImageSkiaImageRepresentation::BeginAccess(
  #if BUILDFLAG(IS_OHOS)
    DCHECK_EQ(ohos_end_access_semaphore_, VK_NULL_HANDLE);
 -  if (format().PrefersExternalSampler() &&
@@ -297,7 +348,8 @@ index 1bda5b3c686..6a3f28b0101 100644
 -    ohos_end_access_semaphore_ = CreateExternalVkSemaphore(
 -        queue->GetVulkanDevice(), VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT);
 +    ohos_end_access_semaphore_ =
-+        OhosSyncFdSemaphorePool::Get().Acquire(queue->GetVulkanDevice());
++        ExternalVkImageBacking::AcquireOhosSyncFdSemaphore(
++            queue->GetVulkanDevice());
      if (ohos_end_access_semaphore_ == VK_NULL_HANDLE)
        return {};
    }
@@ -310,28 +362,39 @@ index 1bda5b3c686..6a3f28b0101 100644
      end_access_semaphore_ =
          backing_impl()->external_semaphore_pool()->GetOrCreateSemaphore();
      if (!end_access_semaphore_) {
-@@ -249,9 +313,9 @@ ExternalVkImageSkiaImageRepresentation::BeginAccess(
-                                    /*is_gl=*/false)) {
+       LOG(ERROR) << "OHOS Skia external signal semaphore unavailable; opaque_fd="
+                  << IsVkOpaqueExternalSemaphoreSupported(
+                         context_state_->vk_context_provider()->GetDeviceQueue());
+       return {};
+     }
+   }
+ #endif
+@@ -249,14 +258,14 @@ ExternalVkImageSkiaImageRepresentation::BeginAccess(
  #if BUILDFLAG(IS_OHOS)
      if (ohos_end_access_semaphore_ != VK_NULL_HANDLE) {
 -      vkDestroySemaphore(
-+      OhosSyncFdSemaphorePool::Get().Return(
++      ExternalVkImageBacking::ReturnOhosSyncFdSemaphore(
            context_state_->vk_context_provider()->GetDeviceQueue()->GetVulkanDevice(),
 -          ohos_end_access_semaphore_, nullptr);
 +          ohos_end_access_semaphore_);
        ohos_end_access_semaphore_ = VK_NULL_HANDLE;
      }
      if (end_access_semaphore_) {
-@@ -286,7 +350,7 @@ ExternalVkImageSkiaImageRepresentation::BeginAccess(
+       backing_impl()->external_semaphore_pool()->ReturnSemaphore(
+           std::move(end_access_semaphore_));
+     }
+     LOG(ERROR) << "OHOS Skia backing access rejected; readonly=" << readonly
+                << " readers=" << backing_impl()->reads_in_progress();
+ #endif
+@@ -286,6 +295,6 @@ ExternalVkImageSkiaImageRepresentation::BeginAccess(
+ #if BUILDFLAG(IS_OHOS)
      if (ohos_end_access_semaphore_ != VK_NULL_HANDLE) {
        end_semaphores->emplace_back(
            GrBackendSemaphores::MakeVk(ohos_end_access_semaphore_));
 -    } else
 +    } else if (!ohos_skip_skia_end_semaphore)
  #endif
-     {
-       end_semaphores->emplace_back(
-@@ -349,6 +413,20 @@ void ExternalVkImageSkiaImageRepresentation::EndAccess(bool readonly) {
+@@ -349,6 +358,20 @@ void ExternalVkImageSkiaImageRepresentation::EndAccess(bool readonly) {
      // fd == -1 is an already-signaled payload, not an export failure.
 -    fence_helper()->EnqueueSemaphoresCleanupForSubmittedWork(
 -        {ohos_end_access_semaphore_});
@@ -342,11 +405,11 @@ index 1bda5b3c686..6a3f28b0101 100644
 +          [](VkDevice dev, VkSemaphore sem, gpu::VulkanDeviceQueue*,
 +             bool is_lost) {
 +            if (is_lost) {
-+              OhosSyncFdSemaphorePool::Get().Clear(dev);
++              ExternalVkImageBacking::ClearOhosSyncFdSemaphorePool(dev);
 +              vkDestroySemaphore(dev, sem, nullptr);
 +              return;
 +            }
-+            OhosSyncFdSemaphorePool::Get().Return(dev, sem);
++            ExternalVkImageBacking::ReturnOhosSyncFdSemaphore(dev, sem);
 +          },
 +          device, retired_sem));
 +    } else {
