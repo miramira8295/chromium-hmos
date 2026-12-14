@@ -125,8 +125,8 @@ index 0346b0a..8c3a41d 100644
 +};
 +
 +OhosVideoCleanupState& GetOhosVideoCleanupState() {
-+  static base::NoDestructor<OhosVideoCleanupState> state;
-+  return *state;
++  static OhosVideoCleanupState state;
++  return state;
 +}
 +
 +void PollOhosVideoCleanup(scoped_refptr<SharedContextState> context) {
