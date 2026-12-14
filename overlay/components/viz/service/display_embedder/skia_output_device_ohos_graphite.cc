@@ -10,10 +10,13 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include <vulkan/vulkan_core.h>
+#include <algorithm>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <memory>
 #include <utility>
+#include "base/command_line.h"
 #include "base/compiler_specific.h"
 #include "base/files/scoped_file.h"
 #include "base/functional/bind.h"
@@ -61,6 +64,9 @@ struct SkiaOutputDeviceOhosGraphite::State {
     wgpu::Texture texture;
     sk_sp<SkSurface> surface;
     uint64_t bytes = 0;
+    bool ever_rendered = false;
+    uint64_t last_presented_frame = 0;
+    VkImageLayout last_layout = VK_IMAGE_LAYOUT_UNDEFINED;
   };
   scoped_refptr<gpu::SharedContextState> context;
   raw_ptr<gpu::MemoryTypeTracker> tracker;
@@ -94,6 +100,13 @@ struct SkiaOutputDeviceOhosGraphite::State {
   wgpu::Texture scratch_texture;
   sk_sp<SkSurface> scratch_surface;
   uint64_t lease = 0;
+  uint32_t current_key = 0;
+  uint32_t buffer_queue_size = 0;
+  bool partial_swap = false;
+  uint64_t frame_number = 0;
+  uint32_t warmup_full_frames = 0;
+  std::deque<gfx::Rect> recent_damages;
+  bool paint_called = false;
   bool submitted = false, logged = false;
   ImportTimeout timeout;
   base::Watchdog watchdog{base::Seconds(2), "OhosGraphiteImport", true,
@@ -117,6 +130,18 @@ struct SkiaOutputDeviceOhosGraphite::State {
     pending_local_bytes = 0;
   }
 
+  void ResetDamageTracking() {
+    warmup_full_frames = buffer_queue_size;
+    recent_damages.clear();
+  }
+  gfx::Rect ComputeNextBufferDamage(const gfx::Rect& bounds) const {
+    if (!partial_swap || warmup_full_frames > 0)
+      return bounds;
+    gfx::Rect damage;
+    for (const auto& rect : recent_damages)
+      damage.Union(rect);
+    return damage;
+  }
   wgpu::Device device() {
     return context->dawn_context_provider()->GetDevice();
   }
@@ -129,6 +154,8 @@ struct SkiaOutputDeviceOhosGraphite::State {
     texture = nullptr;
     memory = nullptr;
     texture_in_access = false;
+    current_key = 0;
+    ResetDamageTracking();
     scratch_surface.reset();
     if (scratch_texture) {
       scratch_texture.Destroy();
@@ -148,6 +175,8 @@ struct SkiaOutputDeviceOhosGraphite::State {
   }
   void AbandonLease() {
     ClearPendingLocal();
+    paint_called = false;
+    current_key = 0;
     if (!lease && !local_lease && !texture)
       return;
     if (texture_in_access && texture && memory) {
@@ -283,10 +312,11 @@ struct SkiaOutputDeviceOhosGraphite::State {
                      p3_capable ||
                          verified.mode == ui::OhosOutputMode::kP3Sdr10);
   }
-  ui::phone_gpu::Result Present(int fd) {
+  ui::phone_gpu::Result Present(int fd,
+                                const ui::phone_gpu::DamageRect* damage = nullptr) {
     if (ui::IsOhosPhoneGpuChild())
       return ui::PresentOhosPhoneGpuBuffer(widget, std::exchange(lease, 0), fd,
-                                           color, color_generation);
+                                           color, color_generation, damage);
     CHECK(local_lease);
     auto surface = ui::AcquireOhosNativeSurfaceForPhoneGpu(widget);
     const bool same =
@@ -296,8 +326,9 @@ struct SkiaOutputDeviceOhosGraphite::State {
       OH_NativeWindow_NativeObjectUnreference(surface->window);
     auto result = ui::phone_gpu::Result::kDropped;
     if (same) {
-      result = local_lease->Present(fd) ? ui::phone_gpu::Result::kPresented
-                                        : ui::phone_gpu::Result::kFailed;
+      result = local_lease->Present(fd, nullptr, damage)
+                   ? ui::phone_gpu::Result::kPresented
+                   : ui::phone_gpu::Result::kFailed;
     } else if (fd >= 0) {
       close(fd);
     }
@@ -375,6 +406,8 @@ SkiaOutputDeviceOhosGraphite::SkiaOutputDeviceOhosGraphite(
     ui::phone_gpu::SharedMessage probe;
     if (s.Probe(s.color, &probe)) {
       s.color_generation = probe.packet.color_generation;
+      if (probe.packet.result >= 2 && probe.packet.result <= 8)
+        s.buffer_queue_size = probe.packet.result;
       auto space = s.color.mode == ui::OhosOutputMode::kHdr10
                        ? gfx::ColorSpace::CreateHDR10()
                        : gfx::ColorSpace::CreateSRGB();
@@ -422,6 +455,8 @@ SkiaOutputDeviceOhosGraphite::SkiaOutputDeviceOhosGraphite(
     if (s.Probe(p3, &probe)) {
       s.color = p3;
       s.color_generation = probe.packet.color_generation;
+      if (probe.packet.result >= 2 && probe.packet.result <= 8)
+        s.buffer_queue_size = probe.packet.result;
       s.info = SkImageInfo::Make(
           probe.packet.width, probe.packet.height, s.color_type(),
           kOpaque_SkAlphaType,
@@ -455,12 +490,17 @@ SkiaOutputDeviceOhosGraphite::SkiaOutputDeviceOhosGraphite(
   capabilities_.ohos_dynamic_output_luminance =
       s.hdr_capable && ui::OhosDynamicOutputLuminance();
   capabilities_.uses_default_gl_framebuffer = false;
-  capabilities_.pending_swap_params.max_pending_swaps = 1;
+  capabilities_.pending_swap_params.max_pending_swaps = 2;
   capabilities_.output_surface_origin = gfx::SurfaceOrigin::kTopLeft;
   capabilities_.orientation_mode = OutputSurface::OrientationMode::kLogic;
-  // Each lease may be a different buffer: request a full redraw, not preserved
-  // damage. Cache only Vulkan imports, never assume previous pixels survive.
-  capabilities_.supports_post_sub_buffer = false;
+  const bool allow_partial =
+      s.buffer_queue_size >= 2 && s.buffer_queue_size <= 4 &&
+      !base::CommandLine::ForCurrentProcess()->HasSwitch(
+          "disable-ohos-partial-swap");
+  s.partial_swap = allow_partial;
+  s.ResetDamageTracking();
+  capabilities_.supports_post_sub_buffer = allow_partial;
+  capabilities_.damage_area_from_skia_output_device = allow_partial;
   capabilities_.supports_target_damage = false;
   capabilities_.sk_color_type_map[SinglePlaneFormat::kRGBA_8888] =
       kRGBA_8888_SkColorType;
@@ -481,6 +521,8 @@ SkiaOutputDeviceOhosGraphite::SkiaOutputDeviceOhosGraphite(
                << " vk_format=" << static_cast<uint32_t>(s.imported_format)
                << " sk_color_type=" << s.color_type()
                << " color_generation=" << s.color_generation
+               << " buffer_queue_size=" << s.buffer_queue_size
+               << " partial_swap=" << s.partial_swap
                << " white_millinits=" << s.color.white_millinits
                << " peak_millinits=" << s.color.peak_millinits;
 }
@@ -539,6 +581,7 @@ SkSurface* SkiaOutputDeviceOhosGraphite::BeginPaint(
     std::vector<GrBackendSemaphore>* semaphores) {
   auto& s = *state_;
   s.AbandonLease();
+  s.paint_called = true;
   s.submitted = false;
   if (s.color.mode == ui::OhosOutputMode::kHdr10 && !s.display_guard.Validate())
     s.ColorFailure("HDR display changed or unavailable");
@@ -579,6 +622,15 @@ SkSurface* SkiaOutputDeviceOhosGraphite::BeginPaint(
       s.ColorFailure("stale output color generation");
     }
   }
+  if (s.partial_swap && message.packet.result >= 2 &&
+      message.packet.result <= 8 &&
+      message.packet.result != s.buffer_queue_size) {
+    s.buffer_queue_size = message.packet.result;
+    if (s.buffer_queue_size > 4)
+      s.warmup_full_frames = 0xFFFFFFFFu;
+    else
+      s.ResetDamageTracking();
+  }
   s.lease = message.packet.lease;
   s.watchdog.Arm();
   base::ScopedClosureRunner disarm(
@@ -596,6 +648,7 @@ SkSurface* SkiaOutputDeviceOhosGraphite::BeginPaint(
     s.Import(message, s.imports[key]);
   }
   s.ClearPendingLocal();
+  s.current_key = key;
   auto& item = s.imports.at(key);
   if (!item.texture) {
     wgpu::TextureDescriptor descriptor;
@@ -611,11 +664,12 @@ SkSurface* SkiaOutputDeviceOhosGraphite::BeginPaint(
   s.texture = item.texture;
   base::ScopedFD acquire(message.TakeFence());
   wgpu::SharedTextureMemoryBeginAccessDescriptor begin;
-  // Full redraw, no reliance on old queue pixels. Dawn initializes safely.
-  begin.initialized = false;
+  const bool preserve = s.partial_swap && item.ever_rendered &&
+                        item.last_layout != VK_IMAGE_LAYOUT_UNDEFINED;
+  begin.initialized = preserve;
   wgpu::SharedTextureMemoryVkImageLayoutBeginState layout;
-  layout.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-  layout.newLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  layout.oldLayout = preserve ? item.last_layout : VK_IMAGE_LAYOUT_UNDEFINED;
+  layout.newLayout = preserve ? item.last_layout : VK_IMAGE_LAYOUT_UNDEFINED;
   begin.nextInChain = &layout;
   wgpu::SharedFence fence;
   uint64_t signaled = 1;
@@ -649,9 +703,26 @@ void SkiaOutputDeviceOhosGraphite::Present(
     BufferPresentedCallback feedback,
     OutputSurfaceFrame frame) {
   auto& s = *state_;
+  const bool was_paint_called = std::exchange(s.paint_called, false);
+  const uint32_t key = std::exchange(s.current_key, 0);
+  const gfx::Size size(s.info.width(), s.info.height());
+  const gfx::Rect bounds(size);
   auto result = ui::phone_gpu::Result::kDropped;
-  if (s.lease) {
+  if (!was_paint_called && !s.lease && s.partial_swap && update_rect &&
+      update_rect->IsEmpty()) {
+    result = ui::phone_gpu::Result::kPresented;
+  } else if (s.lease) {
     CHECK(s.submitted);
+    const gfx::Rect drawn =
+        update_rect ? gfx::IntersectRects(*update_rect, bounds) : bounds;
+    const bool full_frame = !s.partial_swap || !update_rect || drawn == bounds ||
+                            s.warmup_full_frames > 0;
+    auto it = s.imports.find(key);
+    const bool slot_valid =
+        full_frame ||
+        (it != s.imports.end() && it->second.ever_rendered &&
+         (s.frame_number + 1 - it->second.last_presented_frame) <=
+             s.buffer_queue_size);
     // The recording has been submitted. EndAccess releases foreign ownership
     // and exports the GPU completion fence, without a CPU wait or pixel copy.
     wgpu::SharedTextureMemoryVkImageLayoutEndState layout;
@@ -663,6 +734,8 @@ void SkiaOutputDeviceOhosGraphite::Present(
         layout.newLayout != VK_IMAGE_LAYOUT_GENERAL)
       Fail("Dawn release native output");
     s.texture_in_access = false;
+    if (it != s.imports.end())
+      it->second.last_layout = layout.newLayout;
     if (end.fenceCount != end.signaledValueCount)
       Fail("mismatched output completion fence count");
     base::ScopedFD completion;
@@ -680,6 +753,8 @@ void SkiaOutputDeviceOhosGraphite::Present(
         continue;  // Already signaled sync fd.
       if (sync.handle < -1)
         Fail("invalid completion fence");
+      if (!slot_valid)
+        continue;
       if (!completion.is_valid()) {
         completion.reset(HANDLE_EINTR(fcntl(sync.handle, F_DUPFD_CLOEXEC, 0)));
       } else {
@@ -696,14 +771,47 @@ void SkiaOutputDeviceOhosGraphite::Present(
       if (!completion.is_valid())
         Fail("duplicate output completion fence");
     }
-    result = s.Present(completion.release());
-    if (result == ui::phone_gpu::Result::kFailed)
-      Fail("present native output");
-    if (result == ui::phone_gpu::Result::kPresented &&
-        !std::exchange(s.logged, true)) {
-      LOG(WARNING) << "OHOS Graphite: first native frame presented; mode="
-                   << static_cast<uint32_t>(s.color.mode)
-                   << " phone_broker=" << ui::IsOhosPhoneGpuChild();
+    if (!slot_valid) {
+      if (ui::IsOhosPhoneGpuChild()) {
+        ui::DiscardOhosPhoneGpuBuffer(s.widget, std::exchange(s.lease, 0));
+      } else {
+        s.local_lease.reset();
+        s.lease = 0;
+      }
+    } else {
+      ui::phone_gpu::DamageRect damage{};
+      const ui::phone_gpu::DamageRect* damage_ptr = nullptr;
+      if (s.partial_swap && !drawn.IsEmpty() && drawn != bounds) {
+        damage = {static_cast<uint32_t>(drawn.x()),
+                  static_cast<uint32_t>(drawn.y()),
+                  static_cast<uint32_t>(drawn.width()),
+                  static_cast<uint32_t>(drawn.height())};
+        damage_ptr = &damage;
+      }
+      result = s.Present(completion.release(), damage_ptr);
+      if (result == ui::phone_gpu::Result::kFailed)
+        Fail("present native output");
+      if (result == ui::phone_gpu::Result::kPresented) {
+        if (s.partial_swap) {
+          ++s.frame_number;
+          if (it != s.imports.end()) {
+            it->second.ever_rendered = true;
+            it->second.last_presented_frame = s.frame_number;
+          }
+          if (s.warmup_full_frames > 0)
+            --s.warmup_full_frames;
+          s.recent_damages.push_back(full_frame ? bounds : drawn);
+          const size_t max_history =
+              std::max<size_t>(1, s.buffer_queue_size) - 1;
+          while (s.recent_damages.size() > max_history)
+            s.recent_damages.pop_front();
+        }
+        if (!std::exchange(s.logged, true)) {
+          LOG(WARNING) << "OHOS Graphite: first native frame presented; mode="
+                       << static_cast<uint32_t>(s.color.mode)
+                       << " phone_broker=" << ui::IsOhosPhoneGpuChild();
+        }
+      }
     }
   }
   s.current.reset();
@@ -728,13 +836,21 @@ void SkiaOutputDeviceOhosGraphite::Present(
       presentation = gfx::PresentationFeedback(now, interval, 0);
     }
   }
+  const auto swap_result = result == ui::phone_gpu::Result::kPresented
+                               ? gfx::SwapResult::SWAP_ACK
+                               : gfx::SwapResult::SWAP_NAK_RECREATE_BUFFERS;
+  if (result != ui::phone_gpu::Result::kPresented && s.partial_swap)
+    s.ResetDamageTracking();
+  const std::optional<gfx::Rect> next_damage =
+      s.partial_swap
+          ? std::optional<gfx::Rect>(
+                swap_result == gfx::SwapResult::SWAP_ACK
+                    ? s.ComputeNextBufferDamage(bounds)
+                    : bounds)
+          : std::nullopt;
   StartSwapBuffers({});
-  FinishSwapBuffers(gfx::SwapCompletionResult(
-                        result == ui::phone_gpu::Result::kPresented
-                            ? gfx::SwapResult::SWAP_ACK
-                            : gfx::SwapResult::SWAP_NAK_RECREATE_BUFFERS),
-                    gfx::Size(s.info.width(), s.info.height()),
-                    std::move(frame));
+  FinishSwapBuffers(gfx::SwapCompletionResult(swap_result), size,
+                    std::move(frame), next_damage);
   std::move(feedback).Run(presentation);
 }
 void SkiaOutputDeviceOhosGraphite::SetPreferredFrameInterval(

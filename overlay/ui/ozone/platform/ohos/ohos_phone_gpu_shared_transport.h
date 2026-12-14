@@ -14,6 +14,12 @@ namespace ui::phone_gpu {
 inline constexpr uint32_t kSharedMagic = 0x50475335;
 inline constexpr size_t kSharedMaxFds = 8;
 inline constexpr size_t kSharedMaxCachedKeys = 8;
+struct DamageRect {
+  uint32_t x = 0;
+  uint32_t y = 0;
+  uint32_t width = 0;
+  uint32_t height = 0;
+};
 // NativeBuffer format values, checked against the SDK by the allocator.
 inline constexpr uint32_t kSharedImageRgba8888 = 12;
 inline constexpr uint32_t kSharedImageBgra8888 = 20;

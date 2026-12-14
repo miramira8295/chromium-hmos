@@ -50,7 +50,9 @@ class SharedBufferWindowCache {
                     int32_t format,
                     uint64_t usage,
                     uint32_t width,
-                    uint32_t height);
+                    uint32_t height,
+                    uint32_t queue_size = 0);
+  uint32_t QueueSize(void* window) const;
   bool HasColor(void* window, uint32_t seq, const OhosOutputColor& color) const;
   void RecordColor(void* window, uint32_t seq, const OhosOutputColor& color);
   bool IsExported(void* window, uint32_t seq) const;
@@ -67,6 +69,7 @@ class SharedBufferWindowCache {
     uint64_t usage = 0;
     uint32_t width = 0;
     uint32_t height = 0;
+    uint32_t queue_size = 0;
     std::map<uint32_t, OhosOutputColor> colors;
     std::set<uint32_t> exported;
   };
@@ -117,13 +120,17 @@ class SharedBufferLease {
                              uint64_t* out_allocation_bytes);
   // Consumes completion_fd. Flush failure does not return an in-flight buffer
   // to the queue; a disconnected lease is detached instead.
-  bool Present(int completion_fd, bool* disconnected = nullptr);
+  bool Present(int completion_fd,
+               bool* disconnected = nullptr,
+               const DamageRect* damage = nullptr);
   void CancelBeforeDrawing();
   void* window() const { return window_; }
 
  private:
   void* window_ = nullptr;
   void* buffer_ = nullptr;
+  uint32_t width_ = 0;
+  uint32_t height_ = 0;
   bool resolved_ = false;
 };
 }  // namespace ui::phone_gpu

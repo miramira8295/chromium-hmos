@@ -323,6 +323,22 @@ int main() {
     assert(!Session::Valid(f));  // SDR text primary remains independent.
     Finish(s, b);
   }
+  {
+    FakeBackend b;
+    Session s(b);
+    auto f = MakeFrame(75, released, ready);
+    f.video->color.transfer = Transfer::kHlg;
+    assert(!Session::Valid(f));  // 8-bit HLG rejected.
+    f.video->format = Format::kP010;
+    assert(!Session::Valid(f));  // Missing native color space rejected.
+    f.video->color.native_space = 4;  // OH_COLORSPACE_BT2020_HLG_FULL
+    assert(Session::Valid(f));  // HLG allowed without hdr_type metadata.
+    f.video->color.hdr_type = {0};
+    assert(Session::Valid(f));  // HLG with OH_VIDEO_HDR_HLG allowed.
+    f.primary.color.transfer = Transfer::kHlg;
+    assert(!Session::Valid(f));  // SDR text primary remains independent.
+    Finish(s, b);
+  }
   puts(
       "PASS overlay pair ownership, fences, async close, stale callbacks, 500 "
       "allocation reuses and HDR policy");

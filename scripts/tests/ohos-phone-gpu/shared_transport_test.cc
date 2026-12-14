@@ -437,6 +437,35 @@ int main() {
     bad_cb.lease = 14;
     bad_cb.prefix[1] = 1;
     assert(!p::ValidSharedPacket(bad_cb, 0));
+    bad_cb.prefix[1] = 0;
+    bad_cb.result = 9;
+    assert(!p::ValidSharedPacket(bad_cb, 0));
+    bad_cb.result = 3;
+    assert(p::ValidSharedPacket(bad_cb, 0));
+
+    p::SharedPacket pres_damage;
+    pres_damage.operation = p::SharedOp::kPresent;
+    pres_damage.sequence = 15;
+    pres_damage.widget = 42;
+    pres_damage.lease = 15;
+    pres_damage.prefix[0] = 1;
+    pres_damage.prefix[1] = 10;
+    pres_damage.prefix[2] = 20;
+    pres_damage.prefix[3] = 300;
+    pres_damage.prefix[4] = 400;
+    assert(p::ValidSharedPacket(pres_damage, 0));
+    auto bad_pres = pres_damage;
+    bad_pres.prefix[3] = 0;
+    assert(!p::ValidSharedPacket(bad_pres, 0));
+    bad_pres = pres_damage;
+    bad_pres.prefix[1] = 8000;
+    assert(!p::ValidSharedPacket(bad_pres, 0));
+    bad_pres = pres_damage;
+    bad_pres.prefix[5] = 1;
+    assert(!p::ValidSharedPacket(bad_pres, 0));
+    bad_pres = pres_damage;
+    bad_pres.prefix[0] = 2;
+    assert(!p::ValidSharedPacket(bad_pres, 0));
     close(pair_cb[0]);
     close(pair_cb[1]);
   }

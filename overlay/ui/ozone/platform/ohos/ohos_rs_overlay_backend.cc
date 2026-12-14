@@ -329,6 +329,7 @@ struct Slot {
   Api* api = nullptr;
   std::atomic<int> fence{-2};
   bool server_returned = false;
+  std::shared_ptr<WakeRelay> wake;
   std::function<void(int)> callback;
   ~Slot() {
     const int fd = fence.load();
@@ -368,6 +369,7 @@ bool RegisterDispatcher(Api& api, void* remote) {
             record.sequence);
       pthread_mutex_lock(&route_mutex);
       auto range = routes.equal_range(record.sequence);
+      std::vector<std::shared_ptr<WakeRelay>> wakes_to_notify;
       const bool sample = release_samples.fetch_add(1) < 128;
       if (sample)
         BacklogLog("release seq=%{public}u routed=%{public}d", record.sequence,
@@ -396,6 +398,8 @@ bool RegisterDispatcher(Api& api, void* remote) {
             TRACE("release_forward rc=%{public}d fence=%{public}d", rc,
                   slot.fence.load());
             slot.server_returned = rc == 0;
+            if (slot.server_returned && slot.wake)
+              wakes_to_notify.push_back(slot.wake);
             if (sample)
               BacklogLog(
                   "forward seq=%{public}u rc=%{public}d fence=%{public}d "
@@ -407,6 +411,9 @@ bool RegisterDispatcher(Api& api, void* remote) {
         }
       }
       pthread_mutex_unlock(&route_mutex);
+      for (const auto& wake : wakes_to_notify) {
+        wake->Notify();
+      }
     }
   };
   void* listener = api.release_instance();
@@ -460,7 +467,9 @@ class RsBackend final : public Backend {
     if (!handler_ || !render_interface_)
       return false;
     context_token_ = token;
+    wake_relay_ = std::make_shared<WakeRelay>();
     completion_ = std::make_shared<TransactionCompletion>();
+    completion_->wake = wake_relay_;
     OhosRsSret3(&parent_, api_.node_get,
                 reinterpret_cast<uintptr_t>(context_.object) + 40, parent_id,
                 0);
@@ -554,10 +563,13 @@ class RsBackend final : public Backend {
       slot.node = nodes_[i].object;
       slot.context = context_.object;
       slot.api = &api_;
-      slot.callback = [ptr = &slot](int fence) {
+      slot.wake = wake_relay_;
+      slot.callback = [ptr = &slot, wake = wake_relay_](int fence) {
         int expected = -2;
         if (!ptr->fence.compare_exchange_strong(expected, fence) && fence >= 0)
           close(fence);
+        if (wake)
+          wake->Notify();
       };
       pthread_mutex_lock(&route_mutex);
       bool duplicate_route = false;
@@ -768,6 +780,10 @@ class RsBackend final : public Backend {
     Flush();
     destroyed_ = true;
   }
+  void SetWakeCallback(void (*wake)(void*), void* context) override {
+    if (wake_relay_)
+      wake_relay_->Set(wake, context);
+  }
 
  private:
   bool CreateLayer(unsigned i) {
@@ -869,6 +885,7 @@ class RsBackend final : public Backend {
   unsigned video_cleanup_ = 0;
   std::chrono::steady_clock::time_point last_backlog_log_{};
   uint64_t last_submission_ = 0;
+  std::shared_ptr<WakeRelay> wake_relay_;
   std::shared_ptr<TransactionCompletion> completion_;
   std::vector<std::unique_ptr<Slot>> slots_;
 };

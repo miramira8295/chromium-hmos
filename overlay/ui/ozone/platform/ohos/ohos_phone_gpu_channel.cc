@@ -396,8 +396,17 @@ void ReceiveFrames(std::shared_ptr<Connection> connection) {
           if (surface && surface->window)
             OH_NativeWindow_NativeObjectUnreference(surface->window);
           bool disconnected = false;
+          phone_gpu::DamageRect damage{};
+          const phone_gpu::DamageRect* damage_ptr = nullptr;
+          if (p.prefix[0] == 1 &&
+              uint64_t{p.prefix[1]} + p.prefix[3] <= it->second.packet.width &&
+              uint64_t{p.prefix[2]} + p.prefix[4] <= it->second.packet.height) {
+            damage = {p.prefix[1], p.prefix[2], p.prefix[3], p.prefix[4]};
+            damage_ptr = &damage;
+          }
           if (current &&
-              it->second.buffer->Present(request.TakeFence(), &disconnected)) {
+              it->second.buffer->Present(request.TakeFence(), &disconnected,
+                                         damage_ptr)) {
             reply.result =
                 static_cast<uint32_t>(phone_gpu::Result::kPresented);
             if (!connection->presented.exchange(true)) {
@@ -439,8 +448,12 @@ void ReceiveFrames(std::shared_ptr<Connection> connection) {
         }
       } else if (p.operation == Op::kHdrDisplayQuery) {
         uint64_t display_id = 0;
-        const bool supported = OhosSingleDisplaySupportsHdr10(
-            &display_id, /*log_details=*/!hdr_display_reported);
+        const bool hlg = p.prefix[0] != 0;
+        const bool supported =
+            hlg ? OhosSingleDisplaySupportsHlg(&display_id,
+                                             /*log_details=*/!hdr_display_reported)
+                : OhosSingleDisplaySupportsHdr10(
+                      &display_id, /*log_details=*/!hdr_display_reported);
         hdr_display_reported = true;
         reply.operation = Op::kHdrDisplayState;
         reply.display_id = display_id;
@@ -741,12 +754,13 @@ bool AllocateOhosPhoneGpuImage(uint32_t width,
   }
   return valid;
 }
-bool QueryOhosPhoneHdrDisplay(uint64_t* display_id) {
+bool QueryOhosPhoneHdrDisplay(uint64_t* display_id, bool hlg) {
   if (!IsOhosPhoneGpuChild())
     return false;
   phone_gpu::SharedMessage request, response;
   request.packet.operation = phone_gpu::SharedOp::kHdrDisplayQuery;
   request.packet.widget = 1;  // Connection-scoped; not a surface request.
+  request.packet.prefix[0] = hlg ? 1u : 0u;
   if (!ExchangeShared(&request, &response) ||
       response.packet.operation != phone_gpu::SharedOp::kHdrDisplayState ||
       response.packet.result !=
@@ -848,11 +862,13 @@ bool AcquireOhosPhoneGpuBuffer(phone_gpu::Frame frame,
          (response->packet.operation == phone_gpu::SharedOp::kBuffer ||
           response->packet.operation == phone_gpu::SharedOp::kCachedBuffer);
 }
-phone_gpu::Result PresentOhosPhoneGpuBuffer(uint64_t widget,
-                                            uint64_t lease,
-                                            int completion_fd,
-                                            const OhosOutputColor& color,
-                                            uint64_t color_generation) {
+phone_gpu::Result PresentOhosPhoneGpuBuffer(
+    uint64_t widget,
+    uint64_t lease,
+    int completion_fd,
+    const OhosOutputColor& color,
+    uint64_t color_generation,
+    const phone_gpu::DamageRect* damage) {
   if (completion_fd < -1)
     return phone_gpu::Result::kFailed;
   phone_gpu::SharedMessage request, response;
@@ -861,6 +877,15 @@ phone_gpu::Result PresentOhosPhoneGpuBuffer(uint64_t widget,
   request.packet.color_generation = color_generation;
   request.packet.widget = widget;
   request.packet.lease = lease;
+  if (damage && damage->width > 0 && damage->height > 0 &&
+      uint64_t{damage->x} + damage->width <= 8192 &&
+      uint64_t{damage->y} + damage->height <= 8192) {
+    request.packet.prefix[0] = 1;
+    request.packet.prefix[1] = damage->x;
+    request.packet.prefix[2] = damage->y;
+    request.packet.prefix[3] = damage->width;
+    request.packet.prefix[4] = damage->height;
+  }
   // -1 means already complete (successful Vulkan SYNC_FD export).
   if (completion_fd >= 0) {
     request.packet.has_fence = 1;

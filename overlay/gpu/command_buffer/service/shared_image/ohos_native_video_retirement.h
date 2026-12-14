@@ -14,6 +14,7 @@
 #include "base/files/file_descriptor_watcher_posix.h"
 #include "base/files/scoped_file.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/logging.h"
 #include "base/message_loop/message_pump_type.h"
 #include "base/no_destructor.h"
@@ -50,13 +51,19 @@ inline void Quarantine(scoped_refptr<gfx::NativePixmap> pixmap,
 inline void RetireWithDeadline(scoped_refptr<gfx::NativePixmap> pixmap,
                                scoped_refptr<SharedContextState> context,
                                gfx::GpuFenceHandle fence,
-                               base::TimeTicks deadline) {
-  if (fence.is_null())
+                               base::TimeTicks deadline,
+                               base::OnceClosure on_completed = {}) {
+  if (fence.is_null()) {
+    if (on_completed && (!context || !context->context_lost()))
+      std::move(on_completed).Run();
     return;
+  }
   pollfd descriptor{fence.Peek(), POLLIN, 0};
   const int result = HANDLE_EINTR(poll(&descriptor, 1, 0));
   if (result > 0 && (descriptor.revents & POLLIN) &&
       !(descriptor.revents & (POLLERR | POLLNVAL | POLLHUP))) {
+    if (on_completed && (!context || !context->context_lost()))
+      std::move(on_completed).Run();
     TRACE_EVENT_INSTANT("gpu", "OhosNativeVideoLeaseCompleted");
     return;
   }
@@ -71,7 +78,7 @@ inline void RetireWithDeadline(scoped_refptr<gfx::NativePixmap> pixmap,
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE,
       base::BindOnce(&RetireWithDeadline, std::move(pixmap), std::move(context),
-                     std::move(fence), deadline),
+                     std::move(fence), deadline, std::move(on_completed)),
       base::Milliseconds(4));
 }
 
@@ -94,12 +101,14 @@ class PendingFenceWatch {
                     scoped_refptr<SharedContextState> context,
                     gfx::GpuFenceHandle fence,
                     scoped_refptr<base::SingleThreadTaskRunner> gpu_runner,
-                    base::TimeDelta timeout)
+                    base::TimeDelta timeout,
+                    base::OnceClosure on_completed = {})
       : pixmap_(std::move(pixmap)),
         context_(std::move(context)),
         fence_(std::move(fence)),
         gpu_runner_(std::move(gpu_runner)),
-        timeout_(timeout) {}
+        timeout_(timeout),
+        on_completed_(std::move(on_completed)) {}
 
   void Start() {
     pollfd descriptor{fence_.Peek(), POLLIN, 0};
@@ -148,14 +157,18 @@ class PendingFenceWatch {
         FROM_HERE,
         base::BindOnce(
             [](scoped_refptr<gfx::NativePixmap> pixmap,
-               scoped_refptr<SharedContextState> context, bool ok) {
+               scoped_refptr<SharedContextState> context,
+               base::OnceClosure on_completed, bool ok) {
               if (ok && (!context || !context->context_lost())) {
+                if (on_completed)
+                  std::move(on_completed).Run();
                 TRACE_EVENT_INSTANT("gpu", "OhosNativeVideoLeaseCompleted");
                 return;
               }
               Quarantine(std::move(pixmap), std::move(context));
             },
-            std::move(pixmap_), std::move(context_), completed));
+            std::move(pixmap_), std::move(context_),
+            std::move(on_completed_), completed));
     delete this;
   }
 
@@ -164,6 +177,7 @@ class PendingFenceWatch {
   gfx::GpuFenceHandle fence_;
   scoped_refptr<base::SingleThreadTaskRunner> gpu_runner_;
   base::TimeDelta timeout_;
+  base::OnceClosure on_completed_;
   std::unique_ptr<base::FileDescriptorWatcher::Controller> watch_;
   base::OneShotTimer timer_;
   bool finished_ = false;
@@ -174,13 +188,19 @@ class PendingFenceWatch {
 // on the GPU main thread or polling with timers.
 inline void Retire(scoped_refptr<gfx::NativePixmap> pixmap,
                    scoped_refptr<SharedContextState> context,
-                   gfx::GpuFenceHandle fence) {
-  if (fence.is_null())
+                   gfx::GpuFenceHandle fence,
+                   base::OnceClosure on_completed = {}) {
+  if (fence.is_null()) {
+    if (on_completed && (!context || !context->context_lost()))
+      std::move(on_completed).Run();
     return;
+  }
   pollfd descriptor{fence.Peek(), POLLIN, 0};
   const int result = HANDLE_EINTR(poll(&descriptor, 1, 0));
   if (result > 0 && (descriptor.revents & POLLIN) &&
       !(descriptor.revents & (POLLERR | POLLNVAL | POLLHUP))) {
+    if (on_completed && (!context || !context->context_lost()))
+      std::move(on_completed).Run();
     TRACE_EVENT_INSTANT("gpu", "OhosNativeVideoLeaseCompleted");
     return;
   }
@@ -194,12 +214,14 @@ inline void Retire(scoped_refptr<gfx::NativePixmap> pixmap,
   auto io_runner = GetRetireIoTaskRunner();
   if (!io_runner) {
     RetireWithDeadline(std::move(pixmap), std::move(context), std::move(fence),
-                       base::TimeTicks::Now() + base::Seconds(10));
+                       base::TimeTicks::Now() + base::Seconds(10),
+                       std::move(on_completed));
     return;
   }
   auto* watch = new PendingFenceWatch(
       std::move(pixmap), std::move(context), std::move(fence),
-      base::SingleThreadTaskRunner::GetCurrentDefault(), base::Seconds(10));
+      base::SingleThreadTaskRunner::GetCurrentDefault(), base::Seconds(10),
+      std::move(on_completed));
   io_runner->PostTask(FROM_HERE, base::BindOnce(&PendingFenceWatch::Start,
                                                 base::Unretained(watch)));
 }
@@ -221,6 +243,26 @@ inline bool Merge(base::ScopedFD& merged, int fd) {
     HANDLE_EINTR(fcntl(data.fence, F_SETFD, FD_CLOEXEC));
   merged.reset(data.fence);
   return merged.is_valid();
+}
+
+inline void RetireMerged(scoped_refptr<gfx::NativePixmap> pixmap,
+                         scoped_refptr<SharedContextState> context,
+                         std::vector<gfx::GpuFenceHandle> fences,
+                         base::OnceClosure on_completed = {}) {
+  base::ScopedFD merged;
+  for (const auto& fence : fences) {
+    if (fence.is_null())
+      continue;
+    if (!Merge(merged, fence.Peek())) {
+      Quarantine(std::move(pixmap), std::move(context));
+      return;
+    }
+  }
+  gfx::GpuFenceHandle handle;
+  if (merged.is_valid())
+    handle.Adopt(std::move(merged));
+  Retire(std::move(pixmap), std::move(context), std::move(handle),
+         std::move(on_completed));
 }
 
 }  // namespace ohos_native_video
