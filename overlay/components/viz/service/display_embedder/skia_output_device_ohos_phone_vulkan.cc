@@ -191,9 +191,9 @@ struct SkiaOutputDeviceOhosPhoneVulkan::State {
           last_present_time = now;
           return 0;
         }
-        if (dt < interval * 1.35) {
+        if (dt < interval * 1.25) {
           ++consecutive_fast_frames;
-          if (consecutive_fast_frames >= 3) {
+          if (consecutive_fast_frames >= 4) {
             active_stride = 1;
             last_target_vsync = base::TimeTicks();
           }
@@ -206,7 +206,7 @@ struct SkiaOutputDeviceOhosPhoneVulkan::State {
           ++dt_count;
       }
       last_present_time = now;
-      if (consecutive_fast_frames >= 3 || dt_count < 7)
+      if (consecutive_fast_frames >= 4 || dt_count < 7)
         return 0;
 
       std::array<base::TimeDelta, 9> sorted = dt_ring;
@@ -216,24 +216,33 @@ struct SkiaOutputDeviceOhosPhoneVulkan::State {
       const double ratio = med_dt.InMicrosecondsF() / interval.InMicrosecondsF();
       const int stride = static_cast<int>(std::lround(ratio));
       const double expected_us = stride * interval.InMicrosecondsF();
-      const double tol_us = 0.45 * interval.InMicrosecondsF();
-      if (stride < 2 || stride > 5 || std::abs(ratio - stride) > 0.40 ||
-          std::abs(sorted[mid - 1].InMicrosecondsF() - expected_us) > tol_us ||
-          std::abs(sorted[mid + 1].InMicrosecondsF() - expected_us) > tol_us) {
-        active_stride = 1;
-        last_target_vsync = base::TimeTicks();
-        return 0;
-      }
-      if (active_stride != stride) {
+      const bool can_enter =
+          stride >= 2 && stride <= 5 && std::abs(ratio - stride) <= 0.35 &&
+          std::abs(sorted[mid - 1].InMicrosecondsF() - expected_us) <=
+              0.55 * interval.InMicrosecondsF() &&
+          std::abs(sorted[mid + 1].InMicrosecondsF() - expected_us) <=
+              0.55 * interval.InMicrosecondsF();
+      const bool transition = active_stride == 1
+                                  ? can_enter
+                                  : std::abs(ratio - active_stride) > 0.45;
+      if (transition) {
+        if (!can_enter) {
+          active_stride = 1;
+          last_target_vsync = base::TimeTicks();
+          return 0;
+        }
         active_stride = stride;
         last_target_vsync = base::TimeTicks();
         if (logged_transitions < 4) {
           ++logged_transitions;
           LOG(WARNING) << "OHOS phone Vulkan: sub-refresh frame pacing active "
                           "stride="
-                       << stride << " vsync_ms=" << interval.InMillisecondsF()
+                       << active_stride
+                       << " vsync_ms=" << interval.InMillisecondsF()
                        << " med_dt_ms=" << med_dt.InMillisecondsF();
         }
+      } else if (active_stride == 1) {
+        return 0;
       }
       // OhosVSyncProvider adds +2 ms BeginFrame phase offset; subtract it back
       // to recover RenderService's hardware VSync phase.
@@ -247,14 +256,14 @@ struct SkiaOutputDeviceOhosPhoneVulkan::State {
       const base::TimeTicks ideal_target =
           high_refresh ? (next_vsync + interval * 2) : (next_vsync + interval);
       const base::TimeTicks max_target =
-          high_refresh ? (next_vsync + interval * 3) : (next_vsync + interval * 2);
+          high_refresh ? (next_vsync + interval * 4) : (next_vsync + interval * 2);
 
       base::TimeTicks target;
       if (last_target_vsync.is_null()) {
         target = ideal_target;
       } else {
         const base::TimeTicks raw_target =
-            last_target_vsync + interval * stride;
+            last_target_vsync + interval * active_stride;
         const int64_t ticks = std::llround(
             (raw_target - raw_vsync).InMicrosecondsF() /
             interval.InMicrosecondsF());
