@@ -493,11 +493,15 @@ SkiaOutputDeviceOhosGraphite::SkiaOutputDeviceOhosGraphite(
   capabilities_.pending_swap_params.max_pending_swaps = 2;
   capabilities_.output_surface_origin = gfx::SurfaceOrigin::kTopLeft;
   capabilities_.orientation_mode = OutputSurface::OrientationMode::kLogic;
+  // Partial swap on imported HEBC OH_NativeBuffer swapchain slots triggers
+  // Maleoon hvgr CQ Fault 0x52 -> GPU reset (~300 ms stall) and GPUEXCEPTION
+  // (reproduced even on non-video partial-damage/scroll pages since c9b25bd0).
+  // Default to full-frame swap; keep opt-in switch for driver testing.
   const bool allow_partial =
       s.buffer_queue_size >= 2 &&
       s.buffer_queue_size <= ui::phone_gpu::kSharedMaxCachedKeys &&
-      !base::CommandLine::ForCurrentProcess()->HasSwitch(
-          "disable-ohos-partial-swap");
+      base::CommandLine::ForCurrentProcess()->HasSwitch(
+          "enable-ohos-partial-swap");
   s.partial_swap = allow_partial;
   s.ResetDamageTracking();
   capabilities_.supports_post_sub_buffer = allow_partial;
