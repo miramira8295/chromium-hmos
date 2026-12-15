@@ -303,10 +303,11 @@ else
     elif [[ "${CHROMIUM_MAJOR:-157}" == 159 ]]; then
       apply_incremental_patch "${repo_root}/patches/ohos-device-trust-159.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-perf-wave1b2-159.patch"
-      # ohos-perf-video-smooth-159.patch stacks over ohos-perf-wave2b-5-159.patch,
-      # and ohos-perf-video-slot-reuse-159.patch stacks on top of both in
-      # external_vk_image_backing.cc. Back up affected files to preserve mtimes
-      # when unchanged, retire top layers before checking wave2b-5, then reapply.
+      # ohos-perf-video-smooth-159.patch stacks over ohos-perf-wave2b-5-159.patch
+      # in external_vk_image_backing.cc. Back up affected files to preserve mtimes
+      # when unchanged, retire the top layer before checking wave2b-5, then reapply.
+      # ohos-perf-video-slot-reuse-159.patch is retired from history (if still
+      # present on a retained ECS disk) and not reapplied.
       stacked_159_backup=$(mktemp -d)
       trap 'rm -rf "${stacked_159_backup:-}"' EXIT
       while IFS= read -r f; do
@@ -315,8 +316,7 @@ else
           cp -p "${src}/${f}" "${stacked_159_backup}/${f}"
         fi
       done < <(awk '/^diff --git / {sub(/^b\//, "", $4); print $4}' \
-        "${repo_root}/patches/ohos-perf-video-smooth-159.patch" \
-        "${repo_root}/patches/ohos-perf-video-slot-reuse-159.patch" | sort -u)
+        "${repo_root}/patches/ohos-perf-video-smooth-159.patch" | sort -u)
       retire_incremental_patch "${repo_root}/patches/ohos-perf-video-slot-reuse-159.patch"
       retire_incremental_patch "${repo_root}/patches/ohos-perf-video-smooth-159.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-perf-wave2b-5-159.patch"
@@ -329,7 +329,6 @@ else
       apply_incremental_patch "${repo_root}/patches/ohos-perf-wave4-dawn-159.patch" \
         "${src}/third_party/dawn"
       apply_incremental_patch "${repo_root}/patches/ohos-perf-video-smooth-159.patch"
-      apply_incremental_patch "${repo_root}/patches/ohos-perf-video-slot-reuse-159.patch"
       while IFS= read -r -d '' saved_file; do
         rel_file="${saved_file#"${stacked_159_backup}/"}"
         if cmp -s "${saved_file}" "${src}/${rel_file}"; then

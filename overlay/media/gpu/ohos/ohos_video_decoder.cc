@@ -79,7 +79,6 @@ namespace {
 constexpr int kMaxDecodeRequests = 4;
 constexpr size_t kMaxSurfaceFramesInFlight = 4;
 constexpr size_t kMaxDeepQueueSurfaceFramesInFlight = 6;
-constexpr size_t kMaxBrowserSharedImageSlots = 16;
 
 BASE_FEATURE(kOhosZeroCopyVideo,
              "OhosZeroCopyVideo",
@@ -141,34 +140,12 @@ class OhosVideoLeaseMonitor {
              bool graphite,
              scoped_refptr<VideoFrame> frame,
              base::OnceCallback<void(scoped_refptr<VideoFrame>)> ready) {
-    const uint64_t id = next_id_.fetch_add(1, std::memory_order_relaxed);
     thread_.task_runner()->PostTask(
         FROM_HERE,
         base::BindOnce(&OhosVideoLeaseMonitor::StartWatch,
-                       base::Unretained(this), id, std::move(receiver),
+                       base::Unretained(this), std::move(receiver),
                        std::move(lease), overlay_token, graphite,
                        std::move(frame), std::move(ready)));
-  }
-
-  uint64_t OpenSlot(base::ScopedFD receiver,
-                    scoped_refptr<gfx::NativePixmap> initial_lease) {
-    const uint64_t id = next_id_.fetch_add(1, std::memory_order_relaxed);
-    thread_.task_runner()->PostTask(
-        FROM_HERE,
-        base::BindOnce(&OhosVideoLeaseMonitor::StartSlotWatch,
-                       base::Unretained(this), id, std::move(receiver),
-                       std::move(initial_lease)));
-    return id;
-  }
-
-  void AttachSlotLease(uint64_t slot_id,
-                       scoped_refptr<gfx::NativePixmap> lease) {
-    if (!slot_id)
-      return;
-    thread_.task_runner()->PostTask(
-        FROM_HERE,
-        base::BindOnce(&OhosVideoLeaseMonitor::AttachSlotLeaseOnThread,
-                       base::Unretained(this), slot_id, std::move(lease)));
   }
 
  private:
@@ -179,8 +156,6 @@ class OhosVideoLeaseMonitor {
     scoped_refptr<gfx::NativePixmap> lease;
     uint64_t overlay_token = 0;
     bool waiting_metadata = false;
-    bool persistent_slot = false;
-    uint32_t pending_retire_signals = 0;
     ui::OhosVideoGraphiteMetadata metadata{};
     size_t metadata_bytes = 0;
     scoped_refptr<VideoFrame> frame;
@@ -198,8 +173,7 @@ class OhosVideoLeaseMonitor {
   }
   ~OhosVideoLeaseMonitor() = default;
 
-  void StartWatch(uint64_t id,
-                  base::ScopedFD receiver,
+  void StartWatch(base::ScopedFD receiver,
                   scoped_refptr<gfx::NativePixmap> lease,
                   uint64_t overlay_token,
                   bool graphite,
@@ -219,6 +193,7 @@ class OhosVideoLeaseMonitor {
     if (flags >= 0 && !(flags & O_NONBLOCK)) {
       fcntl(receiver.get(), F_SETFL, flags | O_NONBLOCK);
     }
+    const uint64_t id = next_id_++;
     auto entry = std::make_unique<Entry>();
     entry->receiver = std::move(receiver);
     entry->lease = std::move(lease);
@@ -245,48 +220,6 @@ class OhosVideoLeaseMonitor {
     }
     // Drain immediately in case metadata or EOF is already queued.
     OnReadable(id);
-  }
-
-  void StartSlotWatch(uint64_t id,
-                      base::ScopedFD receiver,
-                      scoped_refptr<gfx::NativePixmap> initial_lease) {
-    if (!receiver.is_valid()) {
-      return;
-    }
-    const int flags = fcntl(receiver.get(), F_GETFL, 0);
-    if (flags >= 0 && !(flags & O_NONBLOCK)) {
-      fcntl(receiver.get(), F_SETFL, flags | O_NONBLOCK);
-    }
-    auto entry = std::make_unique<Entry>();
-    entry->receiver = std::move(receiver);
-    entry->lease = std::move(initial_lease);
-    entry->persistent_slot = true;
-    const int fd = entry->receiver.get();
-    auto* entry_ptr = entry.get();
-    entries_.emplace(id, std::move(entry));
-    entry_ptr->watcher = base::FileDescriptorWatcher::WatchReadable(
-        fd, base::BindRepeating(&OhosVideoLeaseMonitor::OnReadable,
-                                base::Unretained(this), id));
-    if (!entry_ptr->watcher) {
-      PLOG(WARNING) << "OHOS video slot watcher setup failed; releasing lease";
-      FinishEntry(id);
-      return;
-    }
-    OnReadable(id);
-  }
-
-  void AttachSlotLeaseOnThread(uint64_t slot_id,
-                               scoped_refptr<gfx::NativePixmap> lease) {
-    auto it = entries_.find(slot_id);
-    if (it == entries_.end()) {
-      return;
-    }
-    auto& entry = it->second;
-    if (entry->pending_retire_signals > 0) {
-      --entry->pending_retire_signals;
-      return;
-    }
-    entry->lease = std::move(lease);
   }
 
   void OnMetadataTimeout(uint64_t id) {
@@ -362,32 +295,6 @@ class OhosVideoLeaseMonitor {
         return;
       }
 
-      if (entry->persistent_slot) {
-        char signals[64];
-        const ssize_t count = HANDLE_EINTR(recv(
-            entry->receiver.get(), signals, sizeof(signals), MSG_DONTWAIT));
-        if (count > 0) {
-          for (ssize_t i = 0; i < count; ++i) {
-            if (entry->lease) {
-              entry->lease.reset();
-            } else {
-              ++entry->pending_retire_signals;
-            }
-          }
-          continue;
-        }
-        if (count == 0) {
-          FinishEntry(id);
-          return;
-        }
-        if (errno == EAGAIN || errno == EWOULDBLOCK) {
-          return;
-        }
-        PLOG(WARNING) << "OHOS video slot lease socket failed; releasing lease";
-        FinishEntry(id);
-        return;
-      }
-
       char discarded[64];
       const ssize_t count = HANDLE_EINTR(recv(
           entry->receiver.get(), discarded, sizeof(discarded), MSG_DONTWAIT));
@@ -431,7 +338,7 @@ class OhosVideoLeaseMonitor {
   }
 
   base::Thread thread_;
-  std::atomic<uint64_t> next_id_{1};
+  uint64_t next_id_ = 1;
   std::map<uint64_t, std::unique_ptr<Entry>> entries_;
 };
 
@@ -481,15 +388,6 @@ OhosVideoDecoder::PendingDecode::PendingDecode(PendingDecode&&) = default;
 OhosVideoDecoder::PendingDecode& OhosVideoDecoder::PendingDecode::operator=(
     PendingDecode&&) = default;
 OhosVideoDecoder::PendingDecode::~PendingDecode() = default;
-
-OhosVideoDecoder::BrowserSharedImageSlot::BrowserSharedImageSlot() =
-    default;
-OhosVideoDecoder::BrowserSharedImageSlot::BrowserSharedImageSlot(
-    BrowserSharedImageSlot&&) = default;
-OhosVideoDecoder::BrowserSharedImageSlot&
-OhosVideoDecoder::BrowserSharedImageSlot::operator=(BrowserSharedImageSlot&&) =
-    default;
-OhosVideoDecoder::BrowserSharedImageSlot::~BrowserSharedImageSlot() = default;
 
 void OhosVideoDecoder::CodecDeleter::operator()(OH_AVCodec* codec) const {
   OH_VideoDecoder_Destroy(codec);
@@ -676,7 +574,6 @@ void OhosVideoDecoder::OnBrowserGpuInitialized(
     std::move(init_cb).Run(DecoderStatus::Codes::kAborted);
     return;
   }
-  ClearBrowserSlotCache();
   browser_sii_ = std::move(sii);
   allow_webgpu_native_video_ =
       !workarounds.disable_webgpu_shared_images &&
@@ -890,7 +787,6 @@ void OhosVideoDecoder::OnStreamChanged(uint32_t generation,
     return;
   }
   output_layout_.reset();
-  ClearBrowserSlotCache();
   if (frame_converter_) {
     gpu_task_runner_->PostTask(
         FROM_HERE, base::BindOnce(&OhosVideoFrameConverter::Reset,
@@ -1141,7 +1037,6 @@ void OhosVideoDecoder::DestroyCodec() {
   // Invalidate before destroying so that callbacks already posted by this
   // codec are ignored even if a new codec reuses their indices.
   AdvanceGeneration();
-  ClearBrowserSlotCache();
   surface_visibility_observer_.reset();
   surface_resume_.Stop();
   surface_resume_pending_ = false;
@@ -1966,46 +1861,6 @@ bool OhosVideoDecoder::TryProcessSurfaceFrame(uint32_t generation) {
   return true;
 }
 
-void OhosVideoDecoder::ClearBrowserSlotCache() {
-  if (browser_slot_cache_.empty())
-    return;
-  for (auto& [seq, slot] : browser_slot_cache_) {
-    if (slot.alive)
-      slot.alive->store(false, std::memory_order_release);
-    slot.image.reset();
-  }
-  browser_slot_cache_.clear();
-  browser_slot_lru_ = 0;
-  browser_slot_hits_ = 0;
-  browser_slot_misses_ = 0;
-  if (browser_sii_ && !browser_sii_->IsLost())
-    browser_sii_->VerifyFlush();
-}
-
-void OhosVideoDecoder::EvictBrowserSlot(uint32_t seq_num) {
-  auto it = browser_slot_cache_.find(seq_num);
-  if (it == browser_slot_cache_.end())
-    return;
-  if (it->second.alive)
-    it->second.alive->store(false, std::memory_order_release);
-  it->second.image.reset();
-  browser_slot_cache_.erase(it);
-  if (browser_sii_ && !browser_sii_->IsLost())
-    browser_sii_->VerifyFlush();
-}
-
-void OhosVideoDecoder::EvictLruBrowserSlotIfFull() {
-  while (browser_slot_cache_.size() >= kMaxBrowserSharedImageSlots) {
-    auto victim = browser_slot_cache_.begin();
-    for (auto it = browser_slot_cache_.begin(); it != browser_slot_cache_.end();
-         ++it) {
-      if (it->second.last_used_seq < victim->second.last_used_seq)
-        victim = it;
-    }
-    EvictBrowserSlot(victim->first);
-  }
-}
-
 void OhosVideoDecoder::ConvertBrowserFrame(
     uint32_t generation,
     scoped_refptr<gfx::NativePixmap> pixmap,
@@ -2020,8 +1875,18 @@ void OhosVideoDecoder::ConvertBrowserFrame(
     OnSurfaceFrameConverted(generation, nullptr);
     return;
   }
-  if (!browser_sii_ || browser_sii_->IsLost()) {
-    ClearBrowserSlotCache();
+  int endpoints[2];
+  if (!browser_sii_ || browser_sii_->IsLost() ||
+      socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, endpoints)) {
+    OnSurfaceFrameConverted(generation, nullptr);
+    return;
+  }
+  base::ScopedFD receiver(endpoints[0]), sender(endpoints[1]);
+  auto handle = [&] {
+    TRACE_EVENT0("media", "OhosVideoDecoder::ExportBrowserNativePixmap");
+    return ui::ExportOhosVideoNativePixmap(*pixmap, std::move(sender));
+  }();
+  if (handle.ohos_buffer_prefix.empty()) {
     OnSurfaceFrameConverted(generation, nullptr);
     return;
   }
@@ -2031,6 +1896,7 @@ void OhosVideoDecoder::ConvertBrowserFrame(
       allow_video_overlay_
           ? ui::RegisterOhosVideoOverlay(pixmap, surface_overlay_sdr_pristine_)
           : 0;
+  handle.ohos_overlay_token = overlay_token;
   auto pixel_format = SharedImageFormatToVideoPixelFormat([&] {
     auto format = pixmap->GetSharedImageFormat();
     format.ClearPrefersExternalSampler();
@@ -2043,208 +1909,10 @@ void OhosVideoDecoder::ConvertBrowserFrame(
     usage |= gpu::SHARED_IMAGE_USAGE_SCANOUT;
   if (allow_webgpu_native_video_)
     usage |= gpu::SHARED_IMAGE_USAGE_WEBGPU_READ;
-  const auto slot_format = pixmap->GetSharedImageFormat();
-  const auto slot_size = pixmap->GetBufferSize();
-  const gpu::SharedImageInfo info(slot_format, slot_size, output.color_space,
+  const gpu::SharedImageInfo info(pixmap->GetSharedImageFormat(),
+                                  pixmap->GetBufferSize(), output.color_space,
                                   kTopLeft_GrSurfaceOrigin, kOpaque_SkAlphaType,
                                   usage, "OhosPhoneVideo");
-  const bool graphite = browser_sii_->GetCapabilities()
-                            .supports_ohos_graphite_video_native_buffers;
-  const std::optional<uint32_t> seq_num =
-      ui::GetOhosVideoNativePixmapId(*pixmap);
-  static const bool slot_reuse_disabled =
-      base::CommandLine::ForCurrentProcess()->HasSwitch(
-          "disable-ohos-video-slot-reuse");
-  const bool can_reuse_slot =
-      !slot_reuse_disabled && !graphite && !overlay_token &&
-      !allow_webgpu_native_video_ && seq_num.has_value() && *seq_num != 0;
-
-  auto wrap_and_init_frame = [&](const scoped_refptr<gpu::ClientSharedImage>& image,
-                                 const gpu::SyncToken& ready,
-                                 VideoFrame::ReleaseMailboxCB release_cb) {
-    auto frame = VideoFrame::WrapSharedImage(
-        *pixel_format, image, ready, std::move(release_cb), output.visible_rect,
-        output.natural_size, output.timestamp);
-    if (frame) {
-      frame->set_color_space(output.color_space);
-      frame->set_hdr_metadata(output.hdr_metadata);
-      frame->metadata().power_efficient = true;
-      frame->metadata().read_lock_fences_enabled = !graphite;
-    }
-    return frame;
-  };
-
-  if (can_reuse_slot) {
-    auto make_slot_release_cb =
-        [](scoped_refptr<gpu::SharedImageInterface> sii,
-           scoped_refptr<gpu::ClientSharedImage> image,
-           std::shared_ptr<std::atomic<bool>> slot_alive) {
-          return base::BindOnce(
-              [](scoped_refptr<gpu::SharedImageInterface> sii,
-                 scoped_refptr<gpu::ClientSharedImage> image,
-                 std::shared_ptr<std::atomic<bool>> slot_alive,
-                 const gpu::SyncToken& token) {
-                TRACE_EVENT0("media",
-                             "OhosVideoDecoder::ReleaseBrowserSharedImage");
-                if (slot_alive->load(std::memory_order_acquire) &&
-                    !sii->IsLost()) {
-                  const gpu::SyncToken retired =
-                      image->BackingWasExternallyUpdated(token);
-                  image->UpdateDestructionSyncToken(retired);
-                } else {
-                  image->UpdateDestructionSyncToken(token);
-                }
-                image.reset();
-                {
-                  TRACE_EVENT0("media",
-                               "OhosVideoDecoder::VerifyBrowserReleaseFlush");
-                  sii->VerifyFlush();
-                }
-              },
-              std::move(sii), std::move(image), std::move(slot_alive));
-        };
-
-    auto cached = browser_slot_cache_.find(*seq_num);
-    if (cached != browser_slot_cache_.end() &&
-        (cached->second.format != slot_format ||
-         cached->second.coded_size != slot_size ||
-         cached->second.color_space != output.color_space ||
-         cached->second.usage != usage)) {
-      EvictBrowserSlot(*seq_num);
-      cached = browser_slot_cache_.end();
-    }
-
-    if (cached != browser_slot_cache_.end()) {
-      auto& slot = cached->second;
-      auto image = slot.image;
-      auto slot_alive = slot.alive;
-      const uint64_t lease_slot_id = slot.lease_slot_id;
-      slot.last_used_seq = ++browser_slot_lru_;
-      gpu::SyncToken ready = slot.creation_sync_token;
-      if (!fence.is_null()) {
-        TRACE_EVENT0("media", "OhosVideoDecoder::AttachBrowserAcquireFence");
-        ready = image->BackingWasExternallyUpdated(
-            std::make_unique<gfx::GpuFence>(std::move(fence)));
-        browser_sii_->VerifySyncToken(ready);
-      }
-      auto frame = wrap_and_init_frame(
-          image, ready, make_slot_release_cb(browser_sii_, image, slot_alive));
-      if (!frame) {
-        EvictBrowserSlot(*seq_num);
-        task_runner_->PostTask(
-            FROM_HERE,
-            base::BindOnce(&OhosVideoDecoder::OnSurfaceFrameConverted,
-                           weak_factory_.GetWeakPtr(), generation, nullptr));
-        return;
-      }
-      if (++browser_slot_hits_ == 1) {
-        LOG(WARNING) << "OHOS phone video: ClientSharedImage slot reuse active "
-                        "seq="
-                     << *seq_num
-                     << " size=" << pixmap->GetBufferSize().ToString()
-                     << " prior_misses=" << browser_slot_misses_;
-      }
-      OhosVideoLeaseMonitor::Get().AttachSlotLease(lease_slot_id,
-                                                   std::move(pixmap));
-      task_runner_->PostTask(
-          FROM_HERE,
-          base::BindOnce(&OhosVideoDecoder::OnSurfaceFrameConverted,
-                         weak_factory_.GetWeakPtr(), generation,
-                         std::move(frame)));
-      return;
-    }
-
-    int endpoints[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, endpoints)) {
-      OnSurfaceFrameConverted(generation, nullptr);
-      return;
-    }
-    base::ScopedFD receiver(endpoints[0]), sender(endpoints[1]);
-    auto handle = [&] {
-      TRACE_EVENT0("media", "OhosVideoDecoder::ExportBrowserNativePixmap");
-      return ui::ExportOhosVideoNativePixmap(*pixmap, std::move(sender));
-    }();
-    if (handle.ohos_buffer_prefix.empty()) {
-      OnSurfaceFrameConverted(generation, nullptr);
-      return;
-    }
-    ++browser_slot_misses_;
-    auto image = [&] {
-      TRACE_EVENT0("media", "OhosVideoDecoder::CreateBrowserSharedImage");
-      return browser_sii_->CreateSharedImage(
-          info, gfx::GpuMemoryBufferHandle(std::move(handle)));
-    }();
-    if (!image) {
-      WaitBrowserFrameLease(generation, std::move(receiver), std::move(pixmap),
-                            nullptr, 0);
-      return;
-    }
-    gpu::SyncToken creation_token = image->creation_sync_token();
-    {
-      TRACE_EVENT0("media", "OhosVideoDecoder::VerifyBrowserReadyToken");
-      browser_sii_->VerifySyncToken(creation_token);
-    }
-    gpu::SyncToken ready = creation_token;
-    if (!fence.is_null()) {
-      TRACE_EVENT0("media", "OhosVideoDecoder::AttachBrowserAcquireFence");
-      ready = image->BackingWasExternallyUpdated(
-          std::make_unique<gfx::GpuFence>(std::move(fence)));
-      browser_sii_->VerifySyncToken(ready);
-    }
-    auto slot_alive = std::make_shared<std::atomic<bool>>(true);
-    auto frame = wrap_and_init_frame(
-        image, ready, make_slot_release_cb(browser_sii_, image, slot_alive));
-    if (!frame) {
-      slot_alive->store(false, std::memory_order_release);
-      image->UpdateDestructionSyncToken(ready);
-      image.reset();
-      browser_sii_->VerifyFlush();
-      WaitBrowserFrameLease(generation, std::move(receiver), std::move(pixmap),
-                            nullptr, 0);
-      return;
-    }
-    EvictLruBrowserSlotIfFull();
-    const uint64_t lease_slot_id = OhosVideoLeaseMonitor::Get().OpenSlot(
-        std::move(receiver), std::move(pixmap));
-    BrowserSharedImageSlot slot;
-    slot.seq_num = *seq_num;
-    slot.format = slot_format;
-    slot.coded_size = slot_size;
-    slot.color_space = output.color_space;
-    slot.usage = usage;
-    slot.image = std::move(image);
-    slot.creation_sync_token = creation_token;
-    slot.lease_slot_id = lease_slot_id;
-    slot.last_used_seq = ++browser_slot_lru_;
-    slot.alive = std::move(slot_alive);
-    browser_slot_cache_.emplace(*seq_num, std::move(slot));
-    task_runner_->PostTask(
-        FROM_HERE,
-        base::BindOnce(&OhosVideoDecoder::OnSurfaceFrameConverted,
-                       weak_factory_.GetWeakPtr(), generation,
-                       std::move(frame)));
-    return;
-  }
-
-  int endpoints[2];
-  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, endpoints)) {
-    if (overlay_token)
-      ui::UnregisterOhosVideoOverlay(overlay_token);
-    OnSurfaceFrameConverted(generation, nullptr);
-    return;
-  }
-  base::ScopedFD receiver(endpoints[0]), sender(endpoints[1]);
-  auto handle = [&] {
-    TRACE_EVENT0("media", "OhosVideoDecoder::ExportBrowserNativePixmap");
-    return ui::ExportOhosVideoNativePixmap(*pixmap, std::move(sender));
-  }();
-  if (handle.ohos_buffer_prefix.empty()) {
-    if (overlay_token)
-      ui::UnregisterOhosVideoOverlay(overlay_token);
-    OnSurfaceFrameConverted(generation, nullptr);
-    return;
-  }
-  handle.ohos_overlay_token = overlay_token;
   auto image = [&] {
     TRACE_EVENT0("media", "OhosVideoDecoder::CreateBrowserSharedImage");
     return browser_sii_->CreateSharedImage(
@@ -2266,8 +1934,8 @@ void OhosVideoDecoder::ConvertBrowserFrame(
     TRACE_EVENT0("media", "OhosVideoDecoder::VerifyBrowserReadyToken");
     browser_sii_->VerifySyncToken(ready);
   }
-  auto frame = wrap_and_init_frame(
-      image, ready,
+  auto frame = VideoFrame::WrapSharedImage(
+      *pixel_format, image, ready,
       base::BindOnce(
           [](scoped_refptr<gpu::SharedImageInterface> sii,
              scoped_refptr<gpu::ClientSharedImage> image,
@@ -2280,7 +1948,27 @@ void OhosVideoDecoder::ConvertBrowserFrame(
               sii->VerifyFlush();
             }
           },
-          browser_sii_, image));
+          browser_sii_, image),
+      output.visible_rect, output.natural_size, output.timestamp);
+  if (frame) {
+    frame->set_color_space(output.color_space);
+    frame->set_hdr_metadata(output.hdr_metadata);
+    frame->metadata().power_efficient = true;
+    // TransferableResource derives overlay eligibility from the SharedImage's
+    // SCANOUT usage. VideoFrameMetadata no longer carries allow_overlay.
+    // Graphite native reads retain the imported pixmap until the exported
+    // Dawn completion fence signals (ohos_native_video::Retire).
+    // WaitBrowserFrameLease consequently cannot return the decoder buffer
+    // until both the SharedImage references and those GPU reads are gone.
+    // Use ordinary resource-return sync tokens here: additionally requiring
+    // Viz's recording-finished callback can strand the small decoder queue
+    // when HDR fullscreen adds an intermediate render pass. The native fence
+    // remains authoritative even after Viz returns the resource.
+    frame->metadata().read_lock_fences_enabled =
+        !browser_sii_->GetCapabilities()
+             .supports_ohos_graphite_video_native_buffers;
+    // WEBGPU_READ on the SharedImage carries import eligibility in 157.
+  }
   WaitBrowserFrameLease(generation, std::move(receiver), std::move(pixmap),
                         std::move(frame), overlay_token);
 }
