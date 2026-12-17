@@ -1,0 +1,118 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index aa2835f..041c646 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -1160,6 +1160,7 @@ external_v8_defines = [
+   "V8_TARGET_OS_MACOS",
+   "V8_TARGET_OS_WIN",
+   "V8_TARGET_OS_CHROMEOS",
++  "V8_TARGET_OS_OHOS",
+   "V8_TARGET_ARCH_ARM64",
+   "V8_TARGET_ARCH_PPC64",
+   "V8_TARGET_ARCH_MIPS64",
+@@ -1256,8 +1257,11 @@ if (target_os == "android") {
+ } else if (target_os == "ohos") {
+   # HarmonyOS is a musl-based Linux target. Without an explicit target OS,
+   # v8config.h defines an empty V8_TARGET_OS_LINUX that breaks #if checks.
++  # Also expose V8_TARGET_OS_OHOS consistently to both host snapshot tools
++  # (e.g. mksnapshot) and target binaries for 39-bit ARM64 VA sandbox sizing.
+   enabled_external_v8_defines += [ "V8_HAVE_TARGET_OS" ]
+   enabled_external_v8_defines += [ "V8_TARGET_OS_LINUX" ]
++  enabled_external_v8_defines += [ "V8_TARGET_OS_OHOS" ]
+ }
+ 
+ # Some V8_TARGET_ARCH_ defines that affect Api constants (see usages of
+diff --git a/include/v8-internal.h b/include/v8-internal.h
+index 643bece..ea20798 100644
+--- a/include/v8-internal.h
++++ b/include/v8-internal.h
+@@ -223,10 +223,11 @@ using SandboxedPointer_t = Address;
+ // virtual address space for userspace. As such, limit the sandbox to 128GB (a
+ // quarter of the total available address space).
+ constexpr size_t kSandboxSizeLog2 = 37;  // 128 GB
+-#elif defined(V8_TARGET_ARCH_ARM64) && defined(V8_TARGET_OS_CHROMEOS)
+-// On ARM64 ChromeOS, kernel config is 39 bits of virtual address space for
+-// userspace, limit the sandbox to 128GB (a quarter of the total available
+-// address space).
++#elif defined(V8_TARGET_ARCH_ARM64) && \
++    (defined(V8_TARGET_OS_CHROMEOS) || defined(V8_TARGET_OS_OHOS))
++// On ARM64 ChromeOS and HarmonyOS, kernel config is 39 bits of virtual address
++// space for userspace; limit the sandbox to 128GB (a quarter of the total
++// available address space).
+ constexpr size_t kSandboxSizeLog2 = 37;  // 128 GB
+ #elif defined(V8_TARGET_OS_IOS)
+ // On iOS, we only get 64 GB of usable virtual address space even with the
+@@ -311,8 +312,10 @@ static_assert(kMaxSafeBufferSizeForSandbox <= kSandboxGuardRegionSize,
+ #if defined(V8_TARGET_OS_ANDROID)
+ // On Android, we often won't have sufficient virtual address space available.
+ constexpr size_t kAdditionalTrailingGuardRegionSize = 0;
+-#elif defined(V8_TARGET_ARCH_ARM64) && defined(V8_TARGET_OS_CHROMEOS)
+-// On ARM64 ChromeOS, kernel configs 39 bits of virtual address space.
++#elif defined(V8_TARGET_ARCH_ARM64) && \
++    (defined(V8_TARGET_OS_CHROMEOS) || defined(V8_TARGET_OS_OHOS))
++// On ARM64 ChromeOS and HarmonyOS, kernel configs 39 bits of virtual address
++// space.
+ constexpr size_t kAdditionalTrailingGuardRegionSize = 0;
+ #elif defined(V8_TARGET_ARCH_LOONG64)
+ // Some hardwares like 2K3000 does not have sufficient virtual address space
+diff --git a/include/v8config.h b/include/v8config.h
+index 3063b20..375b965 100644
+--- a/include/v8config.h
++++ b/include/v8config.h
+@@ -196,6 +196,7 @@ path. Add it with -I<path> to the command line
+ //  V8_TARGET_OS_MACOS
+ //  V8_TARGET_OS_WIN
+ //  V8_TARGET_OS_CHROMEOS
++//  V8_TARGET_OS_OHOS
+ //
+ // If not set explicitly, these fall back to corresponding V8_OS_ values.
+ 
+@@ -209,7 +210,8 @@ path. Add it with -I<path> to the command line
+   && !defined(V8_TARGET_OS_LINUX) \
+   && !defined(V8_TARGET_OS_MACOS) \
+   && !defined(V8_TARGET_OS_WIN) \
+-  && !defined(V8_TARGET_OS_CHROMEOS)
++  && !defined(V8_TARGET_OS_CHROMEOS) \
++  && !defined(V8_TARGET_OS_OHOS)
+ #  error No known target OS defined.
+ # endif
+ 
+@@ -222,7 +224,8 @@ path. Add it with -I<path> to the command line
+   || defined(V8_TARGET_OS_LINUX) \
+   || defined(V8_TARGET_OS_MACOS) \
+   || defined(V8_TARGET_OS_WIN) \
+-  || defined(V8_TARGET_OS_CHROMEOS)
++  || defined(V8_TARGET_OS_CHROMEOS) \
++  || defined(V8_TARGET_OS_OHOS)
+ #  error A target OS is defined but V8_HAVE_TARGET_OS is unset.
+ # endif
+ 
+@@ -255,6 +258,10 @@ path. Add it with -I<path> to the command line
+ # define V8_TARGET_OS_WIN
+ #endif
+ 
++#ifdef __OHOS__
++# define V8_TARGET_OS_OHOS
++#endif
++
+ #endif  // V8_HAVE_TARGET_OS
+ 
+ #if defined(V8_TARGET_OS_ANDROID)
+diff --git a/src/sandbox/sandbox.cc b/src/sandbox/sandbox.cc
+index 79034e7..fe4ef32 100644
+--- a/src/sandbox/sandbox.cc
++++ b/src/sandbox/sandbox.cc
+@@ -285,9 +285,10 @@ static Address DetermineAddressSpaceLimit() {
+   // configuration and there seems to be no easy way to retrieve the actual
+   // number of virtual address bits from the CPU in userspace.
+   hardware_virtual_address_bits = 40;
+-#elif defined(V8_TARGET_ARCH_ARM64) && defined(V8_TARGET_OS_CHROMEOS)
+-  // On Arm64 ChromeOS kernel is configured to have a 40-bit virtual address
+-  // space (39 bits for userspace and kernel each).
++#elif defined(V8_TARGET_ARCH_ARM64) && \
++    (defined(V8_TARGET_OS_CHROMEOS) || defined(V8_TARGET_OS_OHOS))
++  // On Arm64 ChromeOS and HarmonyOS kernel is configured to have a 40-bit
++  // virtual address space (39 bits for userspace and kernel each).
+   hardware_virtual_address_bits = 40;
+ #elif defined(V8_TARGET_OS_IOS)
+   // On iOS, we only get 64 GB of userspace virtual address space even with the

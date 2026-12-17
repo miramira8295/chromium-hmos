@@ -303,6 +303,9 @@ else
     elif [[ "${CHROMIUM_MAJOR:-157}" == 159 ]]; then
       apply_incremental_patch "${repo_root}/patches/ohos-device-trust-159.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-perf-wave1b2-159.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-v8-sandbox-39bit-159.patch" \
+        "${src}/v8"
+      apply_incremental_patch "${repo_root}/patches/ohos-v8-sandbox-diagnostics-159.patch"
       # ohos-perf-video-smooth-159.patch stacks over ohos-perf-wave2b-5-159.patch
       # in external_vk_image_backing.cc. Back up affected files to preserve mtimes
       # when unchanged, retire the top layer before checking wave2b-5, then reapply.
