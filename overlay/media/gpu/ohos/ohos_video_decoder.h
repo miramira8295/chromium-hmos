@@ -275,6 +275,7 @@ class MEDIA_GPU_EXPORT OhosVideoDecoder final : public VideoDecoder {
 
   bool surface_enabled_ = false;
   bool surface_overlay_sdr_pristine_ = false;
+  bool probe_native_buffer_color_space_ = true;
   class SurfaceVisibilityObserver;
   std::unique_ptr<SurfaceVisibilityObserver> surface_visibility_observer_;
   scoped_refptr<OhosVideoSurface> surface_;

@@ -29,6 +29,12 @@ timeout 15s "$gpu_tmp/brightness-test"
 timeout 15s "$gpu_tmp/color-policy-test"
 
 "${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror \
+  -I "$gpu_repo/overlay" \
+  "$gpu_repo/scripts/tests/ohos-phone-gpu/vsync_rate_policy_test.cc" \
+  -o "$gpu_tmp/vsync-rate-policy-test"
+timeout 15s "$gpu_tmp/vsync-rate-policy-test"
+
+"${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror \
   -I "$gpu_repo/overlay" -I "$gpu_repo/scripts/tests/ohos-phone-gpu/stubs" \
   "$gpu_repo/scripts/tests/ohos-phone-gpu/color_space_test.cc" \
   -o "$gpu_tmp/color-space-test"

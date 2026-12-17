@@ -494,6 +494,7 @@ void OhosVideoDecoder::Initialize(const VideoDecoderConfig& config,
   output_cb_ = output_cb;
   waiting_cb_ = waiting_cb;
   output_layout_.reset();
+  probe_native_buffer_color_space_ = true;
   surface_frame_count_ = 0;
   buffer_frame_logged_ = false;
   cdm_context_ = config.is_encrypted() ? cdm_context : nullptr;
@@ -787,6 +788,7 @@ void OhosVideoDecoder::OnStreamChanged(uint32_t generation,
     return;
   }
   output_layout_.reset();
+  probe_native_buffer_color_space_ = true;
   if (frame_converter_) {
     gpu_task_runner_->PostTask(
         FROM_HERE, base::BindOnce(&OhosVideoFrameConverter::Reset,
@@ -961,6 +963,7 @@ DecoderStatus OhosVideoDecoder::CreateCodec() {
                 base::NumberToString(static_cast<int>(result))};
   }
   if (surface_enabled_) {
+    probe_native_buffer_color_space_ = true;
     surface_overlay_sdr_pristine_ =
         !config_.color_space_info().ToGfxColorSpace().IsHDR() &&
         config_.hdr_metadata().IsEmpty();
@@ -1061,6 +1064,7 @@ void OhosVideoDecoder::DestroyCodec() {
   relay_.reset();
   surface_.reset();
   output_layout_.reset();
+  probe_native_buffer_color_space_ = true;
   last_reported_fps_.reset();
   last_output_pts_us_.reset();
   recent_frame_intervals_us_.clear();
@@ -1813,7 +1817,8 @@ bool OhosVideoDecoder::TryProcessSurfaceFrame(uint32_t generation) {
   // in-flight decrement only after returning the buffer to the native queue.
   // The lease also runs if conversion is cancelled before GPU import.
   auto pixmap = ui::CreateOhosVideoNativePixmap(
-      buffer, &output.color_space, std::move(release));
+      buffer, &output.color_space, std::move(release),
+      &probe_native_buffer_color_space_);
   if (!pixmap) {
     EnterErrorState("unsupported decoder NativeBuffer");
     return false;
@@ -1893,7 +1898,7 @@ void OhosVideoDecoder::ConvertBrowserFrame(
   surface_overlay_sdr_pristine_ &=
       !output.color_space.IsHDR() && output.hdr_metadata.IsEmpty();
   const uint64_t overlay_token =
-      allow_video_overlay_
+      allow_video_overlay_ && probe_native_buffer_color_space_
           ? ui::RegisterOhosVideoOverlay(pixmap, surface_overlay_sdr_pristine_)
           : 0;
   handle.ohos_overlay_token = overlay_token;

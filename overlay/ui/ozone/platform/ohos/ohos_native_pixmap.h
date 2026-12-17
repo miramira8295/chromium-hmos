@@ -82,10 +82,14 @@ scoped_refptr<gfx::NativePixmap> ImportOhosOffscreenPixmap(
 // The returned pixmap is GPU-only; only its SharedImage mailbox is exported.
 // If the decoder supplies a known buffer color space, replace *color_space;
 // otherwise preserve the caller's stream color space. Call before GPU import.
+// When `probe_buffer_color_space` is non-null, a non-zero return from
+// OH_NativeBuffer_GetColorSpace clears `*probe_buffer_color_space` so callers
+// can skip redundant queries on subsequent frames of the same decoder stream.
 scoped_refptr<gfx::NativePixmap> CreateOhosVideoNativePixmap(
     void* window_buffer,
     gfx::ColorSpace* color_space,
-    base::OnceClosure release);
+    base::OnceClosure release,
+    bool* probe_buffer_color_space = nullptr);
 
 // Browser decoder only. Unregister after the GPU lease endpoint reaches EOF;
 // a presenter can then keep the original decoder lease alive independently.

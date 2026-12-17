@@ -191,12 +191,10 @@ bool OhosVSyncProvider::IsHWClock() const {
 void OhosVSyncProvider::SetPreferredFrameInterval(base::TimeDelta interval) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   // Viz supplies an interval chosen for content cadence within 24..120 Hz.
-  // Round fractional video cadences (e.g. 23.976 / 59.94) for the native integer API.
+  // Snap continuous cadence estimates to discrete LTPO tiers to prevent jitter.
   preferred_frame_rate_ =
       interval.is_positive()
-          ? static_cast<int32_t>(std::lround(std::clamp(
-                1.0 / interval.InSecondsF(), static_cast<double>(kMinFrameRate),
-                static_cast<double>(kMaxFrameRate))))
+          ? QuantizeOhosVSyncRateHz(1.0 / interval.InSecondsF())
           : kMaxFrameRate;
   {
     base::AutoLock lock(lock_);
@@ -210,15 +208,20 @@ void OhosVSyncProvider::ApplyFrameRate(int32_t expected) {
   const int32_t min_rate =
       expected ? (legacy_min_frame_rate_ ? kLegacyMinFrameRate : kMinFrameRate)
                : 0;
-  const int32_t target_rate =
+  const int32_t requested_rate =
       expected ? std::clamp(expected, min_rate, kMaxFrameRate) : 0;
-  if (!native_vsync_ || rate_control_failed_ ||
-      target_rate == applied_frame_rate_) {
+  if (!native_vsync_ || rate_control_failed_) {
     return;
   }
   const base::TimeTicks now = base::TimeTicks::Now();
   if (!last_transient_failure_.is_null() &&
       now - last_transient_failure_ < kTransientFailureRetryAfter) {
+    return;
+  }
+  const int32_t target_rate = rate_stabilizer_.ResolveTarget(
+      requested_rate, applied_frame_rate_,
+      now.since_origin().InMicroseconds());
+  if (target_rate == applied_frame_rate_) {
     return;
   }
   OH_NativeVSync_ExpectedRateRange range = {

@@ -14,6 +14,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "ui/gfx/vsync_provider.h"
+#include "ui/ozone/platform/ohos/ohos_vsync_rate_policy.h"
 
 struct OH_NativeVSync;
 
@@ -75,6 +76,7 @@ class OhosVSyncProvider final : public gfx::VSyncProvider {
   // NativeVSync callback posts idle work back here, never mutating policy.
   int32_t preferred_frame_rate_ = 120;
   int32_t applied_frame_rate_ = -1;
+  OhosVSyncRateStabilizer rate_stabilizer_;
   bool legacy_min_frame_rate_ = false;
   bool rate_control_failed_ = false;
   // When a request last failed for a reason other than a rejected range --

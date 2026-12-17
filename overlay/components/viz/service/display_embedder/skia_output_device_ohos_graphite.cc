@@ -28,6 +28,7 @@
 #include "gpu/command_buffer/service/graphite_shared_context.h"
 #include "gpu/command_buffer/service/memory_tracking.h"
 #include "gpu/command_buffer/service/shared_context_state.h"
+#include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkSurface.h"
 #include "third_party/skia/include/gpu/graphite/BackendTexture.h"
 #include "third_party/skia/include/gpu/graphite/Context.h"
@@ -72,7 +73,7 @@ struct SkiaOutputDeviceOhosGraphite::State {
   raw_ptr<gpu::MemoryTypeTracker> tracker;
   uint64_t widget = 0;
   ui::OhosOutputColor color;
-  bool hdr_capable = false, p3_capable = false;
+  bool hdr_capable = false, p3_capable = false, p3_suppressed = false;
   ui::OhosHdrDisplayGuard display_guard;
   uint64_t color_generation = 0;
   wgpu::TextureFormat imported_format = wgpu::TextureFormat::Undefined;
@@ -542,44 +543,77 @@ SkiaOutputDeviceOhosGraphite::~SkiaOutputDeviceOhosGraphite() {
 bool SkiaOutputDeviceOhosGraphite::Reshape(const ReshapeParams& params) {
   auto& s = *state_;
   s.AbandonLease();
-  if (params.ohos_output_color && *params.ohos_output_color != s.color) {
-    const auto color = *params.ohos_output_color;
-    if (!ui::ValidOhosOutputColor(color))
-      s.ColorFailure("output brightness contract changed");
-    if (color.mode != s.color.mode) {
-      if (!ui::CanSwitchOhosPhoneOutputColor(s.color, color, s.hdr_capable,
-                                             s.p3_capable))
-        s.ColorFailure("unsupported output mode change");
-      // Retire imported images before the browser cleans HDR-tagged buffers.
-      // This happens on SDR/HDR content transitions, never per ordinary frame.
-      s.Clear();
-      ui::phone_gpu::SharedMessage probe;
-      if (!s.Probe(color, &probe))
-        s.ColorFailure("content output color probe");
-      s.Cancel(probe.packet.lease);
-      s.color_generation = probe.packet.color_generation;
-      s.logged = false;  // Log the first presented frame of the new mode.
-      LOG(WARNING) << "OHOS Graphite: content output mode="
-                   << static_cast<uint32_t>(color.mode)
-                   << " color_generation=" << s.color_generation;
+  SkImageInfo target_info = params.image_info;
+  if (params.ohos_output_color) {
+    auto color = *params.ohos_output_color;
+    if (color.mode == ui::OhosOutputMode::kP3Sdr10 && s.p3_suppressed) {
+      color = {ui::OhosOutputMode::kSdr10};
+      target_info = params.image_info.makeColorSpace(SkColorSpace::MakeSRGB());
     }
-    s.color = color;
-    LOG(WARNING) << "OHOS Graphite: output luminance updated white_millinits="
-                 << color.white_millinits
-                 << " peak_millinits=" << color.peak_millinits;
+    if (color != s.color) {
+      if (!ui::ValidOhosOutputColor(color))
+        s.ColorFailure("output brightness contract changed");
+      if (color.mode != s.color.mode) {
+        if (!ui::CanSwitchOhosPhoneOutputColor(s.color, color, s.hdr_capable,
+                                               s.p3_capable))
+          s.ColorFailure("unsupported output mode change");
+        // Retire imported images before the browser cleans HDR-tagged buffers.
+        // This happens on SDR/HDR content transitions, never per ordinary frame.
+        s.Clear();
+        ui::phone_gpu::SharedMessage probe;
+        if (!s.Probe(color, &probe)) {
+          const bool recoverable_p3_decline =
+              color.mode == ui::OhosOutputMode::kP3Sdr10 &&
+              (!ui::IsOhosPhoneGpuChild() ||
+               (probe.packet.operation == ui::phone_gpu::SharedOp::kUnavailable &&
+                probe.packet.result ==
+                    static_cast<uint32_t>(ui::phone_gpu::Result::kDropped)));
+          if (recoverable_p3_decline) {
+            s.p3_capable = false;
+            s.p3_suppressed = true;
+            color = {ui::OhosOutputMode::kSdr10};
+            target_info =
+                params.image_info.makeColorSpace(SkColorSpace::MakeSRGB());
+            LOG(WARNING) << "OHOS Graphite: P3 output probe declined; staying on "
+                            "10-bit sRGB without GPU restart";
+            if (s.color.mode != ui::OhosOutputMode::kSdr10) {
+              ui::phone_gpu::SharedMessage fallback_probe;
+              if (!s.Probe(color, &fallback_probe))
+                s.ColorFailure("fallback sRGB10 color probe");
+              s.Cancel(fallback_probe.packet.lease);
+              s.color_generation = fallback_probe.packet.color_generation;
+              s.logged = false;
+            }
+          } else {
+            s.ColorFailure("content output color probe");
+          }
+        } else {
+          s.Cancel(probe.packet.lease);
+          s.color_generation = probe.packet.color_generation;
+          s.logged = false;  // Log the first presented frame of the new mode.
+          LOG(WARNING) << "OHOS Graphite: content output mode="
+                       << static_cast<uint32_t>(color.mode)
+                       << " color_generation=" << s.color_generation;
+        }
+      }
+      s.color = color;
+      LOG(WARNING) << "OHOS Graphite: output luminance updated white_millinits="
+                   << color.white_millinits
+                   << " peak_millinits=" << color.peak_millinits;
+    }
   }
   if ((s.color.mode == ui::OhosOutputMode::kP3Sdr10 &&
        params.color_space != gfx::ColorSpace::CreateDisplayP3D65()) ||
-      params.image_info.colorType() != s.color_type() ||
+      target_info.colorType() != s.color_type() ||
       params.color_space.IsHDR() !=
           (s.color.mode == ui::OhosOutputMode::kHdr10)) {
     s.ColorFailure("output color contract changed");
   }
   // A brightness update changes color conversion/metadata, not the buffer's
   // dimensions or VkFormat. Preserve imports and avoid a CPU/GPU wait.
-  if (s.info != params.image_info)
+  if (s.info != target_info)
     s.Clear();
-  s.info = params.image_info;
+  s.info = target_info;
   return !s.info.isEmpty();
 }
 SkSurface* SkiaOutputDeviceOhosGraphite::BeginPaint(

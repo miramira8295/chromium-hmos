@@ -86,5 +86,69 @@ int main() {
   assert(clean_calls == 3 && !state.dirty());
   assert(state.Prepare(sdr10, true, clean));
   assert(clean_calls == 3);  // P3 itself never leaves HDR metadata behind.
+
+  // Display filtering: ignore dead displays, mirror/none virtual screens, and
+  // non-default virtual displays lacking color metadata (e.g. displayId=1138),
+  // while keeping two real physical/extended displays in SDR mode.
+  assert(!EvaluateOhosSingleDisplayColorSupport(nullptr, 0).supported);
+  {
+    const OhosDisplayColorCandidate single[] = {
+        {0, true, true, true, OhosDisplaySourceMode::kMain, true},
+    };
+    const auto m = EvaluateOhosSingleDisplayColorSupport(single, 1, 0);
+    assert(m.supported && m.display_id == 0);
+  }
+  {
+    const OhosDisplayColorCandidate unsupported[] = {
+        {0, true, true, true, OhosDisplaySourceMode::kMain, false},
+    };
+    const auto m = EvaluateOhosSingleDisplayColorSupport(unsupported, 1, 0);
+    assert(!m.supported);
+  }
+  {
+    // Phone display (id=0) + transient virtual display (id=1138, no color/HDR
+    // metadata, or source_mode=kMirror / kNone).
+    const OhosDisplayColorCandidate with_virtual[] = {
+        {0, true, true, true, OhosDisplaySourceMode::kMain, true},
+        {1138, true, true, false, OhosDisplaySourceMode::kUnknown, false},
+    };
+    const auto m = EvaluateOhosSingleDisplayColorSupport(with_virtual, 2, 0);
+    assert(m.supported && m.display_id == 0);
+  }
+  {
+    // Mirror virtual display even if it carries color metadata must be ignored.
+    const OhosDisplayColorCandidate with_mirror[] = {
+        {0, true, true, true, OhosDisplaySourceMode::kMain, true},
+        {1138, true, true, true, OhosDisplaySourceMode::kMirror, false},
+    };
+    const auto m = EvaluateOhosSingleDisplayColorSupport(with_mirror, 2, 0);
+    assert(m.supported && m.display_id == 0);
+  }
+  {
+    // Dead second display must be ignored.
+    const OhosDisplayColorCandidate with_dead[] = {
+        {0, true, true, true, OhosDisplaySourceMode::kMain, true},
+        {1, false, false, true, OhosDisplaySourceMode::kExtend, true},
+    };
+    const auto m = EvaluateOhosSingleDisplayColorSupport(with_dead, 2, 0);
+    assert(m.supported && m.display_id == 0);
+  }
+  {
+    // Two active physical/extended displays stay SDR until per-window routing.
+    const OhosDisplayColorCandidate dual_physical[] = {
+        {0, true, true, true, OhosDisplaySourceMode::kMain, true},
+        {2, true, true, true, OhosDisplaySourceMode::kExtend, true},
+    };
+    const auto m = EvaluateOhosSingleDisplayColorSupport(dual_physical, 2, 0);
+    assert(!m.supported);
+  }
+  {
+    // Default display temporarily reports no metadata: do not advertise P3/HDR.
+    const OhosDisplayColorCandidate empty_default[] = {
+        {0, true, true, false, OhosDisplaySourceMode::kMain, false},
+    };
+    const auto m = EvaluateOhosSingleDisplayColorSupport(empty_default, 1, 0);
+    assert(!m.supported);
+  }
   puts("PASS phone SDR metadata fallback, HDR retirement and steady-state reuse");
 }

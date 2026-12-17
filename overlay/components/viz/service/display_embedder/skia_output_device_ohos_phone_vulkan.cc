@@ -26,6 +26,7 @@
 #include "gpu/vulkan/vulkan_device_queue.h"
 #include "gpu/vulkan/vulkan_fence_helper.h"
 #include "gpu/vulkan/vulkan_function_pointers.h"
+#include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkSurface.h"
 #include "third_party/skia/include/gpu/ganesh/GrBackendSurface.h"
 #include "third_party/skia/include/gpu/ganesh/GrDirectContext.h"
@@ -114,6 +115,7 @@ struct SkiaOutputDeviceOhosPhoneVulkan::State {
   ui::OhosOutputColor color;
   bool hdr_capable = false;
   bool p3_capable = false;
+  bool p3_suppressed = false;
   ui::OhosHdrDisplayGuard display_guard;
   uint64_t color_generation = 0;
   VkFormat imported_format = VK_FORMAT_UNDEFINED;
@@ -719,45 +721,78 @@ SkiaOutputDeviceOhosPhoneVulkan::~SkiaOutputDeviceOhosPhoneVulkan() {
 bool SkiaOutputDeviceOhosPhoneVulkan::Reshape(const ReshapeParams& params) {
   auto& s = *state_;
   s.AbandonLease();
-  if (params.ohos_output_color && *params.ohos_output_color != s.color) {
-    const auto color = *params.ohos_output_color;
-    if (!ui::ValidOhosOutputColor(color))
-      s.ColorFailure("output brightness contract changed");
-    if (color.mode != s.color.mode) {
-      if (!ui::CanSwitchOhosPhoneOutputColor(s.color, color, s.hdr_capable,
-                                              s.p3_capable))
-        s.ColorFailure("unsupported output mode change");
-      // Retire imported images before the browser cleans HDR-tagged buffers.
-      // This happens on SDR/HDR content transitions, never per ordinary frame.
-      s.Clear();
-      ui::phone_gpu::SharedMessage probe;
-      if (!ui::ProbeOhosPhoneOutputColor(s.widget, color, &probe))
-        s.ColorFailure("content output color probe");
-      ui::CancelOhosPhoneGpuBuffer(s.widget, probe.packet.lease);
-      s.color_generation = probe.packet.color_generation;
-      s.logged = false;  // Log the first presented frame of the new mode.
-      LOG(WARNING) << "OHOS phone Vulkan: content output mode="
-                   << static_cast<uint32_t>(color.mode)
-                   << " color_generation=" << s.color_generation;
+  SkImageInfo target_info = params.image_info;
+  if (params.ohos_output_color) {
+    auto color = *params.ohos_output_color;
+    if (color.mode == ui::OhosOutputMode::kP3Sdr10 && s.p3_suppressed) {
+      color = {ui::OhosOutputMode::kSdr10};
+      target_info = params.image_info.makeColorSpace(SkColorSpace::MakeSRGB());
     }
-    s.color = color;
-    LOG(WARNING) << "OHOS phone Vulkan: output luminance updated white_millinits="
-                 << color.white_millinits
-                 << " peak_millinits=" << color.peak_millinits;
+    if (color != s.color) {
+      if (!ui::ValidOhosOutputColor(color))
+        s.ColorFailure("output brightness contract changed");
+      if (color.mode != s.color.mode) {
+        if (!ui::CanSwitchOhosPhoneOutputColor(s.color, color, s.hdr_capable,
+                                                s.p3_capable))
+          s.ColorFailure("unsupported output mode change");
+        // Retire imported images before the browser cleans HDR-tagged buffers.
+        // This happens on SDR/HDR content transitions, never per ordinary frame.
+        s.Clear();
+        ui::phone_gpu::SharedMessage probe;
+        if (!ui::ProbeOhosPhoneOutputColor(s.widget, color, &probe)) {
+          if (color.mode == ui::OhosOutputMode::kP3Sdr10 &&
+              probe.packet.operation == ui::phone_gpu::SharedOp::kUnavailable &&
+              probe.packet.result ==
+                  static_cast<uint32_t>(ui::phone_gpu::Result::kDropped)) {
+            s.p3_capable = false;
+            s.p3_suppressed = true;
+            color = {ui::OhosOutputMode::kSdr10};
+            target_info =
+                params.image_info.makeColorSpace(SkColorSpace::MakeSRGB());
+            LOG(WARNING) << "OHOS phone Vulkan: P3 output probe declined; "
+                            "staying on 10-bit sRGB without GPU restart";
+            if (s.color.mode != ui::OhosOutputMode::kSdr10) {
+              ui::phone_gpu::SharedMessage fallback_probe;
+              if (!ui::ProbeOhosPhoneOutputColor(s.widget, color,
+                                                 &fallback_probe))
+                s.ColorFailure("fallback sRGB10 color probe");
+              ui::CancelOhosPhoneGpuBuffer(s.widget,
+                                           fallback_probe.packet.lease);
+              s.color_generation = fallback_probe.packet.color_generation;
+              s.logged = false;
+            }
+          } else {
+            s.ColorFailure("content output color probe");
+          }
+        } else {
+          ui::CancelOhosPhoneGpuBuffer(s.widget, probe.packet.lease);
+          s.color_generation = probe.packet.color_generation;
+          s.logged = false;  // Log the first presented frame of the new mode.
+          LOG(WARNING) << "OHOS phone Vulkan: content output mode="
+                       << static_cast<uint32_t>(color.mode)
+                       << " color_generation=" << s.color_generation;
+        }
+      }
+      s.color = color;
+      LOG(WARNING)
+          << "OHOS phone Vulkan: output luminance updated white_millinits="
+          << color.white_millinits
+          << " peak_millinits=" << color.peak_millinits;
+    }
   }
   if ((s.color.mode == ui::OhosOutputMode::kP3Sdr10 &&
        params.color_space != gfx::ColorSpace::CreateDisplayP3D65()) ||
-      params.image_info.colorType() != s.color_type() ||
+      target_info.colorType() != s.color_type() ||
       params.color_space.IsHDR() !=
           (s.color.mode == ui::OhosOutputMode::kHdr10)) {
     s.ColorFailure("output color contract changed");
   }
   // A brightness update changes color conversion/metadata, not the buffer's
   // dimensions or VkFormat. Preserve imports and avoid a CPU/GPU wait.
-  if (s.info != params.image_info)
+  if (s.info != target_info)
     s.Clear();
   s.pacer.Reset();
-  s.info = params.image_info;
+  s.info = target_info;
   return !s.info.isEmpty();
 }
 SkSurface* SkiaOutputDeviceOhosPhoneVulkan::BeginPaint(

@@ -60,6 +60,7 @@ source_set("native_window_registry") {
     "ohos_phone_gpu_transport.h",
     "ohos_vsync_provider.cc",
     "ohos_vsync_provider.h",
+    "ohos_vsync_rate_policy.h",
   ]
 
   # The GPU process's own native child and the channel that carries its

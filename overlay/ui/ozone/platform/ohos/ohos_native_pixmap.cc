@@ -1070,7 +1070,8 @@ scoped_refptr<gfx::NativePixmap> ImportOhosOffscreenPixmap(
 scoped_refptr<gfx::NativePixmap> CreateOhosVideoNativePixmap(
     void* window_buffer,
     gfx::ColorSpace* color_space,
-    base::OnceClosure release) {
+    base::OnceClosure release,
+    bool* probe_buffer_color_space) {
   base::ScopedClosureRunner release_on_failure(std::move(release));
   auto* window = static_cast<OHNativeWindowBuffer*>(window_buffer);
   OH_NativeBuffer* buffer = nullptr;
@@ -1097,15 +1098,19 @@ scoped_refptr<gfx::NativePixmap> CreateOhosVideoNativePixmap(
                  << config.format;
       return nullptr;
   }
-  OH_NativeBuffer_ColorSpace native_space = OH_COLORSPACE_NONE;
-  if (OH_NativeBuffer_GetColorSpace(buffer, &native_space) == 0) {
-    if (auto decoded_space = OhosVideoColorSpace(native_space)) {
-      const bool preserve_container_hdr =
-          color_space && color_space->IsHDR() && !decoded_space->IsHDR() &&
-          native_space == OH_COLORSPACE_BT709_LIMIT;
-      if (!preserve_container_hdr) {
-        *color_space = *decoded_space;
+  if (!probe_buffer_color_space || *probe_buffer_color_space) {
+    OH_NativeBuffer_ColorSpace native_space = OH_COLORSPACE_NONE;
+    if (OH_NativeBuffer_GetColorSpace(buffer, &native_space) == 0) {
+      if (auto decoded_space = OhosVideoColorSpace(native_space)) {
+        const bool preserve_container_hdr =
+            color_space && color_space->IsHDR() && !decoded_space->IsHDR() &&
+            native_space == OH_COLORSPACE_BT709_LIMIT;
+        if (color_space && !preserve_container_hdr) {
+          *color_space = *decoded_space;
+        }
       }
+    } else if (probe_buffer_color_space) {
+      *probe_buffer_color_space = false;
     }
   }
   format.SetPrefersExternalSampler();

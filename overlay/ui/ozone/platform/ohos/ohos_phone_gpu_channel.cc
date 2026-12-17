@@ -31,6 +31,7 @@
 #include "ui/ozone/platform/ohos/ohos_phone_gpu_presenter.h"
 #include "ui/ozone/platform/ohos/ohos_phone_gpu_shared_buffer.h"
 #include "ui/ozone/platform/ohos/ohos_vsync_provider.h"
+#include "ui/ozone/platform/ohos/ohos_vsync_rate_policy.h"
 
 namespace ui {
 namespace {
@@ -292,8 +293,11 @@ void ReceiveFrames(std::shared_ptr<Connection> connection) {
           const bool gamut_valid = !probe ||
               p.color.mode != OhosOutputMode::kP3Sdr10 ||
               OhosSingleDisplaySupportsP3();
+          if (probe && p.color.mode == OhosOutputMode::kP3Sdr10 && !gamut_valid) {
+            SetOhosVerifiedPhoneP3Output(false);
+          }
           if (!sdr_only_probe && !waiting_drain_for_new_window &&
-              (!color_valid || !hdr_valid || !gamut_valid))
+              (!color_valid || !hdr_valid))
             reply.result = static_cast<uint32_t>(phone_gpu::Result::kFailed);
           if (!sdr_only_probe && color_valid && hdr_valid && gamut_valid &&
               leases.size() < 4 &&
@@ -944,8 +948,8 @@ void SetOhosPhoneGpuFrameInterval(uint64_t widget, base::TimeDelta interval) {
   const uint32_t hz =
       interval.is_positive()
           ? static_cast<uint32_t>(
-                std::clamp(std::lround(1.0 / interval.InSecondsF()), 24l, 120l))
-          : 120;
+                QuantizeOhosVSyncRateHz(1.0 / interval.InSecondsF()))
+          : static_cast<uint32_t>(kOhosVSyncMaxFrameRate);
   {
     auto& state = Child();
     base::AutoLock lock(state.lock);

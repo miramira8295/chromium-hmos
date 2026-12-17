@@ -2,12 +2,14 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 #include "ui/ozone/platform/ohos/ohos_output_color_config.h"
+#include <dlfcn.h>
 #include <native_buffer/native_buffer.h>
 #include <native_window/external_window.h>
 #include <window_manager/oh_display_manager.h>
 #include <atomic>
 #include <map>
 #include <set>
+#include <vector>
 #include "base/command_line.h"
 #include "base/files/file_util.h"
 #include "base/logging.h"
@@ -110,6 +112,28 @@ bool SetColor(Target* target,
                          reinterpret_cast<uint8_t*>(&metadata)));
       });
 }
+OhosDisplaySourceMode QueryDisplaySourceMode(uint64_t display_id) {
+  using GetSourceModeFn =
+      NativeDisplayManager_ErrorCode (*)(uint64_t, int32_t*);
+  static const auto get_source_mode = reinterpret_cast<GetSourceModeFn>(
+      dlsym(RTLD_DEFAULT, "OH_NativeDisplayManager_GetDisplaySourceMode"));
+  if (!get_source_mode)
+    return OhosDisplaySourceMode::kUnknown;
+  int32_t mode = -1;
+  if (get_source_mode(display_id, &mode) != DISPLAY_MANAGER_OK || mode < 0 ||
+      mode > 4) {
+    return OhosDisplaySourceMode::kUnknown;
+  }
+  return static_cast<OhosDisplaySourceMode>(mode);
+}
+
+std::optional<uint64_t> QueryDefaultDisplayId() {
+  uint64_t id = 0;
+  if (OH_NativeDisplayManager_GetDefaultDisplayId(&id) != DISPLAY_MANAGER_OK)
+    return std::nullopt;
+  return id;
+}
+
 bool SingleDisplaySupportsHdrFormat(uint32_t target_format,
                                     uint64_t* display_id,
                                     bool log_details) {
@@ -122,34 +146,50 @@ bool SingleDisplaySupportsHdrFormat(uint32_t target_format,
   }
   if (result != DISPLAY_MANAGER_OK || !displays)
     return false;
-  if (log_details && displays->displaysInfo) {
+  std::vector<OhosDisplayColorCandidate> candidates;
+  if (displays->displaysInfo) {
+    candidates.reserve(displays->displaysLength);
     for (uint32_t i = 0; i < displays->displaysLength; ++i) {
       const auto& info = displays->displaysInfo[i];
+      const bool has_cs = info.colorSpace && info.colorSpace->colorSpaces &&
+                          info.colorSpace->colorSpaceLength > 0;
+      const bool has_hdr = info.hdrFormat && info.hdrFormat->hdrFormats &&
+                           info.hdrFormat->hdrFormatLength > 0;
+      bool supports = false;
       std::string formats;
-      if (info.hdrFormat && info.hdrFormat->hdrFormats) {
+      if (has_hdr) {
         for (uint32_t j = 0; j < info.hdrFormat->hdrFormatLength; ++j) {
-          formats += " " + base::NumberToString(info.hdrFormat->hdrFormats[j]);
+          supports |= info.hdrFormat->hdrFormats[j] == target_format;
+          if (log_details)
+            formats += " " + base::NumberToString(info.hdrFormat->hdrFormats[j]);
         }
       }
-      LOG(WARNING) << "OHOS HDR display probe: id=" << info.id
-                   << " state=" << info.state << " formats=[" << formats
-                   << " ]";
+      const auto src_mode = QueryDisplaySourceMode(info.id);
+      if (log_details) {
+        LOG(WARNING) << "OHOS HDR display probe: id=" << info.id
+                     << " alive=" << info.isAlive << " state=" << info.state
+                     << " has_meta=" << (has_cs || has_hdr)
+                     << " src_mode=" << static_cast<int>(src_mode)
+                     << " formats=[" << formats << " ]";
+      }
+      OhosDisplayColorCandidate candidate;
+      candidate.id = info.id;
+      candidate.is_alive = info.isAlive;
+      candidate.is_powered_on =
+          info.state == DISPLAY_MANAGER_DISPLAY_STATE_ON ||
+          info.state == DISPLAY_MANAGER_DISPLAY_STATE_ON_SUSPEND;
+      candidate.has_color_metadata = has_cs || has_hdr;
+      candidate.source_mode = src_mode;
+      candidate.supports_target = supports;
+      candidates.push_back(candidate);
     }
   }
-  bool supported = false;
-  // No permission-heavy enumeration of other apps' windows. Multiple displays
-  // remain SDR until per-window display IDs can be verified by the shell.
-  if (displays->displaysLength == 1 && displays->displaysInfo) {
-    if (display_id)
-      *display_id = displays->displaysInfo[0].id;
-    const auto* formats = displays->displaysInfo[0].hdrFormat;
-    if (formats && formats->hdrFormats) {
-      for (uint32_t i = 0; i < formats->hdrFormatLength; ++i)
-        supported |= formats->hdrFormats[i] == target_format;
-    }
-  }
+  const auto match = EvaluateOhosSingleDisplayColorSupport(
+      candidates.data(), candidates.size(), QueryDefaultDisplayId());
+  if (match.supported && display_id)
+    *display_id = match.display_id;
   OH_NativeDisplayManager_DestroyAllDisplays(displays);
-  return supported;
+  return match.supported;
 }
 }  // namespace
 void UpdateOhosDisplayBrightness(std::optional<OhosDisplayBrightness> value) {
@@ -209,23 +249,53 @@ bool OhosSingleDisplaySupportsP3() {
   if (OH_NativeDisplayManager_CreateAllDisplays(&displays) != DISPLAY_MANAGER_OK ||
       !displays)
     return false;
-  bool supported = false;
-  if (displays->displaysLength == 1 && displays->displaysInfo) {
-    const auto* spaces = displays->displaysInfo[0].colorSpace;
-    if (spaces && spaces->colorSpaces) {
-      for (uint32_t i = 0; i < spaces->colorSpaceLength; ++i) {
-        // Native display-manager values use DM_ColorSpace, which differs from
-        // both colorSpaceManager.ColorSpace and NativeBuffer's color enum.
-        // DM_ColorSpace::DISPLAY_P3 = 9 (sRGB transfer, D65 white).
-        LOG(WARNING) << "OHOS P3 display probe: color_space="
-                     << spaces->colorSpaces[i];
-        supported |= spaces->colorSpaces[i] == 9;
+  std::vector<OhosDisplayColorCandidate> candidates;
+  if (displays->displaysInfo) {
+    candidates.reserve(displays->displaysLength);
+    for (uint32_t i = 0; i < displays->displaysLength; ++i) {
+      const auto& info = displays->displaysInfo[i];
+      const bool has_cs = info.colorSpace && info.colorSpace->colorSpaces &&
+                          info.colorSpace->colorSpaceLength > 0;
+      const bool has_hdr = info.hdrFormat && info.hdrFormat->hdrFormats &&
+                           info.hdrFormat->hdrFormatLength > 0;
+      bool supports = false;
+      if (has_cs) {
+        for (uint32_t j = 0; j < info.colorSpace->colorSpaceLength; ++j) {
+          // Native display-manager values use DM_ColorSpace, which differs from
+          // both colorSpaceManager.ColorSpace and NativeBuffer's color enum.
+          // DM_ColorSpace::DISPLAY_P3 = 9 (sRGB transfer, D65 white).
+          supports |= info.colorSpace->colorSpaces[j] == 9;
+        }
       }
+      OhosDisplayColorCandidate candidate;
+      candidate.id = info.id;
+      candidate.is_alive = info.isAlive;
+      candidate.is_powered_on =
+          info.state == DISPLAY_MANAGER_DISPLAY_STATE_ON ||
+          info.state == DISPLAY_MANAGER_DISPLAY_STATE_ON_SUSPEND;
+      candidate.has_color_metadata = has_cs || has_hdr;
+      candidate.source_mode = QueryDisplaySourceMode(info.id);
+      candidate.supports_target = supports;
+      candidates.push_back(candidate);
     }
   }
+  const auto match = EvaluateOhosSingleDisplayColorSupport(
+      candidates.data(), candidates.size(), QueryDefaultDisplayId());
+  if (!match.supported) {
+    for (const auto& c : candidates) {
+      LOG(WARNING) << "OHOS P3 display probe candidate: id=" << c.id
+                   << " alive=" << c.is_alive
+                   << " has_meta=" << c.has_color_metadata
+                   << " src_mode=" << static_cast<int>(c.source_mode)
+                   << " supports=" << c.supports_target;
+    }
+  }
+  const uint32_t total_displays = displays->displaysLength;
   OH_NativeDisplayManager_DestroyAllDisplays(displays);
-  LOG(WARNING) << "OHOS P3 display probe: supported=" << supported;
-  return supported;
+  LOG(WARNING) << "OHOS P3 display probe: supported=" << match.supported
+               << " display_id=" << match.display_id
+               << " total_displays=" << total_displays;
+  return match.supported;
 }
 void SetOhosVerifiedPhoneP3Output(bool available) {
   if (verified_phone_p3.exchange(available) == available)
