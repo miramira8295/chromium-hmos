@@ -778,15 +778,16 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
     last_touch_timestamp_ =
         NormalizeOhosTimestamp(raw_timestamp_ns, /*clamp_monotonic_touch=*/true);
     const int source_tool = event->FindInt("sourceTool").value_or(0);
-    const ui::EventPointerType pointer_type = ToTouchPointerType(source_tool);
-    const float radius_px = ResolveTouchRadiusPx(pointer_type, density);
-    const float force = ResolveTouchForce(pointer_type, 0.0f);
+    const ui::EventPointerType touch_pointer_type =
+        ToTouchPointerType(source_tool);
+    const float radius_px = ResolveTouchRadiusPx(touch_pointer_type, density);
+    const float force = ResolveTouchForce(touch_pointer_type, 0.0f);
     last_touch_radius_x_ = radius_px;
     last_touch_force_ = force;
-    last_touch_pointer_type_ = static_cast<int>(pointer_type);
+    last_touch_pointer_type_ = static_cast<int>(touch_pointer_type);
     auto touch_event = std::make_unique<ui::TouchEvent>(
         *event_type, location, root_location, last_touch_timestamp_,
-        ui::PointerDetails(pointer_type, pointer_id, radius_px, radius_px,
+        ui::PointerDetails(touch_pointer_type, pointer_id, radius_px, radius_px,
                            force));
     if (!ui::OhosEventSource::PostEvent(std::move(touch_event),
                                         target_widget)) {
