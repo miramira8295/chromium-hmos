@@ -91,8 +91,15 @@ void OhosAuraShellHost::OnNativeSurfaceCreated(void* window,
     native_width_ = width;
     native_height_ = height;
   }
-  const double density = initialized_ ? startup_config_.display_density
-                                      : xcomponent_bridge_.state().density;
+  double density = initialized_ ? startup_config_.display_density
+                                : xcomponent_bridge_.state().density;
+  if (!initialized_ && !has_explicit_surface_density_) {
+    if (std::optional<ui::OhosDisplayMetrics> metrics =
+            ui::GetOhosDisplayMetrics();
+        metrics && metrics->density > 0.0f) {
+      density = static_cast<double>(metrics->density);
+    }
+  }
   xcomponent_bridge_.OnSurfaceCreated();
   const gfx::Rect bounds = ToPixelBoundsWithOrigin(
       x, y, width, height, has_screen_origin_, screen_x_, screen_y_);
@@ -158,17 +165,25 @@ void OhosAuraShellHost::OnSurfaceChanged(double x,
   has_screen_origin_ = true;
   screen_x_ = x;
   screen_y_ = y;
+  double effective_density = density;
+  if (effective_density > 0.0) {
+    has_explicit_surface_density_ = true;
+  } else if (std::optional<ui::OhosDisplayMetrics> metrics =
+                 ui::GetOhosDisplayMetrics();
+             metrics && metrics->density > 0.0f) {
+    effective_density = static_cast<double>(metrics->density);
+  }
   const double effective_width =
       has_native_surface_size_ ? native_width_ : width;
   const double effective_height =
       has_native_surface_size_ ? native_height_ : height;
   xcomponent_bridge_.OnSurfaceChanged(x, y, effective_width, effective_height,
-                                      density);
+                                      effective_density);
   if (native_window_) {
     ui::UpdateOhosNativeSurface(
         component_id_, native_window_,
         ToPixelBounds(x, y, effective_width, effective_height),
-        static_cast<float>(density));
+        static_cast<float>(effective_density));
   }
 }
 

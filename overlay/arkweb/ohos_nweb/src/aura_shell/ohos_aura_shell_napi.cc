@@ -968,8 +968,7 @@ void NativeDispatchTouchEvent(OH_NativeXComponent* component, void* window) {
   const gfx::AcceleratedWidget target_widget =
       GetComponentEventTarget(*component_id);
   const auto dispatch_point = [&](uint32_t idx, int action, int32_t pointer_id,
-                                  float x, float y, float win_x, float win_y,
-                                  float force, int64_t ts) {
+                                  float x, float y, float force, int64_t ts) {
     float display_x = 0.0f;
     float display_y = 0.0f;
     const bool has_display =
@@ -988,8 +987,12 @@ void NativeDispatchTouchEvent(OH_NativeXComponent* component, void* window) {
         .pointer_id = pointer_id,
         .x = x,
         .y = y,
-        .root_x = has_display ? display_x : win_x,
-        .root_y = has_display ? display_y : win_y,
+        // When display coordinates are unavailable, fall back to surface-local
+        // x/y rather than window-relative pt.screenX/Y because surface->bounds
+        // already includes the component's window offset (avoiding double
+        // offset by the top bar height).
+        .root_x = has_display ? display_x : x,
+        .root_y = has_display ? display_y : y,
         .root_window_relative = !has_display,
         .tool_type = static_cast<int>(point_tool),
         .force = force,
@@ -1099,10 +1102,10 @@ void NativeDispatchTouchEvent(OH_NativeXComponent* component, void* window) {
                 .y = hp.y,
                 .root_x = info.has_display
                               ? (hp.screenX + info.display_offset_x)
-                              : hp.screenX,
+                              : hp.x,
                 .root_y = info.has_display
                               ? (hp.screenY + info.display_offset_y)
-                              : hp.screenY,
+                              : hp.y,
                 .root_window_relative = !info.has_display,
                 .tool_type = hp_tool,
                 .force = hp.force,
@@ -1128,7 +1131,7 @@ void NativeDispatchTouchEvent(OH_NativeXComponent* component, void* window) {
         continue;
       }
       dispatch_point(i, static_cast<int>(touch_event.type), pt.id, pt.x, pt.y,
-                     pt.screenX, pt.screenY, pt.force, pt.timeStamp);
+                     pt.force, pt.timeStamp);
       dispatched_any = true;
     }
     if (dispatched_any) {
@@ -1137,8 +1140,8 @@ void NativeDispatchTouchEvent(OH_NativeXComponent* component, void* window) {
   }
 
   dispatch_point(point_index, static_cast<int>(touch_event.type), touch_event.id,
-                 touch_event.x, touch_event.y, touch_event.screenX,
-                 touch_event.screenY, touch_event.force, touch_event.timeStamp);
+                 touch_event.x, touch_event.y, touch_event.force,
+                 touch_event.timeStamp);
 }
 
 int NormalizeNativeMouseAction(OH_NativeXComponent_MouseEventAction action) {
@@ -1293,6 +1296,7 @@ void NativeDispatchAxisEvent(OH_NativeXComponent* component,
   using GetAxisActionFn = int32_t (*)(const ArkUI_UIInputEvent*);
   using GetModKeysFn = int32_t (*)(const ArkUI_UIInputEvent*, uint64_t*);
   using GetCoordFn = float (*)(const ArkUI_UIInputEvent*);
+  using HasAxisFn = int32_t (*)(const ArkUI_UIInputEvent*, int32_t);
   static const auto get_axis_action = reinterpret_cast<GetAxisActionFn>(
       dlsym(RTLD_DEFAULT, "OH_ArkUI_AxisEvent_GetAxisAction"));
   static const auto get_ui_mods = reinterpret_cast<GetModKeysFn>(
@@ -1301,8 +1305,12 @@ void NativeDispatchAxisEvent(OH_NativeXComponent* component,
       dlsym(RTLD_DEFAULT, "OH_ArkUI_PointerEvent_GetGlobalDisplayX"));
   static const auto get_global_display_y = reinterpret_cast<GetCoordFn>(
       dlsym(RTLD_DEFAULT, "OH_ArkUI_PointerEvent_GetGlobalDisplayY"));
+  static const auto has_axis_fn = reinterpret_cast<HasAxisFn>(
+      dlsym(RTLD_DEFAULT, "OH_ArkUI_AxisEvent_HasAxis"));
 
   const int32_t axis_action = get_axis_action ? get_axis_action(axis_event) : 2;
+  const int32_t source_type = OH_ArkUI_UIInputEvent_GetSourceType(axis_event);
+  const int32_t tool_type = OH_ArkUI_UIInputEvent_GetToolType(axis_event);
   // OH_ArkUI_PointerEvent_Get* APIs return logical pixels (vp), not physical
   // pixels. Leave physicalPixels=false so OhosAuraInputRouter scales them by
   // surface density into physical pixels once before Aura divides by DPR.
@@ -1324,6 +1332,8 @@ void NativeDispatchAxisEvent(OH_NativeXComponent* component,
   event.Set("axisAction", axis_action);
   event.Set("pointerType", "wheel");
   event.Set("dispatchSource", "native");
+  event.Set("sourceType", source_type);
+  event.Set("toolType", tool_type);
   event.Set("pointerId", 0);
   event.Set("button", 0);
   event.Set("x", static_cast<double>(x));
@@ -1335,6 +1345,10 @@ void NativeDispatchAxisEvent(OH_NativeXComponent* component,
   event.Set("deltaX", -horiz);
   event.Set("deltaY", -vert);
   event.Set("pinchScale", pinch);
+  if (has_axis_fn) {
+    // UI_AXIS_TYPE_PINCH_AXIS == 2 (OHOS API 22+).
+    event.Set("hasPinchAxis", has_axis_fn(axis_event, 2) != 0);
+  }
   event.Set("timestamp", static_cast<double>(timestamp));
   if (get_ui_mods) {
     uint64_t mod_states = 0;

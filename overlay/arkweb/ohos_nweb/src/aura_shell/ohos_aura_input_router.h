@@ -7,8 +7,10 @@
 #include <cstdint>
 #include <deque>
 #include <string>
+#include <unordered_set>
 
 #include "base/time/time.h"
+#include "ui/events/keycodes/dom/dom_code.h"
 #include "ui/gfx/native_ui_types.h"
 
 namespace ohos_nweb {
@@ -78,6 +80,15 @@ class OhosAuraInputRouter {
   int last_touch_pointer_type_for_testing() const {
     return last_touch_pointer_type_;
   }
+  ui::DomCode last_key_dom_code_for_testing() const {
+    return last_key_dom_code_;
+  }
+  int last_key_event_flags_for_testing() const { return last_key_event_flags_; }
+  int last_wheel_offset_y_for_testing() const { return last_wheel_offset_y_; }
+  bool touchpad_scroll_active_for_testing() const {
+    return touchpad_scroll_active_;
+  }
+  bool pinch_active_for_testing() const { return pinch_active_; }
 
  private:
   struct PointerDispatchRecord {
@@ -122,6 +133,10 @@ class OhosAuraInputRouter {
   bool has_native_axis_callback_ = false;
   bool pinch_active_ = false;
   double last_pinch_scale_ = 1.0;
+  bool touchpad_scroll_active_ = false;
+  base::TimeTicks last_touchpad_scroll_time_;
+  float touchpad_velocity_x_ = 0.0f;
+  float touchpad_velocity_y_ = 0.0f;
   int event_flags_ = 0;
   int mouse_button_flags_ = 0;
   std::string last_pointer_type_;
@@ -136,10 +151,14 @@ class OhosAuraInputRouter {
   base::TimeTicks last_pointer_time_;
   std::deque<PointerDispatchRecord> recent_pointer_events_;
   std::deque<KeyDispatchRecord> recent_key_events_;
+  std::unordered_set<int> pressed_raw_key_codes_;
   int suppressed_pointer_events_ = 0;
   int suppressed_key_events_ = 0;
   int last_mouse_event_flags_ = 0;
   int last_mouse_changed_button_flags_ = 0;
+  ui::DomCode last_key_dom_code_ = ui::DomCode::NONE;
+  int last_key_event_flags_ = 0;
+  int last_wheel_offset_y_ = 0;
   base::TimeTicks last_touch_timestamp_;
   base::TimeTicks last_event_timestamp_;
   float last_touch_radius_x_ = 0.0f;

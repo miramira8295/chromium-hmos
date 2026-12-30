@@ -23,6 +23,7 @@
 #include "ui/events/event_constants.h"
 #include "ui/events/gesture_event_details.h"
 #include "ui/events/keycodes/dom/dom_code.h"
+#include "ui/events/keycodes/dom/dom_key.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/events/pointer_details.h"
 #include "ui/gfx/geometry/point_conversions.h"
@@ -336,6 +337,242 @@ ui::KeyboardCode ToKeyboardCode(int key_code) {
   }
 }
 
+ui::DomCode ToDomCode(int key_code) {
+  switch (key_code) {
+    case ARKUI_KEYCODE_0:
+      return ui::DomCode::DIGIT0;
+    case ARKUI_KEYCODE_1:
+      return ui::DomCode::DIGIT1;
+    case ARKUI_KEYCODE_2:
+      return ui::DomCode::DIGIT2;
+    case ARKUI_KEYCODE_3:
+      return ui::DomCode::DIGIT3;
+    case ARKUI_KEYCODE_4:
+      return ui::DomCode::DIGIT4;
+    case ARKUI_KEYCODE_5:
+      return ui::DomCode::DIGIT5;
+    case ARKUI_KEYCODE_6:
+      return ui::DomCode::DIGIT6;
+    case ARKUI_KEYCODE_7:
+      return ui::DomCode::DIGIT7;
+    case ARKUI_KEYCODE_8:
+      return ui::DomCode::DIGIT8;
+    case ARKUI_KEYCODE_9:
+      return ui::DomCode::DIGIT9;
+    case ARKUI_KEYCODE_A:
+      return ui::DomCode::US_A;
+    case ARKUI_KEYCODE_B:
+      return ui::DomCode::US_B;
+    case ARKUI_KEYCODE_C:
+      return ui::DomCode::US_C;
+    case ARKUI_KEYCODE_D:
+      return ui::DomCode::US_D;
+    case ARKUI_KEYCODE_E:
+      return ui::DomCode::US_E;
+    case ARKUI_KEYCODE_F:
+      return ui::DomCode::US_F;
+    case ARKUI_KEYCODE_G:
+      return ui::DomCode::US_G;
+    case ARKUI_KEYCODE_H:
+      return ui::DomCode::US_H;
+    case ARKUI_KEYCODE_I:
+      return ui::DomCode::US_I;
+    case ARKUI_KEYCODE_J:
+      return ui::DomCode::US_J;
+    case ARKUI_KEYCODE_K:
+      return ui::DomCode::US_K;
+    case ARKUI_KEYCODE_L:
+      return ui::DomCode::US_L;
+    case ARKUI_KEYCODE_M:
+      return ui::DomCode::US_M;
+    case ARKUI_KEYCODE_N:
+      return ui::DomCode::US_N;
+    case ARKUI_KEYCODE_O:
+      return ui::DomCode::US_O;
+    case ARKUI_KEYCODE_P:
+      return ui::DomCode::US_P;
+    case ARKUI_KEYCODE_Q:
+      return ui::DomCode::US_Q;
+    case ARKUI_KEYCODE_R:
+      return ui::DomCode::US_R;
+    case ARKUI_KEYCODE_S:
+      return ui::DomCode::US_S;
+    case ARKUI_KEYCODE_T:
+      return ui::DomCode::US_T;
+    case ARKUI_KEYCODE_U:
+      return ui::DomCode::US_U;
+    case ARKUI_KEYCODE_V:
+      return ui::DomCode::US_V;
+    case ARKUI_KEYCODE_W:
+      return ui::DomCode::US_W;
+    case ARKUI_KEYCODE_X:
+      return ui::DomCode::US_X;
+    case ARKUI_KEYCODE_Y:
+      return ui::DomCode::US_Y;
+    case ARKUI_KEYCODE_Z:
+      return ui::DomCode::US_Z;
+    case ARKUI_KEYCODE_F1:
+      return ui::DomCode::F1;
+    case ARKUI_KEYCODE_F2:
+      return ui::DomCode::F2;
+    case ARKUI_KEYCODE_F3:
+      return ui::DomCode::F3;
+    case ARKUI_KEYCODE_F4:
+      return ui::DomCode::F4;
+    case ARKUI_KEYCODE_F5:
+      return ui::DomCode::F5;
+    case ARKUI_KEYCODE_F6:
+      return ui::DomCode::F6;
+    case ARKUI_KEYCODE_F7:
+      return ui::DomCode::F7;
+    case ARKUI_KEYCODE_F8:
+      return ui::DomCode::F8;
+    case ARKUI_KEYCODE_F9:
+      return ui::DomCode::F9;
+    case ARKUI_KEYCODE_F10:
+      return ui::DomCode::F10;
+    case ARKUI_KEYCODE_F11:
+      return ui::DomCode::F11;
+    case ARKUI_KEYCODE_F12:
+      return ui::DomCode::F12;
+    case ARKUI_KEYCODE_NUMPAD_0:
+      return ui::DomCode::NUMPAD0;
+    case ARKUI_KEYCODE_NUMPAD_1:
+      return ui::DomCode::NUMPAD1;
+    case ARKUI_KEYCODE_NUMPAD_2:
+      return ui::DomCode::NUMPAD2;
+    case ARKUI_KEYCODE_NUMPAD_3:
+      return ui::DomCode::NUMPAD3;
+    case ARKUI_KEYCODE_NUMPAD_4:
+      return ui::DomCode::NUMPAD4;
+    case ARKUI_KEYCODE_NUMPAD_5:
+      return ui::DomCode::NUMPAD5;
+    case ARKUI_KEYCODE_NUMPAD_6:
+      return ui::DomCode::NUMPAD6;
+    case ARKUI_KEYCODE_NUMPAD_7:
+      return ui::DomCode::NUMPAD7;
+    case ARKUI_KEYCODE_NUMPAD_8:
+      return ui::DomCode::NUMPAD8;
+    case ARKUI_KEYCODE_NUMPAD_9:
+      return ui::DomCode::NUMPAD9;
+    case ARKUI_KEYCODE_DPAD_UP:
+      return ui::DomCode::ARROW_UP;
+    case ARKUI_KEYCODE_DPAD_DOWN:
+      return ui::DomCode::ARROW_DOWN;
+    case ARKUI_KEYCODE_DPAD_LEFT:
+      return ui::DomCode::ARROW_LEFT;
+    case ARKUI_KEYCODE_DPAD_RIGHT:
+      return ui::DomCode::ARROW_RIGHT;
+    case ARKUI_KEYCODE_DPAD_CENTER:
+    case ARKUI_KEYCODE_ENTER:
+      return ui::DomCode::ENTER;
+    case ARKUI_KEYCODE_NUMPAD_ENTER:
+      return ui::DomCode::NUMPAD_ENTER;
+    case ARKUI_KEYCODE_TAB:
+      return ui::DomCode::TAB;
+    case ARKUI_KEYCODE_SPACE:
+      return ui::DomCode::SPACE;
+    case ARKUI_KEYCODE_DEL:
+      return ui::DomCode::BACKSPACE;
+    case ARKUI_KEYCODE_FORWARD_DEL:
+      return ui::DomCode::DEL;
+    case ARKUI_KEYCODE_ESCAPE:
+      return ui::DomCode::ESCAPE;
+    case ARKUI_KEYCODE_PAGE_UP:
+      return ui::DomCode::PAGE_UP;
+    case ARKUI_KEYCODE_PAGE_DOWN:
+      return ui::DomCode::PAGE_DOWN;
+    case ARKUI_KEYCODE_MOVE_HOME:
+      return ui::DomCode::HOME;
+    case ARKUI_KEYCODE_MOVE_END:
+      return ui::DomCode::END;
+    case ARKUI_KEYCODE_INSERT:
+      return ui::DomCode::INSERT;
+    case ARKUI_KEYCODE_SHIFT_LEFT:
+      return ui::DomCode::SHIFT_LEFT;
+    case ARKUI_KEYCODE_SHIFT_RIGHT:
+      return ui::DomCode::SHIFT_RIGHT;
+    case ARKUI_KEYCODE_CTRL_LEFT:
+      return ui::DomCode::CONTROL_LEFT;
+    case ARKUI_KEYCODE_CTRL_RIGHT:
+      return ui::DomCode::CONTROL_RIGHT;
+    case ARKUI_KEYCODE_ALT_LEFT:
+      return ui::DomCode::ALT_LEFT;
+    case ARKUI_KEYCODE_ALT_RIGHT:
+      return ui::DomCode::ALT_RIGHT;
+    case ARKUI_KEYCODE_META_LEFT:
+      return ui::DomCode::META_LEFT;
+    case ARKUI_KEYCODE_META_RIGHT:
+      return ui::DomCode::META_RIGHT;
+    case ARKUI_KEYCODE_CAPS_LOCK:
+      return ui::DomCode::CAPS_LOCK;
+    case ARKUI_KEYCODE_SCROLL_LOCK:
+      return ui::DomCode::SCROLL_LOCK;
+    case ARKUI_KEYCODE_NUM_LOCK:
+      return ui::DomCode::NUM_LOCK;
+    case ARKUI_KEYCODE_NUMPAD_DIVIDE:
+      return ui::DomCode::NUMPAD_DIVIDE;
+    case ARKUI_KEYCODE_NUMPAD_MULTIPLY:
+      return ui::DomCode::NUMPAD_MULTIPLY;
+    case ARKUI_KEYCODE_NUMPAD_SUBTRACT:
+      return ui::DomCode::NUMPAD_SUBTRACT;
+    case ARKUI_KEYCODE_NUMPAD_ADD:
+      return ui::DomCode::NUMPAD_ADD;
+    case ARKUI_KEYCODE_NUMPAD_DOT:
+      return ui::DomCode::NUMPAD_DECIMAL;
+    case ARKUI_KEYCODE_NUMPAD_EQUALS:
+      return ui::DomCode::NUMPAD_EQUAL;
+    case ARKUI_KEYCODE_MENU:
+      return ui::DomCode::CONTEXT_MENU;
+    case ARKUI_KEYCODE_SYSRQ:
+      return ui::DomCode::PRINT_SCREEN;
+    case ARKUI_KEYCODE_BREAK:
+      return ui::DomCode::PAUSE;
+    case 10:  // OHOS KEYCODE_MEDIA_PLAY_PAUSE
+    case ARKUI_KEYCODE_MEDIA_PLAY:
+    case ARKUI_KEYCODE_MEDIA_PAUSE:
+      return ui::DomCode::MEDIA_PLAY_PAUSE;
+    case 11:  // OHOS KEYCODE_MEDIA_STOP
+      return ui::DomCode::MEDIA_STOP;
+    case 12:  // OHOS KEYCODE_MEDIA_NEXT
+      return ui::DomCode::MEDIA_TRACK_NEXT;
+    case 13:  // OHOS KEYCODE_MEDIA_PREVIOUS
+      return ui::DomCode::MEDIA_TRACK_PREVIOUS;
+    case ARKUI_KEYCODE_VOLUME_UP:
+      return ui::DomCode::VOLUME_UP;
+    case ARKUI_KEYCODE_VOLUME_DOWN:
+      return ui::DomCode::VOLUME_DOWN;
+    case ARKUI_KEYCODE_VOLUME_MUTE:
+    case ARKUI_KEYCODE_MUTE:
+      return ui::DomCode::VOLUME_MUTE;
+    case ARKUI_KEYCODE_COMMA:
+      return ui::DomCode::COMMA;
+    case ARKUI_KEYCODE_PERIOD:
+      return ui::DomCode::PERIOD;
+    case ARKUI_KEYCODE_MINUS:
+      return ui::DomCode::MINUS;
+    case ARKUI_KEYCODE_EQUALS:
+    case ARKUI_KEYCODE_PLUS:
+      return ui::DomCode::EQUAL;
+    case ARKUI_KEYCODE_SEMICOLON:
+      return ui::DomCode::SEMICOLON;
+    case ARKUI_KEYCODE_SLASH:
+      return ui::DomCode::SLASH;
+    case ARKUI_KEYCODE_GRAVE:
+      return ui::DomCode::BACKQUOTE;
+    case ARKUI_KEYCODE_LEFT_BRACKET:
+      return ui::DomCode::BRACKET_LEFT;
+    case ARKUI_KEYCODE_BACKSLASH:
+      return ui::DomCode::BACKSLASH;
+    case ARKUI_KEYCODE_RIGHT_BRACKET:
+      return ui::DomCode::BRACKET_RIGHT;
+    case ARKUI_KEYCODE_APOSTROPHE:
+      return ui::DomCode::QUOTE;
+    default:
+      return ui::DomCode::NONE;
+  }
+}
+
 bool IsSystemHardwareKey(int raw_key_code) {
   switch (raw_key_code) {
     case 1:  // OHOS KEYCODE_HOME
@@ -439,6 +676,10 @@ void OhosAuraInputRouter::ResetPointerState() {
   mouse_button_flags_ = 0;
   pinch_active_ = false;
   last_pinch_scale_ = 1.0;
+  touchpad_scroll_active_ = false;
+  last_touchpad_scroll_time_ = base::TimeTicks();
+  touchpad_velocity_x_ = 0.0f;
+  touchpad_velocity_y_ = 0.0f;
   last_pointer_type_.clear();
   last_pointer_dispatch_source_.clear();
   last_pointer_action_ = -1;
@@ -451,6 +692,7 @@ void OhosAuraInputRouter::ResetPointerState() {
   last_mouse_changed_button_flags_ = 0;
   recent_pointer_events_.clear();
   recent_key_events_.clear();
+  pressed_raw_key_codes_.clear();
   const gfx::AcceleratedWidget widget = GetBoundWidget();
   if (component_id_.empty() || widget != gfx::kNullAcceleratedWidget) {
     ui::OhosEventSource::ResetPointerCaptures(widget);
@@ -801,11 +1043,24 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
 
   if (*pointer_type == "wheel") {
     const int axis_action = event->FindInt("axisAction").value_or(*action);
+    const int axis_tool_type = event->FindInt("toolType").value_or(0);
+    const std::optional<bool> has_pinch_axis = event->FindBool("hasPinchAxis");
     const double pinch_scale = FindNumber(*event, "pinchScale").value_or(0.0);
+    const std::optional<double> delta_x = FindNumber(*event, "deltaX");
+    const std::optional<double> delta_y = FindNumber(*event, "deltaY");
+    const bool has_scroll_delta =
+        (delta_x && *delta_x != 0.0) || (delta_y && *delta_y != 0.0);
     const base::TimeTicks event_time =
         NormalizeOhosTimestamp(raw_timestamp_ns);
-    if (pinch_scale > 0.0 ||
-        (pinch_active_ && (axis_action == 3 || axis_action == 4))) {
+    const bool is_pinch_event =
+        has_pinch_axis.has_value()
+            ? (*has_pinch_axis ||
+               (pinch_active_ && (axis_action == 3 || axis_action == 4)))
+            : ((pinch_scale > 0.0 &&
+                (pinch_active_ || std::abs(pinch_scale - 1.0) > 1e-4 ||
+                 !has_scroll_delta)) ||
+               (pinch_active_ && (axis_action == 3 || axis_action == 4)));
+    if (is_pinch_event) {
       ui::UpdateOhosCursorScreenPoint(gfx::ToRoundedPoint(root_location));
       if (!pinch_active_ || axis_action == 1) {
         ui::GestureEventDetails begin_details(ui::EventType::kGesturePinchBegin);
@@ -819,6 +1074,24 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
         last_pinch_scale_ = pinch_scale > 0.0 ? pinch_scale : 1.0;
       }
       if (axis_action == 3 || axis_action == 4) {
+        // Emit any final scale delta carried on ACTION_END before ending the
+        // pinch gesture so quick pinches do not lose their terminal step.
+        if (pinch_scale > 0.0 && last_pinch_scale_ > 0.0 &&
+            std::abs(pinch_scale - last_pinch_scale_) > 1e-4) {
+          const float final_step =
+              static_cast<float>(pinch_scale / last_pinch_scale_);
+          ui::GestureEventDetails final_update_details(
+              ui::EventType::kGesturePinchUpdate);
+          final_update_details.set_device_type(
+              ui::GestureDeviceType::DEVICE_TOUCHPAD);
+          final_update_details.set_scale(final_step);
+          auto final_update_event = std::make_unique<ui::GestureEvent>(
+              location.x(), location.y(), event_flags_, event_time,
+              final_update_details);
+          final_update_event->set_root_location_f(root_location);
+          ui::OhosEventSource::PostEvent(std::move(final_update_event),
+                                         target_widget);
+        }
         ui::GestureEventDetails end_details(ui::EventType::kGesturePinchEnd);
         end_details.set_device_type(ui::GestureDeviceType::DEVICE_TOUCHPAD);
         auto end_event = std::make_unique<ui::GestureEvent>(
@@ -846,17 +1119,149 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
       return;
     }
 
-    std::optional<double> delta_x = FindNumber(*event, "deltaX");
-    std::optional<double> delta_y = FindNumber(*event, "deltaY");
+    // Touchpad two-finger scroll (UI_INPUT_EVENT_TOOL_TYPE_TOUCHPAD == 4):
+    // HarmonyOS reports per-frame pixel deltas directly. Dispatch as
+    // ui::ScrollEvent to preserve sub-pixel precision and synthesize a native
+    // kScrollFlingStart inertial coast on lift.
+    constexpr int kOhosToolTypeTouchpad = 4;
+    if (axis_tool_type == kOhosToolTypeTouchpad) {
+      const float scroll_dx = static_cast<float>(delta_x.value_or(0.0));
+      const float scroll_dy = static_cast<float>(delta_y.value_or(0.0));
+      const int scroll_flags = event_flags_ | mouse_button_flags_;
+      ui::UpdateOhosCursorScreenPoint(gfx::ToRoundedPoint(root_location));
+      if (axis_action == 1) {
+        ui::OhosEventSource::PostEvent(
+            std::make_unique<ui::ScrollEvent>(
+                ui::EventType::kScrollFlingCancel, location, root_location,
+                event_time, scroll_flags, 0.0f, 0.0f, 0.0f, 0.0f,
+                /*finger_count=*/2),
+            target_widget);
+        touchpad_scroll_active_ = true;
+        touchpad_velocity_x_ = 0.0f;
+        touchpad_velocity_y_ = 0.0f;
+        last_touchpad_scroll_time_ = event_time;
+        if (has_scroll_delta) {
+          ui::OhosEventSource::PostEvent(
+              std::make_unique<ui::ScrollEvent>(
+                  ui::EventType::kScroll, location, root_location, event_time,
+                  scroll_flags, scroll_dx, scroll_dy, scroll_dx, scroll_dy,
+                  /*finger_count=*/2, ui::EventMomentumPhase::NONE,
+                  ui::ScrollEventPhase::kBegan),
+              target_widget);
+        }
+        return;
+      }
+      if (axis_action == 3 || axis_action == 4) {
+        if (!touchpad_scroll_active_) {
+          return;
+        }
+        if (has_scroll_delta) {
+          const double dt_s =
+              (event_time - last_touchpad_scroll_time_).InSecondsF();
+          if (dt_s >= 0.001 && dt_s <= 0.1) {
+            constexpr float kMaxFlingVelocity = 12000.0f;
+            const float inst_vx = std::clamp(
+                static_cast<float>(scroll_dx / dt_s), -kMaxFlingVelocity,
+                kMaxFlingVelocity);
+            const float inst_vy = std::clamp(
+                static_cast<float>(scroll_dy / dt_s), -kMaxFlingVelocity,
+                kMaxFlingVelocity);
+            touchpad_velocity_x_ = 0.6f * inst_vx + 0.4f * touchpad_velocity_x_;
+            touchpad_velocity_y_ = 0.6f * inst_vy + 0.4f * touchpad_velocity_y_;
+            last_touchpad_scroll_time_ = event_time;
+          }
+          ui::OhosEventSource::PostEvent(
+              std::make_unique<ui::ScrollEvent>(
+                  ui::EventType::kScroll, location, root_location, event_time,
+                  scroll_flags, scroll_dx, scroll_dy, scroll_dx, scroll_dy,
+                  /*finger_count=*/2, ui::EventMomentumPhase::NONE,
+                  ui::ScrollEventPhase::kUpdate),
+              target_widget);
+        }
+        const float speed =
+            std::hypot(touchpad_velocity_x_, touchpad_velocity_y_);
+        const bool recent_motion =
+            (event_time - last_touchpad_scroll_time_) <= base::Milliseconds(80);
+        if (axis_action == 3 && speed >= 50.0f && recent_motion) {
+          ui::OhosEventSource::PostEvent(
+              std::make_unique<ui::ScrollEvent>(
+                  ui::EventType::kScrollFlingStart, location, root_location,
+                  event_time, scroll_flags, touchpad_velocity_x_,
+                  touchpad_velocity_y_, touchpad_velocity_x_,
+                  touchpad_velocity_y_, /*finger_count=*/2,
+                  ui::EventMomentumPhase::BEGAN, ui::ScrollEventPhase::kNone),
+              target_widget);
+        } else {
+          ui::OhosEventSource::PostEvent(
+              std::make_unique<ui::ScrollEvent>(
+                  ui::EventType::kScroll, location, root_location, event_time,
+                  scroll_flags, 0.0f, 0.0f, 0.0f, 0.0f, /*finger_count=*/2,
+                  ui::EventMomentumPhase::NONE, ui::ScrollEventPhase::kEnd),
+              target_widget);
+        }
+        touchpad_scroll_active_ = false;
+        touchpad_velocity_x_ = 0.0f;
+        touchpad_velocity_y_ = 0.0f;
+        return;
+      }
+      if (!has_scroll_delta) {
+        return;
+      }
+      ui::ScrollEventPhase scroll_phase = ui::ScrollEventPhase::kUpdate;
+      if (!touchpad_scroll_active_) {
+        ui::OhosEventSource::PostEvent(
+            std::make_unique<ui::ScrollEvent>(
+                ui::EventType::kScrollFlingCancel, location, root_location,
+                event_time, scroll_flags, 0.0f, 0.0f, 0.0f, 0.0f,
+                /*finger_count=*/2),
+            target_widget);
+        touchpad_scroll_active_ = true;
+        touchpad_velocity_x_ = 0.0f;
+        touchpad_velocity_y_ = 0.0f;
+        scroll_phase = ui::ScrollEventPhase::kBegan;
+      } else {
+        const double dt_s =
+            (event_time - last_touchpad_scroll_time_).InSecondsF();
+        if (dt_s >= 0.001 && dt_s <= 0.1) {
+          constexpr float kMaxFlingVelocity = 12000.0f;
+          const float inst_vx = std::clamp(
+              static_cast<float>(scroll_dx / dt_s), -kMaxFlingVelocity,
+              kMaxFlingVelocity);
+          const float inst_vy = std::clamp(
+              static_cast<float>(scroll_dy / dt_s), -kMaxFlingVelocity,
+              kMaxFlingVelocity);
+          touchpad_velocity_x_ = 0.6f * inst_vx + 0.4f * touchpad_velocity_x_;
+          touchpad_velocity_y_ = 0.6f * inst_vy + 0.4f * touchpad_velocity_y_;
+        }
+      }
+      last_touchpad_scroll_time_ = event_time;
+      ui::OhosEventSource::PostEvent(
+          std::make_unique<ui::ScrollEvent>(
+              ui::EventType::kScroll, location, root_location, event_time,
+              scroll_flags, scroll_dx, scroll_dy, scroll_dx, scroll_dy,
+              /*finger_count=*/2, ui::EventMomentumPhase::NONE, scroll_phase),
+          target_widget);
+      return;
+    }
+
     if (!delta_x || !delta_y || (*delta_x == 0 && *delta_y == 0)) {
       return;
     }
+    // HarmonyOS native mouse wheel axis values are reported in degrees (15 deg
+    // per standard detent, pre-multiplied by system scroll step), whereas
+    // Chromium's MouseWheelEvent uses kWheelDelta (120) per detent.
+    const double wheel_scale =
+        dispatch_source == "native"
+            ? (static_cast<double>(ui::MouseWheelEvent::kWheelDelta) / 15.0)
+            : 1.0;
+    const int offset_x = ToWheelOffset(*delta_x * wheel_scale);
+    const int offset_y = ToWheelOffset(*delta_y * wheel_scale);
+    last_wheel_offset_y_ = offset_y;
     ui::UpdateOhosCursorScreenPoint(gfx::ToRoundedPoint(root_location));
     ui::OhosEventSource::PostEvent(
         std::make_unique<ui::MouseWheelEvent>(
-            gfx::Vector2d(ToWheelOffset(*delta_x), ToWheelOffset(*delta_y)),
-            location, root_location, event_time,
-            event_flags_ | mouse_button_flags_, 0),
+            gfx::Vector2d(offset_x, offset_y), location, root_location,
+            event_time, event_flags_ | mouse_button_flags_, 0),
         target_widget);
     return;
   }
@@ -954,6 +1359,7 @@ bool OhosAuraInputRouter::DispatchKeyEvent(const std::string& event_json) {
   const std::u16string text =
       key_text ? base::UTF8ToUTF16(*key_text) : std::u16string();
   const ui::KeyboardCode key_code = ToKeyboardCode(*raw_key_code);
+  const ui::DomCode dom_code = ToDomCode(*raw_key_code);
   const bool has_composed_text = key_code == ui::VKEY_UNKNOWN && key_text &&
                                  !key_text->empty() &&
                                  key_text->rfind("KEYCODE_", 0) != 0;
@@ -974,7 +1380,7 @@ bool OhosAuraInputRouter::DispatchKeyEvent(const std::string& event_json) {
       for (char16_t character : text) {
         ui::OhosEventSource::PostEvent(
             std::make_unique<ui::KeyEvent>(ui::KeyEvent::FromCharacter(
-                character, key_code, ui::DomCode::NONE, event_flags_)),
+                character, key_code, dom_code, event_flags_)),
             target);
       }
     }
@@ -983,6 +1389,13 @@ bool OhosAuraInputRouter::DispatchKeyEvent(const std::string& event_json) {
   if (!focused_) {
     WVLOG_I("Aura input router regained focus from key event");
     focused_ = true;
+  }
+
+  bool is_repeat = false;
+  if (pressed) {
+    is_repeat = !pressed_raw_key_codes_.insert(*raw_key_code).second;
+  } else {
+    pressed_raw_key_codes_.erase(*raw_key_code);
   }
 
   std::optional<double> mod_states = FindNumber(*event, "modifierStates");
@@ -1015,16 +1428,32 @@ bool OhosAuraInputRouter::DispatchKeyEvent(const std::string& event_json) {
     event_flags_ ^= ui::EF_CAPS_LOCK_ON;
   }
 
+  const int key_event_flags =
+      event_flags_ | (is_repeat ? ui::EF_IS_REPEAT : 0);
+  last_key_dom_code_ = dom_code;
+  last_key_event_flags_ = key_event_flags;
+
   const ui::EventType event_type =
       pressed ? ui::EventType::kKeyPressed : ui::EventType::kKeyReleased;
   // To this component's window: see OhosEventSource::ResolveDispatchTarget.
   const gfx::AcceleratedWidget target = GetBoundWidget();
   const base::TimeTicks key_time =
       NormalizeOhosTimestamp(ExtractEventTimestampNs(*event).value_or(0));
-  bool posted = ui::OhosEventSource::PostEvent(
-      std::make_unique<ui::KeyEvent>(event_type, key_code, event_flags_,
-                                     key_time),
-      target);
+  const bool has_direct_printable_text =
+      pressed && key_code != ui::VKEY_UNKNOWN && text.size() == 1 &&
+      key_text && key_text->rfind("KEYCODE_", 0) != 0 && text[0] >= 0x20 &&
+      text[0] != 0x7f &&
+      !(event_flags_ &
+        (ui::EF_CONTROL_DOWN | ui::EF_ALT_DOWN | ui::EF_COMMAND_DOWN));
+  std::unique_ptr<ui::KeyEvent> key_event =
+      has_direct_printable_text
+          ? std::make_unique<ui::KeyEvent>(
+                event_type, key_code, dom_code, key_event_flags,
+                ui::DomKey::FromCharacter(text[0]), key_time)
+          : std::make_unique<ui::KeyEvent>(event_type, key_code, dom_code,
+                                           key_event_flags, key_time);
+  bool posted =
+      ui::OhosEventSource::PostEvent(std::move(key_event), target);
   if (!posted) {
     WVLOG_W("Aura input router could not post key event code=%{public}d",
             *raw_key_code);
@@ -1037,7 +1466,7 @@ bool OhosAuraInputRouter::DispatchKeyEvent(const std::string& event_json) {
       posted =
           ui::OhosEventSource::PostEvent(
               std::make_unique<ui::KeyEvent>(ui::KeyEvent::FromCharacter(
-                  character, key_code, ui::DomCode::NONE, event_flags_)),
+                  character, key_code, dom_code, key_event_flags)),
               target) &&
           posted;
     }

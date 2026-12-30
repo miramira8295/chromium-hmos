@@ -64,6 +64,7 @@ class OhosAuraShellHost {
   std::string current_url_ = kChromiumHomeUrl;
   void* native_window_ = nullptr;
   bool initialized_ = false;
+  bool has_explicit_surface_density_ = false;
   bool has_screen_origin_ = false;
   double screen_x_ = 0.0;
   double screen_y_ = 0.0;

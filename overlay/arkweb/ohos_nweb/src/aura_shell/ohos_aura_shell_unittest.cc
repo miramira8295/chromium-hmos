@@ -1201,5 +1201,70 @@ TEST(NWebAuraShellTest, SeparateWindowsOpenAsForegroundTabs) {
                 WindowOpenDisposition::kCurrentTab));
 }
 
+TEST(NWebAuraShellTest, HardwareKeyMapsDomCodeAndTracksRepeat) {
+  base::test::SingleThreadTaskEnvironment task_environment;
+  ui::OhosEventSource event_source;
+  OhosAuraInputRouter router;
+
+  // ARKUI_KEYCODE_A = 2017, ARKUI_KEY_EVENT_DOWN = 0, UP = 1.
+  EXPECT_TRUE(router.DispatchKeyEvent(
+      R"({"action":0,"keyCode":2017,"keyText":"a","dispatchSource":"native"})"));
+  EXPECT_EQ(ui::DomCode::US_A, router.last_key_dom_code_for_testing());
+  EXPECT_EQ(0, router.last_key_event_flags_for_testing() & ui::EF_IS_REPEAT);
+
+  // Repeated KEY_DOWN while held sets EF_IS_REPEAT.
+  EXPECT_TRUE(router.DispatchKeyEvent(
+      R"({"action":0,"keyCode":2017,"keyText":"a","dispatchSource":"native"})"));
+  EXPECT_NE(0, router.last_key_event_flags_for_testing() & ui::EF_IS_REPEAT);
+
+  // Release clears pressed state so next press is not marked repeat.
+  EXPECT_TRUE(router.DispatchKeyEvent(
+      R"({"action":1,"keyCode":2017,"keyText":"","dispatchSource":"native"})"));
+  EXPECT_EQ(0, router.last_key_event_flags_for_testing() & ui::EF_IS_REPEAT);
+  EXPECT_TRUE(router.DispatchKeyEvent(
+      R"({"action":0,"keyCode":2017,"keyText":"a","dispatchSource":"native"})"));
+  EXPECT_EQ(0, router.last_key_event_flags_for_testing() & ui::EF_IS_REPEAT);
+}
+
+TEST(NWebAuraShellTest, NativeWheelScalesDetentsAndTouchpadScrollsAndPinches) {
+  base::test::SingleThreadTaskEnvironment task_environment;
+  ui::OhosEventSource event_source;
+  OhosAuraInputRouter router;
+
+  // Native mouse wheel reports 15 deg per detent; scale by kWheelDelta/15 = 8.
+  router.DispatchPointerEvent(
+      R"({"action":2,"axisAction":2,"pointerType":"wheel","dispatchSource":"native","toolType":3,"x":100,"y":100,"deltaX":0,"deltaY":-15,"pinchScale":1.0,"hasPinchAxis":false})");
+  EXPECT_EQ(-120, router.last_wheel_offset_y_for_testing());
+  EXPECT_FALSE(router.pinch_active_for_testing());
+
+  // Touchpad two-finger scroll (toolType=4) enters touchpad scroll stream and
+  // finishes cleanly on ACTION_END (3).
+  router.DispatchPointerEvent(
+      R"({"action":1,"axisAction":1,"pointerType":"wheel","dispatchSource":"native","toolType":4,"x":100,"y":100,"deltaX":0,"deltaY":-12.5,"hasPinchAxis":false})");
+  EXPECT_TRUE(router.touchpad_scroll_active_for_testing());
+  router.DispatchPointerEvent(
+      R"({"action":3,"axisAction":3,"pointerType":"wheel","dispatchSource":"native","toolType":4,"x":100,"y":100,"deltaX":0,"deltaY":0,"hasPinchAxis":false})");
+  EXPECT_FALSE(router.touchpad_scroll_active_for_testing());
+
+  // Pinch respects hasPinchAxis=true and ends cleanly on ACTION_END.
+  router.DispatchPointerEvent(
+      R"({"action":1,"axisAction":1,"pointerType":"wheel","dispatchSource":"native","toolType":4,"x":100,"y":100,"deltaX":0,"deltaY":0,"pinchScale":1.0,"hasPinchAxis":true})");
+  EXPECT_TRUE(router.pinch_active_for_testing());
+  router.DispatchPointerEvent(
+      R"({"action":3,"axisAction":3,"pointerType":"wheel","dispatchSource":"native","toolType":4,"x":100,"y":100,"deltaX":0,"deltaY":0,"pinchScale":1.25,"hasPinchAxis":true})");
+  EXPECT_FALSE(router.pinch_active_for_testing());
+}
+
+TEST(NWebAuraShellTest, AuxiliarySurfaceInheritsRealDisplayDensity) {
+  ui::UpdateOhosDisplayMetrics(gfx::Size(1316, 2832), 3.25f);
+  OhosAuraShellHost aux_host("aura_aux_density_test");
+  void* aux_window = reinterpret_cast<void*>(0x4321);
+
+  aux_host.OnNativeSurfaceCreated(aux_window, 0.0, 0.0, 800.0, 600.0);
+  EXPECT_DOUBLE_EQ(3.25, aux_host.surface_state().density);
+
+  aux_host.OnNativeSurfaceDestroyed(aux_window);
+}
+
 }  // namespace
 }  // namespace ohos_nweb

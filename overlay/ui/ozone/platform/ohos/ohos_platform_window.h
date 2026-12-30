@@ -41,6 +41,10 @@ class OhosPlatformWindow : public StubWindow,
   void Minimize() override;
   void Restore() override;
   PlatformWindowState GetPlatformWindowState() const override;
+  void SetCursor(scoped_refptr<PlatformCursor> cursor) override;
+  void MoveCursorTo(const gfx::Point& location) override;
+  void ConfineCursorToBounds(const gfx::Rect& bounds) override;
+  void ReleaseCapture() override;
 
   bool ShouldWindowContentsBeTransparent() const override;
 
@@ -69,6 +73,7 @@ class OhosPlatformWindow : public StubWindow,
   int OnDragEvent(OhosDragEvent event);
   void OnNativeSurfaceBoundsChanged(gfx::Rect bounds, float density);
   void SetWindowState(PlatformWindowState state);
+  void UnlockPlatformCursorIfNeeded();
   bool RunEmbeddedMoveLoop(int hittest, const gfx::Point& pointer);
   void UpdateEmbeddedMoveBounds(const gfx::Point& pointer);
 
@@ -78,6 +83,10 @@ class OhosPlatformWindow : public StubWindow,
   const bool anchored_;
   PlatformWindowState window_state_ = PlatformWindowState::kNormal;
   PlatformWindowState pre_fullscreen_state_ = PlatformWindowState::kNormal;
+  scoped_refptr<PlatformCursor> current_cursor_;
+  int32_t last_pointer_style_ = -1;
+  bool pointer_hidden_ = false;
+  bool cursor_locked_ = false;
   // Set while the page's own drag is out in the system and StartDrag is
   // sitting in its nested loop.
   base::OnceClosure end_source_drag_;

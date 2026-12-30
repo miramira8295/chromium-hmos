@@ -4,6 +4,9 @@
 
 #include "chrome/browser/ui/ohos/shell_context_menu_ohos.h"
 
+#include <dlfcn.h>
+#include <sensors/vibrator.h>
+
 #include <string_view>
 #include <utility>
 
@@ -36,6 +39,29 @@ namespace chrome::ohos {
 namespace {
 
 constexpr char kContextMenuSwitch[] = "ohos-context-menu";
+
+void TriggerTouchHapticMs(int32_t duration_ms) {
+  using PlayVibrationFn = int32_t (*)(int32_t, Vibrator_Attribute);
+  static const PlayVibrationFn play_vibration = []() -> PlayVibrationFn {
+    if (void* sym = dlsym(RTLD_DEFAULT, "OH_Vibrator_PlayVibration")) {
+      return reinterpret_cast<PlayVibrationFn>(sym);
+    }
+    void* dl = dlopen("libohvibrator.z.so", RTLD_LAZY | RTLD_LOCAL);
+    if (!dl) {
+      dl = dlopen("libohvibrator.so", RTLD_LAZY | RTLD_LOCAL);
+    }
+    return dl ? reinterpret_cast<PlayVibrationFn>(
+                    dlsym(dl, "OH_Vibrator_PlayVibration"))
+              : nullptr;
+  }();
+  if (!play_vibration || duration_ms <= 0) {
+    return;
+  }
+  Vibrator_Attribute attr{};
+  attr.vibratorId = 0;
+  attr.usage = VIBRATOR_USAGE_TOUCH;
+  play_vibration(duration_ms, attr);
+}
 
 // What the shell may ask for, and the Chromium command behind each. The list
 // is also the order supportedActions is reported in. Inspect, cast, picture in
@@ -423,6 +449,9 @@ bool HandOffContextMenuToShell(
   if (!DispatchAuraShellRuntimeEvent(web_contents, std::move(event))) {
     LOG(WARNING) << "OHOS shell context menu has no window to go to";
     CurrentSession().reset();
+  } else if (MenuSourceName(CurrentSession()->menu()->params().source_type) ==
+             "touch") {
+    TriggerTouchHapticMs(12);
   }
   return true;
 }

@@ -1,5 +1,7 @@
 #include "ui/ozone/platform/ohos/ohos_platform_window.h"
 
+#include <dlfcn.h>
+
 #include <algorithm>
 #include <cmath>
 
@@ -7,10 +9,12 @@
 #include "base/run_loop.h"
 #include "base/strings/utf_string_conversions.h"
 #include "ui/base/cursor/cursor.h"
+#include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
 #include "ui/base/hit_test.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/base/dragdrop/drag_drop_types.h"
 #include "ui/base/dragdrop/os_exchange_data.h"
+#include "ui/ozone/common/bitmap_cursor.h"
 #include "ui/platform_window/wm/wm_drop_handler.h"
 
 #include "base/functional/bind.h"
@@ -24,6 +28,157 @@
 #include "ui/platform_window/wm/wm_move_loop_handler.h"
 
 namespace ui {
+
+namespace {
+
+// OpenHarmony multimodalinput Input_PointerStyle values (oh_pointer_style.h,
+// API 22+). Kept numeric and invoked via dlsym so older SDK/OS levels degrade
+// cleanly without link-time dependencies.
+int32_t ToOhosPointerStyle(mojom::CursorType type) {
+  switch (type) {
+    case mojom::CursorType::kEastResize:
+      return 1;   // EAST
+    case mojom::CursorType::kWestResize:
+      return 2;   // WEST
+    case mojom::CursorType::kSouthResize:
+      return 3;   // SOUTH
+    case mojom::CursorType::kNorthResize:
+      return 4;   // NORTH
+    case mojom::CursorType::kEastWestResize:
+    case mojom::CursorType::kEastWestNoResize:
+      return 5;   // WEST_EAST
+    case mojom::CursorType::kNorthSouthResize:
+    case mojom::CursorType::kNorthSouthNoResize:
+      return 6;   // NORTH_SOUTH
+    case mojom::CursorType::kNorthEastResize:
+      return 7;   // NORTH_EAST
+    case mojom::CursorType::kNorthWestResize:
+      return 8;   // NORTH_WEST
+    case mojom::CursorType::kSouthEastResize:
+      return 9;   // SOUTH_EAST
+    case mojom::CursorType::kSouthWestResize:
+      return 10;  // SOUTH_WEST
+    case mojom::CursorType::kNorthEastSouthWestResize:
+    case mojom::CursorType::kNorthEastSouthWestNoResize:
+      return 11;  // NORTH_EAST_SOUTH_WEST
+    case mojom::CursorType::kNorthWestSouthEastResize:
+    case mojom::CursorType::kNorthWestSouthEastNoResize:
+      return 12;  // NORTH_WEST_SOUTH_EAST
+    case mojom::CursorType::kCross:
+    case mojom::CursorType::kCell:
+      return 13;  // CROSS
+    case mojom::CursorType::kCopy:
+    case mojom::CursorType::kDndCopy:
+    case mojom::CursorType::kAlias:
+    case mojom::CursorType::kDndLink:
+      return 14;  // CURSOR_COPY
+    case mojom::CursorType::kNotAllowed:
+    case mojom::CursorType::kNoDrop:
+    case mojom::CursorType::kDndNone:
+      return 15;  // CURSOR_FORBID
+    case mojom::CursorType::kGrabbing:
+      return 17;  // HAND_GRABBING
+    case mojom::CursorType::kGrab:
+      return 18;  // HAND_OPEN
+    case mojom::CursorType::kHand:
+      return 19;  // HAND_POINTING
+    case mojom::CursorType::kHelp:
+      return 20;  // HELP
+    case mojom::CursorType::kMove:
+    case mojom::CursorType::kDndMove:
+      return 21;  // MOVE
+    case mojom::CursorType::kColumnResize:
+      return 22;  // RESIZE_LEFT_RIGHT
+    case mojom::CursorType::kRowResize:
+      return 23;  // RESIZE_UP_DOWN
+    case mojom::CursorType::kIBeam:
+      return 26;  // TEXT_CURSOR
+    case mojom::CursorType::kZoomIn:
+      return 27;  // ZOOM_IN
+    case mojom::CursorType::kZoomOut:
+      return 28;  // ZOOM_OUT
+    case mojom::CursorType::kEastPanning:
+      return 29;  // MIDDLE_BTN_EAST
+    case mojom::CursorType::kWestPanning:
+      return 30;  // MIDDLE_BTN_WEST
+    case mojom::CursorType::kSouthPanning:
+      return 31;  // MIDDLE_BTN_SOUTH
+    case mojom::CursorType::kNorthPanning:
+      return 32;  // MIDDLE_BTN_NORTH
+    case mojom::CursorType::kMiddlePanningVertical:
+      return 33;  // MIDDLE_BTN_NORTH_SOUTH
+    case mojom::CursorType::kNorthEastPanning:
+      return 34;  // MIDDLE_BTN_NORTH_EAST
+    case mojom::CursorType::kNorthWestPanning:
+      return 35;  // MIDDLE_BTN_NORTH_WEST
+    case mojom::CursorType::kSouthEastPanning:
+      return 36;  // MIDDLE_BTN_SOUTH_EAST
+    case mojom::CursorType::kSouthWestPanning:
+      return 37;  // MIDDLE_BTN_SOUTH_WEST
+    case mojom::CursorType::kMiddlePanning:
+      return 38;  // MIDDLE_BTN_NORTH_SOUTH_WEST_EAST
+    case mojom::CursorType::kVerticalText:
+      return 39;  // HORIZONTAL_TEXT_CURSOR
+    case mojom::CursorType::kWait:
+      return 42;  // LOADING
+    case mojom::CursorType::kProgress:
+      return 43;  // RUNNING
+    case mojom::CursorType::kMiddlePanningHorizontal:
+      return 44;  // MIDDLE_BTN_EAST_WEST
+    default:
+      return 0;   // DEFAULT
+  }
+}
+
+struct OhosCursorApi {
+  using SetPointerStyleFn = int32_t (*)(int32_t window_id, int32_t style);
+  using SetPointerVisibleFn = int32_t (*)(bool visible);
+  using LockCursorFn = int32_t (*)(int32_t window_id,
+                                   bool is_cursor_follow_movement);
+  using UnlockCursorFn = int32_t (*)(int32_t window_id);
+
+  SetPointerStyleFn set_pointer_style = nullptr;
+  SetPointerVisibleFn set_pointer_visible = nullptr;
+  LockCursorFn lock_cursor = nullptr;
+  UnlockCursorFn unlock_cursor = nullptr;
+};
+
+const OhosCursorApi& GetOhosCursorApi() {
+  static const OhosCursorApi api = []() {
+    OhosCursorApi resolved;
+    void* input_dl = dlopen("libohinput.so", RTLD_LAZY | RTLD_LOCAL);
+    if (!input_dl) {
+      input_dl = dlopen("libohinput.z.so", RTLD_LAZY | RTLD_LOCAL);
+    }
+    if (input_dl) {
+      resolved.set_pointer_style =
+          reinterpret_cast<OhosCursorApi::SetPointerStyleFn>(
+              dlsym(input_dl, "OH_Input_SetPointerStyle"));
+      resolved.set_pointer_visible =
+          reinterpret_cast<OhosCursorApi::SetPointerVisibleFn>(
+              dlsym(input_dl, "OH_Input_SetPointerVisible"));
+    }
+#if defined(__aarch64__)
+    const char* wm_path = "/system/lib64/ndk/libnative_window_manager.so";
+#else
+    const char* wm_path = "/system/lib/ndk/libnative_window_manager.so";
+#endif
+    void* wm_dl = dlopen(wm_path, RTLD_LAZY | RTLD_LOCAL);
+    if (!wm_dl) {
+      wm_dl = dlopen("libnative_window_manager.so", RTLD_LAZY | RTLD_LOCAL);
+    }
+    if (wm_dl) {
+      resolved.lock_cursor = reinterpret_cast<OhosCursorApi::LockCursorFn>(
+          dlsym(wm_dl, "OH_WindowManager_LockCursor"));
+      resolved.unlock_cursor = reinterpret_cast<OhosCursorApi::UnlockCursorFn>(
+          dlsym(wm_dl, "OH_WindowManager_UnlockCursor"));
+    }
+    return resolved;
+  }();
+  return api;
+}
+
+}  // namespace
 
 OhosPlatformWindow::OhosPlatformWindow(PlatformWindowDelegate* delegate,
                                        const gfx::Rect& bounds,
@@ -83,6 +238,7 @@ OhosPlatformWindow::OhosPlatformWindow(PlatformWindowDelegate* delegate,
 }
 
 OhosPlatformWindow::~OhosPlatformWindow() {
+  UnlockPlatformCursorIfNeeded();
   EndMoveLoop();
   CancelDrag();
   SetWmMoveResizeHandler(this, nullptr);
@@ -107,6 +263,7 @@ void OhosPlatformWindow::Show(bool inactive) {
 }
 
 void OhosPlatformWindow::Hide() {
+  UnlockPlatformCursorIfNeeded();
   EndMoveLoop();
   CancelDrag();
   Deactivate();
@@ -250,6 +407,7 @@ void OhosPlatformWindow::Activate() {
 }
 
 void OhosPlatformWindow::Deactivate() {
+  UnlockPlatformCursorIfNeeded();
   if (!adapter_.IsFocused()) {
     return;
   }
@@ -302,6 +460,93 @@ void OhosPlatformWindow::Restore() {
 
 PlatformWindowState OhosPlatformWindow::GetPlatformWindowState() const {
   return window_state_;
+}
+
+void OhosPlatformWindow::SetCursor(scoped_refptr<PlatformCursor> cursor) {
+  current_cursor_ = cursor;
+  const OhosCursorApi& api = GetOhosCursorApi();
+  const auto bitmap_cursor =
+      cursor ? BitmapCursor::FromPlatformCursor(cursor) : nullptr;
+  const bool hide =
+      !bitmap_cursor || bitmap_cursor->type() == mojom::CursorType::kNone;
+  if (hide) {
+    if (!pointer_hidden_ && api.set_pointer_visible) {
+      api.set_pointer_visible(false);
+      pointer_hidden_ = true;
+    }
+    return;
+  }
+  if (pointer_hidden_ && api.set_pointer_visible) {
+    api.set_pointer_visible(true);
+    pointer_hidden_ = false;
+  }
+  if (!api.set_pointer_style) {
+    return;
+  }
+  const int32_t style = ToOhosPointerStyle(bitmap_cursor->type());
+  if (style == last_pointer_style_) {
+    return;
+  }
+  const int32_t window_id =
+      GetOhosApplicationWindowIdForWidget(adapter_.GetAcceleratedWidget());
+  if (window_id <= 0) {
+    return;
+  }
+  if (api.set_pointer_style(window_id, style) == 0) {
+    last_pointer_style_ = style;
+  }
+}
+
+void OhosPlatformWindow::MoveCursorTo(const gfx::Point& location) {
+  const gfx::Rect bounds = adapter_.GetBounds();
+  UpdateOhosCursorScreenPoint(
+      gfx::Point(bounds.x() + location.x(), bounds.y() + location.y()));
+}
+
+void OhosPlatformWindow::ConfineCursorToBounds(const gfx::Rect& bounds) {
+  if (bounds.IsEmpty()) {
+    UnlockPlatformCursorIfNeeded();
+    return;
+  }
+  if (cursor_locked_) {
+    return;
+  }
+  const OhosCursorApi& api = GetOhosCursorApi();
+  if (!api.lock_cursor) {
+    return;
+  }
+  const int32_t window_id =
+      GetOhosApplicationWindowIdForWidget(adapter_.GetAcceleratedWidget());
+  if (window_id <= 0) {
+    return;
+  }
+  if (api.lock_cursor(window_id, /*is_cursor_follow_movement=*/false) == 0) {
+    cursor_locked_ = true;
+  }
+}
+
+void OhosPlatformWindow::ReleaseCapture() {
+  UnlockPlatformCursorIfNeeded();
+  StubWindow::ReleaseCapture();
+}
+
+void OhosPlatformWindow::UnlockPlatformCursorIfNeeded() {
+  if (cursor_locked_) {
+    cursor_locked_ = false;
+    const OhosCursorApi& api = GetOhosCursorApi();
+    const int32_t window_id =
+        GetOhosApplicationWindowIdForWidget(adapter_.GetAcceleratedWidget());
+    if (api.unlock_cursor && window_id > 0) {
+      api.unlock_cursor(window_id);
+    }
+  }
+  if (pointer_hidden_) {
+    pointer_hidden_ = false;
+    const OhosCursorApi& api = GetOhosCursorApi();
+    if (api.set_pointer_visible) {
+      api.set_pointer_visible(true);
+    }
+  }
 }
 
 bool OhosPlatformWindow::ShouldWindowContentsBeTransparent() const {

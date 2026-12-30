@@ -28,10 +28,12 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <dlfcn.h>
 #include <limits>
 #include <map>
 #include <memory>
 #include <optional>
+#include <sensors/vibrator.h>
 #include <set>
 #include <string_view>
 #include <tuple>
@@ -4944,10 +4946,47 @@ void ApplyWindowStateOnUiThread(gfx::AcceleratedWidget widget, int attempt) {
 // for Chrome on Android: only once the page is at the top, not when a
 // scroller inside it takes the pull, not with overscroll-behavior-y set, and
 // it reloads the page itself when a release is far enough.
+void TriggerPullRefreshHapticTick() {
+  using PlayVibrationFn = int32_t (*)(int32_t, Vibrator_Attribute);
+  static const PlayVibrationFn play_vibration = []() -> PlayVibrationFn {
+    if (void* sym = dlsym(RTLD_DEFAULT, "OH_Vibrator_PlayVibration")) {
+      return reinterpret_cast<PlayVibrationFn>(sym);
+    }
+    void* dl = dlopen("libohvibrator.z.so", RTLD_LAZY | RTLD_LOCAL);
+    if (!dl) {
+      dl = dlopen("libohvibrator.so", RTLD_LAZY | RTLD_LOCAL);
+    }
+    return dl ? reinterpret_cast<PlayVibrationFn>(
+                    dlsym(dl, "OH_Vibrator_PlayVibration"))
+              : nullptr;
+  }();
+  if (!play_vibration) {
+    return;
+  }
+  Vibrator_Attribute attr{};
+  attr.vibratorId = 0;
+  attr.usage = VIBRATOR_USAGE_TOUCH;
+  play_vibration(10, attr);
+}
+
 void OnPullToRefresh(content::WebContents* contents,
                      std::string_view state,
                      float value,
                      bool refresh) {
+  static float s_pull_threshold = 0.0f;
+  static bool s_pull_haptic_fired = false;
+  if (state == "start") {
+    s_pull_threshold = value;
+    s_pull_haptic_fired = false;
+  } else if (state == "pull") {
+    if (!s_pull_haptic_fired && s_pull_threshold > 0.0f &&
+        value >= s_pull_threshold) {
+      s_pull_haptic_fired = true;
+      TriggerPullRefreshHapticTick();
+    }
+  } else if (state == "release") {
+    s_pull_haptic_fired = false;
+  }
   BrowserWindowInterface* browser = FindBrowserForWebContents(contents);
   if (!browser) {
     return;
