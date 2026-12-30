@@ -104,6 +104,16 @@ class PageResources : public content::WebContentsObserver,
     CreateForWebContents(contents);
     return FromWebContents(contents);
   }
+  static bool IsSniffingEnabled(content::WebContents* contents) {
+    if (!contents) return false;
+    auto* self = FromWebContents(contents);
+    return self && self->sniffing_enabled_;
+  }
+  bool SetSniffingEnabled(bool enabled) {
+    const bool transitioned = enabled && !sniffing_enabled_;
+    sniffing_enabled_ = enabled;
+    return transitioned;
+  }
   std::string TabId() const {
     return base::NumberToString(sessions::SessionTabHelper::IdForTab(web_contents()).id());
   }
@@ -228,6 +238,7 @@ class PageResources : public content::WebContentsObserver,
   std::string navigation_ = base::UnguessableToken::Create().ToString();
   size_t metadata_bytes_ = 0, images_ = 0;
   bool truncated_ = false;
+  bool sniffing_enabled_ = false;
   base::OneShotTimer notification_;
   WEB_CONTENTS_USER_DATA_KEY_DECL();
 };
@@ -345,6 +356,8 @@ class ResourceFactory : public network::mojom::URLLoaderFactory {
 
 void InstallFactory(content::RenderFrameHost* frame, network::URLLoaderFactoryBuilder& builder) {
   if (!frame) return;
+  auto* contents = content::WebContents::FromRenderFrameHost(frame);
+  if (!PageResources::IsSniffingEnabled(contents)) return;
   // A subresource factory can be built before commit. WeakDocumentPtr captured
   // here may still name the replaced document when the RFH is reused. Bind the
   // factory to its pending navigation, then validate that committed identity on
@@ -374,12 +387,15 @@ bool HandleCommand(const ShellCommandContext& context, std::string_view name,
       ResourceMenuLabel() = base::UTF8ToUTF16(*label);
     return true;
   }
-  if (name != "listResources" && name != "downloadResource" && name != "clearResources") return false;
+  if (name != "listResources" && name != "downloadResource" &&
+      name != "clearResources" && name != "setResourceSniffing") return false;
   auto* contents = context.browser ? context.browser->GetTabStripModel()->GetActiveWebContents() : nullptr;
   auto* page = contents ? PageResources::Get(contents) : nullptr;
   const auto* tab = command.FindString("tabId");
   base::DictValue event;
-  event.Set("event", name == "listResources" ? "resourceList" : "resourceActionResult");
+  event.Set("event", name == "listResources" ? "resourceList"
+                   : name == "setResourceSniffing" ? "resourceSniffingState"
+                                                   : "resourceActionResult");
   event.Set("requestId", ReadRequestId(command));
   event.Set("ok", false);
   if (!page || !tab || *tab != page->TabId()) {
@@ -387,8 +403,18 @@ bool HandleCommand(const ShellCommandContext& context, std::string_view name,
   }
   event.Set("tabId", page->TabId()); event.Set("navigationId", page->navigation());
   event.Set("protocolVersion", 1);
-  if (name == "listResources") {
+  if (name == "setResourceSniffing") {
+    const bool enabled = command.FindBool("enabled").value_or(true);
+    const bool just_enabled = page->SetSniffingEnabled(enabled);
+    event.Set("enabled", enabled);
+    event.Set("sniffingActive", enabled);
+    event.Set("sniffingJustEnabled", just_enabled);
+    event.Set("ok", true);
+  } else if (name == "listResources") {
+    const bool just_enabled = page->SetSniffingEnabled(true);
     event.Set("resources", page->List()); event.Set("truncated", page->truncated());
+    event.Set("sniffingActive", true);
+    event.Set("sniffingJustEnabled", just_enabled);
     event.Set("ok", true);
   } else if (auto* nav = command.FindString("navigationId"); !nav || *nav != page->navigation()) {
     event.Set("reason", "staleDocument");

@@ -1,0 +1,72 @@
+diff --git a/chrome/browser/component_updater/pki_metadata_fastpush_component_installer_policy.cc b/chrome/browser/component_updater/pki_metadata_fastpush_component_installer_policy.cc
+index 423508f0d13f42cc5594328adb4184de96545ec6..a0e38e593c5c76381a8964764256ab9e75c44e96 100644
+--- a/chrome/browser/component_updater/pki_metadata_fastpush_component_installer_policy.cc
++++ b/chrome/browser/component_updater/pki_metadata_fastpush_component_installer_policy.cc
+@@ -7,6 +7,7 @@
+ #include <stdint.h>
+ 
+ #include "base/containers/to_vector.h"
++#include "build/build_config.h"
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+ #include "chrome/browser/component_updater/pki_metadata_component_installer.h"
+@@ -37,7 +38,11 @@ bool PKIMetadataFastpushComponentInstallerPolicy::
+ 
+ bool PKIMetadataFastpushComponentInstallerPolicy::RequiresNetworkEncryption()
+     const {
++#if BUILDFLAG(IS_OHOS)
++  return true;
++#else
+   return false;
++#endif
+ }
+ 
+ update_client::CrxInstaller::Result
+diff --git a/mojo/public/cpp/bindings/sync_call_restrictions.h b/mojo/public/cpp/bindings/sync_call_restrictions.h
+index e743d58948893f77c993ced5d9eed2f33a6cbecc..4bbdb8f5e8c011c00335e9854a6961bb8ad8eb20 100644
+--- a/mojo/public/cpp/bindings/sync_call_restrictions.h
++++ b/mojo/public/cpp/bindings/sync_call_restrictions.h
+@@ -47,7 +47,6 @@ class WebAppShortcutCopierSyncCallHelper;
+ }  // namespace web_app
+ #endif
+ 
+-namespace chrome::ohos::adblock { class EarlyCosmetics; }
+ 
+ namespace mojo {
+ class ScopedAllowSyncCallForTesting;
+@@ -133,11 +132,6 @@ class COMPONENT_EXPORT(MOJO_CPP_BINDINGS) SyncCallRestrictions {
+ #endif
+ #if BUILDFLAG(IS_MAC)
+   friend class web_app::WebAppShortcutCopierSyncCallHelper;
+-#endif
+-#if BUILDFLAG(IS_OHOS)
+-  // One renderer -> browser query before the first page script. Matching runs
+-  // on a worker; the browser never waits on renderer work or network IO.
+-  friend class chrome::ohos::adblock::EarlyCosmetics;
+ #endif
+   // END ALLOWED USAGE.
+ 
+diff --git a/third_party/blink/common/loader/throttling_url_loader.cc b/third_party/blink/common/loader/throttling_url_loader.cc
+index 85e33e9ada46adcd68f17355db52ffcea81b5d72..5b9ee7902ad00439ac2656ae82b22a93dca189c2 100644
+--- a/third_party/blink/common/loader/throttling_url_loader.cc
++++ b/third_party/blink/common/loader/throttling_url_loader.cc
+@@ -342,6 +342,10 @@ void ThrottlingURLLoader::FollowRedirectForcingRestart() {
+ void ThrottlingURLLoader::ResetForFollowRedirect(
+     network::ResourceRequest& resource_request,
+     network::HttpRequestHeadersUpdateParams headers_update_params) {
++#if BUILDFLAG(IS_OHOS)
++  ohos_override_factory_.reset();
++  ohos_restart_on_follow_ = false;
++#endif
+   MergeRequestHeaders(std::move(headers_update_params));
+   // Call UpdateRequestHeaders() after headers are merged.
+   UpdateRequestHeaders(resource_request);
+@@ -570,7 +574,7 @@ void ThrottlingURLLoader::StartNow() {
+   auto factory = start_info_->url_loader_factory;
+ #if BUILDFLAG(IS_OHOS)
+   if (ohos_override_factory_)
+-    factory = ohos_override_factory_;
++    factory = std::move(ohos_override_factory_);
+ #endif
+   factory->CreateLoaderAndStart(
+       url_loader_.BindNewPipeAndPassReceiver(start_info_->task_runner),

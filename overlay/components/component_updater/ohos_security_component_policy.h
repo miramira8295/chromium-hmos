@@ -12,6 +12,7 @@ namespace component_updater {
 inline constexpr bool IsOhosSecurityComponent(std::string_view id) {
   return id == "hfnkpimlhhgieaddgfemjhofmfblmnib" ||  // CRLSet
          id == "efniojlnjndmcbiieegkicadnoecjjef" ||  // PKI Metadata
+         id == "oaanfgijljhkdknnacjidbpmmgnghhjj" ||  // PKI Metadata Fastpush
          id == "jflookgnkcckhobaglndicnbbgbonegd" ||  // Safety Tips
          id == "giekcmmlnklenlaomppkphknjmnnpneh" ||  // Certificate Error Assistant
          id == "khaoiebndkojlmppeemjhbpbandiljpe" ||    // File Type Policies

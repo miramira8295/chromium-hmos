@@ -52,7 +52,17 @@ bool GetDefaultUserDataDirectory(base::FilePath* result) {
 
 void GetUserCacheDirectory(const base::FilePath& profile_dir,
                            base::FilePath* result) {
-  *result = profile_dir.AppendASCII("Cache");
+  const base::CommandLine* command_line =
+      base::CommandLine::ForCurrentProcess();
+  if (command_line && command_line->HasSwitch(switches::kDiskCacheDir)) {
+    base::FilePath cache_dir =
+        command_line->GetSwitchValuePath(switches::kDiskCacheDir);
+    if (!cache_dir.empty()) {
+      *result = cache_dir.Append(profile_dir.BaseName());
+      return;
+    }
+  }
+  *result = profile_dir;
 }
 
 bool GetUserDocumentsDirectory(base::FilePath* result) {

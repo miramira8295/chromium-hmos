@@ -1,5 +1,6 @@
 // Copyright 2026 The Chromium Authors. BSD-style license in LICENSE.
 #include "chrome/renderer/ohos/adblock.h"
+#include <atomic>
 #include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
@@ -14,7 +15,8 @@
 #include "content/public/renderer/render_frame_observer_tracker.h"
 #include "gin/converter.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
-#include "mojo/public/cpp/bindings/sync_call_restrictions.h"
+#include "mojo/public/cpp/bindings/remote.h"
+#include "mojo/public/cpp/bindings/shared_remote.h"
 #include "net/base/net_errors.h"
 #include "net/url_request/redirect_info.h"
 #include "services/network/public/cpp/resource_request.h"
@@ -31,18 +33,33 @@
 #include "third_party/blink/public/web/web_script_source.h"
 #include "v8/include/v8.h"
 namespace chrome::ohos::adblock {
-class EarlyCosmetics {
- public:
-  static bool Fetch(mojom::Filter* filter,
-                    const blink::LocalFrameToken& token,
-                    const GURL& url,
-                    std::string* payload,
-                    uint64_t* revision) {
-    mojo::SyncCallRestrictions::ScopedAllowSyncCall allow;
-    return filter->StartCosmetics(token, url, payload, revision);
+struct Provider::SharedState {
+  mojo::SharedRemote<mojom::Filter> remote;
+  std::atomic<bool> active{true};
+
+  static void StartWatch(std::weak_ptr<SharedState> weak,
+                         bool has_known,
+                         bool known_active) {
+    auto self = weak.lock();
+    if (!self || !self->remote.is_bound() || !self->remote.is_connected())
+      return;
+    self->remote->WatchActiveState(
+        has_known, known_active,
+        mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+            base::BindOnce(
+                [](std::weak_ptr<SharedState> weak_state, bool next) {
+                  auto state = weak_state.lock();
+                  if (!state)
+                    return;
+                  state->active.store(next, std::memory_order_relaxed);
+                  StartWatch(weak_state, true, next);
+                },
+                std::move(weak)),
+            known_active));
   }
 };
 namespace {
+constexpr int kMaxZeroRevisionRetries = 8;
 std::string ResourceType(network::mojom::RequestDestination destination) {
   using D = network::mojom::RequestDestination;
   switch (destination) {
@@ -72,21 +89,21 @@ std::string ResourceType(network::mojom::RequestDestination destination) {
 }
 class Throttle : public DecisionThrottle {
  public:
-  Throttle(mojo::PendingRemote<mojom::Filter> remote,
+  Throttle(mojo::SharedRemote<mojom::Filter> remote,
            std::optional<blink::LocalFrameToken> frame,
            std::string type)
-      : pending_(std::move(remote)), frame_(frame), type_(std::move(type)) {}
+      : remote_(std::move(remote)), frame_(frame), type_(std::move(type)) {}
   void DetachFromCurrentSequence() override {
-    // Sync worker loads move the throttle to a loading sequence before any
-    // Will* callback. Keep the pipe pending until Check() runs there; no Mojo
-    // remote or weak callback has been bound to the creating sequence yet.
-    DCHECK(!remote_.is_bound());
+    // SharedRemote is thread-safe across worker sequence transfers.
+    DCHECK(!weak_.HasWeakPtrs());
   }
   void WillStartRequest(network::ResourceRequest* request,
                         bool* defer) override {
     Capture(*request);
-    source_ = request->request_initiator ? request->request_initiator->GetURL()
-                                         : GURL();
+    source_ = (request->request_initiator &&
+               !request->request_initiator->opaque())
+                  ? request->request_initiator->GetURL()
+                  : GURL();
     method_ = request->method;
     Check(request->url, defer);
   }
@@ -101,11 +118,8 @@ class Throttle : public DecisionThrottle {
 
  private:
   void Check(const GURL& url, bool* defer) {
-    if (!url.SchemeIsHTTPOrHTTPS())
-      return;
-    if (pending_)
-      remote_.Bind(std::move(pending_));
-    if (!remote_.is_connected())
+    if (!url.SchemeIsHTTPOrHTTPS() || !remote_.is_bound() ||
+        !remote_.is_connected())
       return;
     *defer = true;
     remote_->Check(
@@ -119,8 +133,7 @@ class Throttle : public DecisionThrottle {
                 weak_.GetWeakPtr()),
             mojom::Decision::New()));
   }
-  mojo::PendingRemote<mojom::Filter> pending_;
-  mojo::Remote<mojom::Filter> remote_;
+  mojo::SharedRemote<mojom::Filter> remote_;
   std::optional<blink::LocalFrameToken> frame_;
   std::string type_, method_;
   GURL source_;
@@ -141,8 +154,8 @@ class CosmeticObserver
     info.content_security_policy = blink::WebString::FromUtf8("");
     blink::SetIsolatedWorldInfo(ISOLATED_WORLD_ID_LUMIE_ADBLOCK, info);
   }
-  void DocumentStart() { Start(true); }
-  void DidFinishSameDocumentNavigation() override { Start(false); }
+  void DocumentStart() { Start(); }
+  void DidFinishSameDocumentNavigation() override { Start(); }
   void DidCommitProvisionalLoad(ui::PageTransition) override {
     weak_.InvalidateWeakPtrs();
     remote_.reset();
@@ -150,6 +163,9 @@ class CosmeticObserver
     key_ = blink::WebString();
     css_.clear();
     scriptlets_injected_ = false;
+    runtime_loaded_ = false;
+    procedural_active_ = false;
+    zero_revision_retries_ = 0;
   }
   void DidSetPageLifecycleState(blink::BFCacheStateChange change) override {
     if (change == blink::BFCacheStateChange::kStoredToBFCache) {
@@ -159,12 +175,12 @@ class CosmeticObserver
       remote_.reset();
       retry_.Stop();
     } else if (change == blink::BFCacheStateChange::kRestoredFromBFCache) {
-      Start(false);
+      Start();
     }
   }
 
  private:
-  void Start(bool early) {
+  void Start() {
     if (!render_frame() || !render_frame()->GetWebFrame())
       return;
     auto document = render_frame()->GetWebFrame()->GetDocument();
@@ -174,20 +190,9 @@ class CosmeticObserver
     weak_.InvalidateWeakPtrs();
     remote_.reset();
     retry_.Stop();
+    zero_revision_retries_ = 0;
     blink::Platform::Current()->GetBrowserInterfaceBroker()->GetInterface(
         remote_.BindNewPipeAndPassReceiver());
-    if (early) {
-      std::string payload;
-      uint64_t revision = 0;
-      const auto token = document.Token();
-      if (EarlyCosmetics::Fetch(
-              remote_.get(),
-              render_frame()->GetWebFrame()->GetLocalFrameToken(), url,
-              &payload, &revision)) {
-        Apply(token, payload, revision);
-        return;
-      }
-    }
     Fetch(0);
   }
   void Fetch(uint64_t revision) {
@@ -227,27 +232,48 @@ class CosmeticObserver
     }
     std::string css =
         data && data->FindString("css") ? *data->FindString("css") : "";
-    v8::Isolate* isolate = frame->GetAgentGroupScheduler()->Isolate();
-    v8::HandleScope scope(isolate);
-    std::string command;
-    if (resources) {
-      // JSON is serialized by the engine, never interpolated rule source.
-      command = std::string(kAdblockRuntime) +
-                ";globalThis.__lumieAdblock.set(" + payload + ", '" +
-                token.ToString() + "')";
-    } else {
-      command = "globalThis.__lumieAdblock?.stop();''";
+    const base::ListValue* procedural =
+        resources ? resources->FindList("procedural_actions") : nullptr;
+    if (procedural && !procedural->empty()) {
+      base::DictValue minimal_resources;
+      minimal_resources.Set("procedural_actions", procedural->Clone());
+      base::DictValue minimal_payload;
+      minimal_payload.Set("resources", std::move(minimal_resources));
+      std::string minimal_json;
+      if (base::JSONWriter::Write(minimal_payload, &minimal_json)) {
+        v8::Isolate* isolate = frame->GetAgentGroupScheduler()->Isolate();
+        v8::HandleScope scope(isolate);
+        std::string command;
+        if (!runtime_loaded_) {
+          command = std::string(kAdblockRuntime) + ";";
+          runtime_loaded_ = true;
+        }
+        command += "globalThis.__lumieAdblock.set(" + minimal_json + ", '" +
+                   token.ToString() + "')";
+        procedural_active_ = true;
+        auto result = frame->ExecuteScriptInIsolatedWorldAndReturnValue(
+            ISOLATED_WORLD_ID_LUMIE_ADBLOCK,
+            blink::WebScriptSource(blink::WebString::FromUtf8(command)),
+            blink::BackForwardCacheAware::kAllow);
+        if (!self || frame->GetDocument().Token() != token)
+          return;
+        std::string procedural_css;
+        if (!result.IsEmpty() &&
+            gin::ConvertFromV8(isolate, result, &procedural_css))
+          css += procedural_css;
+      }
+    } else if (procedural_active_) {
+      procedural_active_ = false;
+      v8::Isolate* isolate = frame->GetAgentGroupScheduler()->Isolate();
+      v8::HandleScope scope(isolate);
+      frame->ExecuteScriptInIsolatedWorldAndReturnValue(
+          ISOLATED_WORLD_ID_LUMIE_ADBLOCK,
+          blink::WebScriptSource(blink::WebString::FromUtf8(
+              "globalThis.__lumieAdblock?.stop();''")),
+          blink::BackForwardCacheAware::kAllow);
+      if (!self || frame->GetDocument().Token() != token)
+        return;
     }
-    auto result = frame->ExecuteScriptInIsolatedWorldAndReturnValue(
-        ISOLATED_WORLD_ID_LUMIE_ADBLOCK,
-        blink::WebScriptSource(blink::WebString::FromUtf8(command)),
-        blink::BackForwardCacheAware::kAllow);
-    if (!self || frame->GetDocument().Token() != token)
-      return;
-    std::string procedural_css;
-    if (!result.IsEmpty() &&
-        gin::ConvertFromV8(isolate, result, &procedural_css))
-      css += procedural_css;
     auto document = frame->GetDocument();
     if (css != css_) {
       if (!key_.IsEmpty())
@@ -259,48 +285,54 @@ class CosmeticObserver
                                          nullptr, blink::WebCssOrigin::kUser);
     }
     // A new document can reach the renderer before its browser-side commit.
-    // Retry that race without a tight IPC loop; otherwise long-poll changes.
-    if (revision == 0)
-      retry_.Start(
-          FROM_HERE, base::Milliseconds(250),
-          base::BindOnce(&CosmeticObserver::Fetch, weak_.GetWeakPtr(), 0));
-    else
+    // Retry that race with a hard cap; otherwise long-poll changes.
+    if (revision == 0) {
+      if (zero_revision_retries_ < kMaxZeroRevisionRetries) {
+        ++zero_revision_retries_;
+        retry_.Start(
+            FROM_HERE, base::Milliseconds(250),
+            base::BindOnce(&CosmeticObserver::Fetch, weak_.GetWeakPtr(), 0));
+      }
+    } else {
+      zero_revision_retries_ = 0;
       Fetch(revision);
+    }
   }
   mojo::Remote<mojom::Filter> remote_;
   blink::WebStyleSheetKey key_;
   std::string css_;
   bool scriptlets_injected_ = false;
+  bool runtime_loaded_ = false;
+  bool procedural_active_ = false;
+  int zero_revision_retries_ = 0;
   base::OneShotTimer retry_;
   base::WeakPtrFactory<CosmeticObserver> weak_{this};
 };
 }  // namespace
-Provider::Provider(blink::ThreadSafeBrowserInterfaceBrokerProxy* broker) {
-  broker->GetInterface(pending_.InitWithNewPipeAndPassReceiver());
+Provider::Provider(blink::ThreadSafeBrowserInterfaceBrokerProxy* broker)
+    : state_(std::make_shared<SharedState>()) {
+  mojo::PendingRemote<mojom::Filter> pending;
+  broker->GetInterface(pending.InitWithNewPipeAndPassReceiver());
+  state_->remote.Bind(std::move(pending));
+  SharedState::StartWatch(state_, false, true);
 }
-Provider::Provider(mojo::PendingRemote<mojom::Filter> pending)
-    : pending_(std::move(pending)) {}
+Provider::Provider(std::shared_ptr<SharedState> state)
+    : state_(std::move(state)) {}
 Provider::~Provider() = default;
 std::unique_ptr<Provider> Provider::Clone() {
-  if (pending_)
-    remote_.Bind(std::move(pending_));
-  mojo::PendingRemote<mojom::Filter> pending;
-  remote_->Clone(pending.InitWithNewPipeAndPassReceiver());
-  return std::make_unique<Provider>(std::move(pending));
+  return std::make_unique<Provider>(state_);
 }
 std::unique_ptr<blink::URLLoaderThrottle> Provider::Create(
     base::optional_ref<const blink::LocalFrameToken> frame,
     const network::ResourceRequest& request) {
   if (blink::IsRequestDestinationFrame(request.destination))
     return nullptr;
-  if (pending_)
-    remote_.Bind(std::move(pending_));
-  if (!remote_.is_connected())
+  if (!state_ || !state_->active.load(std::memory_order_relaxed))
     return nullptr;
-  mojo::PendingRemote<mojom::Filter> pending;
-  remote_->Clone(pending.InitWithNewPipeAndPassReceiver());
+  if (!state_->remote.is_bound() || !state_->remote.is_connected())
+    return nullptr;
   return std::make_unique<Throttle>(
-      std::move(pending),
+      state_->remote,
       frame.has_value() ? std::make_optional(frame.value()) : std::nullopt,
       ResourceType(request.destination));
 }

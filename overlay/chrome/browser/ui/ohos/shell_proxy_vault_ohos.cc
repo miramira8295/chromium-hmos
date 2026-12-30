@@ -2,16 +2,21 @@
 // Use of this source code is governed by a BSD-style license.
 #include "chrome/browser/ui/ohos/shell_proxy_vault_ohos.h"
 #include <asset/asset_api.h>
+#include <openssl/crypto.h>
 #include <algorithm>
+#include <cstdint>
 #include <iterator>
+#include <string>
+#include <string_view>
 #include "base/json/json_reader.h"
-#include "base/json/json_writer.h"
 #include "base/strings/string_util.h"
 #include "base/uuid.h"
 #include "base/values.h"
 namespace chrome::ohos {
 namespace {
 constexpr char kPrefix[] = "lumie.proxy.v1.";
+constexpr char kV2Magic[3] = {'v', '2', '\0'};
+constexpr size_t kMaxAssetSecretBytes = 1024;
 Asset_Attr BlobAttr(uint32_t tag, const std::string& text) {
   Asset_Attr attr{};
   attr.tag = tag;
@@ -29,13 +34,44 @@ bool ValidRef(const std::string& ref) {
   return base::StartsWith(ref, kPrefix) &&
          base::Uuid::ParseLowercase(ref.substr(sizeof(kPrefix) - 1)).is_valid();
 }
+void AppendU16BE(std::string* out, uint16_t value) {
+  out->push_back(static_cast<char>((value >> 8) & 0xff));
+  out->push_back(static_cast<char>(value & 0xff));
+}
+uint16_t ReadU16BE(const uint8_t* ptr) {
+  return static_cast<uint16_t>((static_cast<uint16_t>(ptr[0]) << 8) |
+                               static_cast<uint16_t>(ptr[1]));
+}
+std::optional<ShellProxySecret> DecodeV2(const uint8_t* data, size_t size) {
+  if (size < sizeof(kV2Magic) + 4) return std::nullopt;
+  if (data[0] != 'v' || data[1] != '2' || data[2] != '\0') return std::nullopt;
+  const size_t ulen = ReadU16BE(data + 3);
+  if (sizeof(kV2Magic) + 2 + ulen + 2 > size) return std::nullopt;
+  const size_t plen = ReadU16BE(data + 5 + ulen);
+  if (sizeof(kV2Magic) + 4 + ulen + plen != size) return std::nullopt;
+  ShellProxySecret secret;
+  secret.username.assign(reinterpret_cast<const char*>(data + 5), ulen);
+  secret.password.assign(reinterpret_cast<const char*>(data + 7 + ulen), plen);
+  return secret;
+}
 }
 std::optional<std::string> StoreShellProxySecret(const ShellProxySecret& secret) {
-  base::DictValue value;
-  value.Set("username", secret.username);
-  value.Set("password", secret.password);
+  if (secret.username.size() > 255 || secret.password.size() > 255) {
+    return std::nullopt;
+  }
+  // Compact binary v2 layout: "v2\0" + u16be(user_len) + user + u16be(pass_len) + pass.
+  // Max size is 3 + 2 + 255 + 2 + 255 = 517 bytes, always well below OHOS Asset's 1024B limit.
   std::string bytes;
-  if (!base::JSONWriter::Write(value, &bytes) || bytes.size() > 1024) return std::nullopt;
+  bytes.reserve(sizeof(kV2Magic) + 4 + secret.username.size() + secret.password.size());
+  bytes.append(kV2Magic, sizeof(kV2Magic));
+  AppendU16BE(&bytes, static_cast<uint16_t>(secret.username.size()));
+  bytes.append(secret.username);
+  AppendU16BE(&bytes, static_cast<uint16_t>(secret.password.size()));
+  bytes.append(secret.password);
+  if (bytes.size() > kMaxAssetSecretBytes) {
+    OPENSSL_cleanse(bytes.data(), bytes.size());
+    return std::nullopt;
+  }
   const std::string ref = std::string(kPrefix) + base::Uuid::GenerateRandomV4().AsLowercaseString();
   Asset_Attr attrs[] = {
       BlobAttr(ASSET_TAG_ALIAS, ref), BlobAttr(ASSET_TAG_SECRET, bytes),
@@ -43,7 +79,7 @@ std::optional<std::string> StoreShellProxySecret(const ShellProxySecret& secret)
       NumberAttr(ASSET_TAG_SYNC_TYPE, ASSET_SYNC_TYPE_NEVER),
       NumberAttr(ASSET_TAG_CONFLICT_RESOLUTION, ASSET_CONFLICT_THROW_ERROR)};
   const int result = OH_Asset_Add(attrs, std::size(attrs));
-  std::fill(bytes.begin(), bytes.end(), '\0');
+  OPENSSL_cleanse(bytes.data(), bytes.size());
   return result == ASSET_SUCCESS ? std::optional(ref) : std::nullopt;
 }
 std::optional<ShellProxySecret> LoadShellProxySecret(const std::string& ref) {
@@ -58,13 +94,20 @@ std::optional<ShellProxySecret> LoadShellProxySecret(const std::string& ref) {
       auto& attr = result.attrs[i];
       if (attr.tag != ASSET_TAG_SECRET) continue;
       const auto& blob = attr.value.blob;
-      const auto dict = base::JSONReader::ReadDict(
-          std::string_view(reinterpret_cast<const char*>(blob.data), blob.size),
-          base::JSON_PARSE_RFC);
-      if (dict && dict->FindString("username") && dict->FindString("password")) {
-        secret = ShellProxySecret{*dict->FindString("username"), *dict->FindString("password")};
+      if (blob.size >= sizeof(kV2Magic) && blob.data[0] == 'v' &&
+          blob.data[1] == '2' && blob.data[2] == '\0') {
+        secret = DecodeV2(blob.data, blob.size);
+      } else if (blob.size > 0 && blob.data[0] == '{') {
+        const auto dict = base::JSONReader::ReadDict(
+            std::string_view(reinterpret_cast<const char*>(blob.data), blob.size),
+            base::JSON_PARSE_RFC);
+        if (dict && dict->FindString("username") && dict->FindString("password")) {
+          secret = ShellProxySecret{*dict->FindString("username"), *dict->FindString("password")};
+        }
       }
-      std::fill_n(blob.data, blob.size, 0);
+      if (blob.data && blob.size > 0) {
+        OPENSSL_cleanse(blob.data, blob.size);
+      }
     }
   }
   OH_Asset_FreeResultSet(&results);

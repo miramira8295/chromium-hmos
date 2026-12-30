@@ -93,7 +93,32 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
+fn parse_hex32(hex: &str) -> Option<[u8; 32]> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let hex_val = |b: u8| -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        out[i] = (hex_val(bytes[i * 2])? << 4) | hex_val(bytes[i * 2 + 1])?;
+    }
+    Some(out)
+}
+
 fn bundled_fingerprint() -> [u8; 32] {
+    if let Some(hex) = option_env!("LUMIE_ADBLOCK_BUNDLED_SHA256")
+        && let Some(digest) = parse_hex32(hex)
+    {
+        return digest;
+    }
     static FINGERPRINT: OnceLock<[u8; 32]> = OnceLock::new();
     *FINGERPRINT.get_or_init(|| {
         let mut buf = Vec::with_capacity(64 + 6 * 32);
@@ -440,7 +465,8 @@ fn query(snapshot: &Snapshot, v: Value) -> Value {
         }
         return json!({"abiVersion":2,"css":css,"resources":r});
     }
-    let Ok(request) = Request::new(url, get("source"), get("type"), get("method")) else {
+    let req_type = get("type");
+    let Ok(request) = Request::new(url, get("source"), req_type, get("method")) else {
         return json!({"blocked":false});
     };
     let result = snapshot.engine.check_network_request(&request);
@@ -451,10 +477,15 @@ fn query(snapshot: &Snapshot, v: Value) -> Value {
         .and_then(|l| snapshot.ids.get(l.source_index as usize))
         .map(String::as_str)
         .unwrap_or("");
+    let csp = if matches!(req_type, "document" | "subdocument" | "script") {
+        snapshot.engine.get_csp_directives(&request)
+    } else {
+        None
+    };
     json!({"abiVersion":2,"blocked":result.should_block(),"sourceId":source,
         "exception":result.exception.is_some(),"important":result.important,
         "redirect":result.redirect,"rewrittenUrl":result.rewritten_url,
-        "csp":snapshot.engine.get_csp_directives(&request),
+        "csp":csp,
         "redirectMissing":result.should_block() && result.redirect.is_none() && result.filter.as_ref().and_then(|f| f.raw_line.as_ref()).is_some_and(|r| r.contains("redirect="))})
 }
 

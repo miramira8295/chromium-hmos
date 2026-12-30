@@ -471,7 +471,11 @@ base::DictValue PageCertificate(const content::SSLStatus& ssl) {
     names.Append(name);
   }
   for (const auto& name : ips) {
-    names.Append(net::IPAddress(base::as_byte_span(name)).ToString());
+    const std::string ip =
+        net::IPAddress(base::as_byte_span(name)).ToString();
+    if (!ip.empty()) {
+      names.Append(ip);
+    }
   }
   result.Set("names", std::move(names));
   return result;

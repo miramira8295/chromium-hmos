@@ -42,6 +42,15 @@ env['CARGO_TARGET_'+rust_target.upper().replace('-','_')+'_LINKER']=str(sdk/'nat
 # Encoded flags preserve SDK paths containing spaces. No LTO bitcode leaves the DSO.
 env['CARGO_ENCODED_RUSTFLAGS']='\x1f'.join(['-C','relocation-model=pic','-C','link-arg=--target='+clang_target,
     '-C','link-arg=--sysroot='+str(sdk/'native/sysroot'),'-C','link-arg=-Wl,-soname,liblumie_adblock.so'])
+# Precompute the bundled list fingerprint at build time to avoid hashing ~8 MB on cold start.
+fp = hashlib.sha256()
+fp.update(b'lumie-adblock-cache-v1')
+fp.update((2).to_bytes(4, 'little'))
+fp.update(b'4dd37d9c')
+for rel in ['resources/resources.json', 'lists/easylist.txt', 'lists/easylist-china.txt',
+            'lists/easyprivacy.txt', 'lists/brave-specific.txt', 'lists/brave-unbreak.txt']:
+    fp.update(hashlib.sha256((work / rel).read_bytes()).digest())
+env['LUMIE_ADBLOCK_BUNDLED_SHA256'] = fp.hexdigest()
 subprocess.run([cargo,'+1.96.1','build','--manifest-path',str(work/'Cargo.toml'),'--target',rust_target,
                 '--release','--frozen','--offline'],cwd=work,env=env,check=True)
 shutil.copy2(work/'target'/rust_target/'release/liblumie_adblock.so',out)

@@ -545,6 +545,26 @@ export struct WebWindow {
       config.userDataDir = `${profilesDir}/${safeProfileId}`;
     }
     config.printOutputDir = `${hostContext.filesDir}/chromium-print`;
+    const switches = config.additionalSwitches ? [...config.additionalSwitches] : [];
+    if (hostContext.cacheDir && !switches.some((item): boolean => item.key === 'disk-cache-dir')) {
+      const cacheDir = safeProfileId === 'local'
+        ? `${hostContext.cacheDir}/chromium-cache`
+        : `${hostContext.cacheDir}/chromium-caches/${safeProfileId}`;
+      try {
+        if (!fileIo.accessSync(cacheDir)) {
+          fileIo.mkdirSync(cacheDir, true);
+        }
+      } catch (_err) {
+      }
+      switches.push({ key: 'disk-cache-dir', value: cacheDir });
+    }
+    if (!switches.some((item): boolean => item.key === 'disk-cache-size')) {
+      const cacheBytes = (config.deviceClass === 'phone' || config.deviceClass === 'foldable')
+        ? 268435456
+        : 536870912;
+      switches.push({ key: 'disk-cache-size', value: `${cacheBytes}` });
+    }
+    config.additionalSwitches = switches;
   }
 
   private prepareRuntimeAssets(config: AuraStartupConfig): void {

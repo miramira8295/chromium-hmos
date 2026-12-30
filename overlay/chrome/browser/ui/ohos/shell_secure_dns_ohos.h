@@ -102,6 +102,7 @@ inline bool WriteSecureDns(Profile*, const base::Value& value) {
   if (*mode == "secure") {
     state->SetString(prefs::kDnsOverHttpsMode, *mode);
   }
+  state->CommitPendingWrite();
   return true;
 }
 

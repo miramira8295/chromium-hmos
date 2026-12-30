@@ -50,9 +50,11 @@ struct PrefService {
  std::map<std::string,std::string> values={{"mode","automatic"},{"templates",""}};
  std::set<std::string> locked;
  std::vector<std::pair<std::string,std::string>> writes;
+ int commits=0;
  bool FindPreference(const std::string& key) const {return values.contains(key);}
  bool IsUserModifiablePreference(const std::string& key) const {return !locked.contains(key);}
  std::string GetString(const std::string& key) const {return values.at(key);}
+ void CommitPendingWrite(){++commits;}
  void SetString(const std::string& key,const std::string& value){
   values[key]=value;writes.emplace_back(key,value);
   // The downstream network observer must never see strict mode without servers.
@@ -104,11 +106,11 @@ int main(){
  base::next_json.reset();assert(!WriteSecureDns(nullptr,input));
  base::next_json=base::DictValue{};assert(!WriteSecureDns(nullptr,input));
  config("secure","https://dns.google/dns-query");
- assert(WriteSecureDns(nullptr,input));assert(state.writes.size()==2);
+ assert(WriteSecureDns(nullptr,input));assert(state.writes.size()==2);assert(state.commits==1);
  assert(state.writes[0].first=="templates" && state.writes[1].first=="mode");
  state.writes.clear();config("secure","https://cloudflare-dns.com/dns-query");
- assert(WriteSecureDns(nullptr,input));assert(state.values.at("mode")=="secure");
- state.writes.clear();config("off","");assert(WriteSecureDns(nullptr,input));
+ assert(WriteSecureDns(nullptr,input));assert(state.values.at("mode")=="secure");assert(state.commits==2);
+ state.writes.clear();config("off","");assert(WriteSecureDns(nullptr,input));assert(state.commits==3);
  assert(state.writes[0].first=="mode" && state.writes[1].first=="templates");
  assert(state.values.at("templates").empty());
  state.writes.clear();config("secure",std::string(4097,'x'));

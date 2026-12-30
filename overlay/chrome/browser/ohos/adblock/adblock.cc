@@ -359,6 +359,18 @@ class Service {
     return parent_ ? parent_->engine() : engine_;
   }
   bool busy() const { return parent_ ? parent_->busy() : busy_; }
+  bool initialized() const {
+    return parent_ ? parent_->initialized_ : initialized_;
+  }
+  bool HasActiveRules() const {
+    if (!initialized())
+      return true;
+    return config().enabled && engine() &&
+           (config().user_rule_count > 0 ||
+            std::ranges::any_of(config().sources, [](const Source& source) {
+              return source.enabled && source.rules > 0;
+            }));
+  }
   bool SiteEnabled(const GURL& url) const {
     auto host = Host(url);
     if (auto it = site_overrides_.find(host); it != site_overrides_.end())
@@ -933,7 +945,8 @@ class Page : public content::WebContentsObserver,
                    const GURL& initiator) const {
     const auto pending = committing_.find(frame->GetGlobalId());
     if (pending != committing_.end() &&
-        url::Origin::Create(pending->second.first).IsSameOriginWith(initiator))
+        (!initiator.is_valid() ||
+         url::Origin::Create(pending->second.first).IsSameOriginWith(initiator)))
       return pending->second.second;
     return frame->GetOutermostMainFrame()->GetLastCommittedURL();
   }
@@ -1172,18 +1185,36 @@ class FilterHost : public mojom::Filter {
             weak_.GetWeakPtr()),
         std::move(callback));
   }
-  void StartCosmetics(const blink::LocalFrameToken& token,
-                      const GURL& url,
-                      StartCosmeticsCallback callback) override {
-    SendCosmetics(token, url, std::move(callback));
+  void WatchActiveState(bool has_known,
+                        bool known_active,
+                        WatchActiveStateCallback callback) override {
+    auto* process = content::RenderProcessHost::FromID(process_);
+    if (!process) {
+      std::move(callback).Run(false);
+      return;
+    }
+    auto* service = Service::Get(
+        Profile::FromBrowserContext(process->GetBrowserContext()));
+    const bool active = service->HasActiveRules();
+    if (!has_known || active != known_active) {
+      std::move(callback).Run(active);
+      return;
+    }
+    known_active_ = active;
+    active_waiting_ = std::move(callback);
+    active_subscription_ = service->Observe(
+        base::BindRepeating(&FilterHost::ActiveChanged, weak_.GetWeakPtr()));
   }
   void Cosmetics(const blink::LocalFrameToken& token,
                  const GURL& url,
                  uint64_t known,
                  CosmeticsCallback callback) override {
     auto* frame = Frame(token);
-    if (!frame || frame->GetLastCommittedURL() != url ||
-        !url.SchemeIsHTTPOrHTTPS()) {
+    auto* page =
+        frame ? Page::Get(content::WebContents::FromRenderFrameHost(frame))
+              : nullptr;
+    if (!frame || !url.SchemeIsHTTPOrHTTPS() || !page ||
+        !page->CosmeticSite(frame, url)) {
       std::move(callback).Run("", 0);
       return;
     }
@@ -1202,6 +1233,22 @@ class FilterHost : public mojom::Filter {
   }
 
  private:
+  void ActiveChanged() {
+    auto* process = content::RenderProcessHost::FromID(process_);
+    if (!process) {
+      active_subscription_ = {};
+      if (active_waiting_)
+        std::move(active_waiting_).Run(false);
+      return;
+    }
+    auto* service = Service::Get(
+        Profile::FromBrowserContext(process->GetBrowserContext()));
+    const bool active = service->HasActiveRules();
+    if (!active_waiting_ || active == known_active_)
+      return;
+    active_subscription_ = {};
+    std::move(active_waiting_).Run(active);
+  }
   void Changed() {
     subscription_ = {};
     if (waiting_)
@@ -1256,6 +1303,9 @@ class FilterHost : public mojom::Filter {
   GURL url_;
   CosmeticsCallback waiting_;
   base::CallbackListSubscription subscription_;
+  WatchActiveStateCallback active_waiting_;
+  bool known_active_ = true;
+  base::CallbackListSubscription active_subscription_;
   base::WeakPtrFactory<FilterHost> weak_{this};
 };
 class BrowserThrottle : public DecisionThrottle {
@@ -1332,6 +1382,10 @@ void CheckWebSocket(const content::GlobalRenderFrameHostId& frame_id,
   }
   auto* service =
       Service::Get(Profile::FromBrowserContext(process->GetBrowserContext()));
+  if (service->initialized() && !service->HasActiveRules()) {
+    std::move(callback).Run(true);
+    return;
+  }
   auto* contents =
       frame ? content::WebContents::FromRenderFrameHost(frame) : nullptr;
   auto* page = contents ? Page::Get(contents) : nullptr;
@@ -1372,7 +1426,10 @@ std::unique_ptr<blink::URLLoaderThrottle> NavigationThrottle(
     return nullptr;
   if (!worker)
     Page::Get(getter.Run());
-  return std::make_unique<BrowserThrottle>(Service::Get(profile), getter,
+  auto* service = Service::Get(profile);
+  if (service->initialized() && !service->HasActiveRules())
+    return nullptr;
+  return std::make_unique<BrowserThrottle>(service, getter,
                                            request.is_outermost_main_frame);
 }
 bool HandleCommand(const ShellCommandContext& context,

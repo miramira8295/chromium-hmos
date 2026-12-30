@@ -93,7 +93,13 @@ export type ShellSurface =
   // Permission questions; the shell gets sitePermissionRequested.
   | 'permissionPrompt';
 
+export interface StartupSwitch {
+  key: string;
+  value?: string;
+}
+
 export interface AuraStartupConfig {
+  additionalSwitches?: StartupSwitch[];
   // Opt in while Chromium presenter/device integration is being qualified.
   // The original compositor remains the default until end-to-end testing.
   enableVideoOverlays?: boolean;

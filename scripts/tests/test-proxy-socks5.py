@@ -11,8 +11,8 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-PATCH = ROOT / 'patches/migration-157/chromium.patch'
-FIXTURE = Path(__file__).with_name('fixtures') / 'socks5_client_socket-157.cc'
+PATCH = ROOT / 'patches/migration-159/chromium.patch'
+FIXTURE = Path(__file__).with_name('fixtures') / 'socks5_client_socket-159.cc'
 
 def method(source, name):
     start = source.index('int SOCKS5ClientSocket::' + name + '(')

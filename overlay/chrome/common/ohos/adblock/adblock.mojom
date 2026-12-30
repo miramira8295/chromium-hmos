@@ -13,11 +13,10 @@ struct Decision {
 // Browser validates process/frame ownership. No arbitrary script or raw rule crosses IPC.
 interface Filter {
   Clone(pending_receiver<Filter> receiver);
+  WatchActiveState(bool has_known, bool known_active) => (bool active);
   Check(blink.mojom.LocalFrameToken? frame, url.mojom.Url url,
         url.mojom.Url initiator, string resource_type, string method)
       => (Decision decision);
-  [Sync] StartCosmetics(blink.mojom.LocalFrameToken frame, url.mojom.Url document_url)
-      => (string payload, uint64 revision);
   Cosmetics(blink.mojom.LocalFrameToken frame, url.mojom.Url document_url,
             uint64 known_revision) => (string payload, uint64 revision);
 };

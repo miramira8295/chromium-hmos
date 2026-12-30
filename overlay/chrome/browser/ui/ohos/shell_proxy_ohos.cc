@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <fcntl.h>
+#include <openssl/crypto.h>
 #include <sys/file.h>
 #include <memory>
 #include <optional>
@@ -527,8 +528,11 @@ void InitializeShellProxy(Profile* profile) {
   if (const auto* retired = config.FindList("_retired")) {
     for (const auto& ref : *retired) {
       if (ref.is_string() && ref.GetString() != String(config,"credentialRef")) {
-        RemoveShellProxySecret(ref.GetString());
-        State(profile)->cleaned_refs.insert(ref.GetString());
+        const std::string retired_ref = ref.GetString();
+        State(profile)->cleaned_refs.insert(retired_ref);
+        base::ThreadPool::PostTask(
+            FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
+            base::BindOnce(&RemoveShellProxySecret, retired_ref));
       }
     }
   }
@@ -570,27 +574,64 @@ void GetProxyCredentials(const ShellCommandContext& context, const base::DictVal
   if (!profile) return;
   const auto saved = Desired(profile);
   const int revision = std::max(0, saved.FindInt("revision").value_or(0));
-  base::DictValue event;
-  event.Set("event", "proxyCredentials");
-  event.Set("requestId", ReadRequestId(command));
-  event.Set("revision", revision);
-  std::string status = "ready";
-  if (Controlled(profile)) status = "controlled";
-  else if (command.FindInt("expectedRevision") != revision) status = "conflict";
-  else if (const auto ref = String(saved, "credentialRef"); !ref.empty()) {
-    auto secret = LoadShellProxySecret(ref);
-    if (!secret) status = "secureStorageFailed";
-    else {
-      event.Set("proxyUsername", secret->username);
-      event.Set("proxyPassword", secret->password);
-      std::fill(secret->username.begin(), secret->username.end(), '\0');
-      std::fill(secret->password.begin(), secret->password.end(), '\0');
-    }
+  const int request_id = ReadRequestId(command);
+  auto reply_status = [context, request_id, revision](const std::string& status) {
+    base::DictValue event;
+    event.Set("event", "proxyCredentials");
+    event.Set("requestId", request_id);
+    event.Set("revision", revision);
+    event.Set("status", status);
+    ReplyToShell(context, std::move(event));
+  };
+  if (Controlled(profile)) {
+    reply_status("controlled");
+    return;
   }
-  event.Set("status", status);
-  // Explicit settings-page request only: never include secrets in snapshots
-  // or broadcast them to other windows/profiles.
-  ReplyToShell(context, std::move(event));
+  if (command.FindInt("expectedRevision") != revision) {
+    reply_status("conflict");
+    return;
+  }
+  const auto ref = String(saved, "credentialRef");
+  if (ref.empty()) {
+    reply_status("ready");
+    return;
+  }
+  base::WeakPtr<BrowserWindowInterface> browser =
+      context.browser ? context.browser->GetWeakPtr()
+                      : base::WeakPtr<BrowserWindowInterface>();
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
+      base::BindOnce(&LoadShellProxySecret, ref),
+      base::BindOnce(
+          [](ShellCommandContext context,
+             base::WeakPtr<BrowserWindowInterface> browser,
+             int request_id, int revision,
+             std::optional<ShellProxySecret> secret) {
+            if (!browser) {
+              if (secret) {
+                OPENSSL_cleanse(secret->username.data(), secret->username.size());
+                OPENSSL_cleanse(secret->password.data(), secret->password.size());
+              }
+              return;
+            }
+            base::DictValue event;
+            event.Set("event", "proxyCredentials");
+            event.Set("requestId", request_id);
+            event.Set("revision", revision);
+            if (!secret) {
+              event.Set("status", "secureStorageFailed");
+            } else {
+              event.Set("status", "ready");
+              event.Set("proxyUsername", secret->username);
+              event.Set("proxyPassword", secret->password);
+              OPENSSL_cleanse(secret->username.data(), secret->username.size());
+              OPENSSL_cleanse(secret->password.data(), secret->password.size());
+            }
+            // Explicit settings-page request only: never include secrets in snapshots
+            // or broadcast them to other windows/profiles.
+            ReplyToShell(context, std::move(event));
+          },
+          context, browser, request_id, revision));
 }
 void ApplyProxySettings(const ShellCommandContext& context, const base::DictValue& command) {
   auto* profile = SettingsProfile(context);
@@ -606,27 +647,23 @@ void ApplyProxySettings(const ShellCommandContext& context, const base::DictValu
   else if (!config) error = "invalidConfig";
   if (!error.empty()) { Reply(context, command, "proxyApplyResult", error); return; }
   *config = PreserveCustomConfig(std::move(*config), saved);
-  std::string new_ref;
+  std::optional<ShellProxySecret> secret_to_store;
   const auto action = String(command,"credentialAction");
   if (String(*config,"mode") == "custom") {
     if (action == "keep") {
       if (!SameEndpoint(saved, *config)) { Reply(context,command,"proxyApplyResult","credentialsRequired"); return; }
       config->Set("credentialRef", String(saved,"credentialRef"));
     } else if (action == "replace") {
-      const auto secret = ReadSecret(command);
-      if (!secret) { Reply(context,command,"proxyApplyResult","invalidCredentials"); return; }
-      const auto ref = StoreShellProxySecret(*secret);
-      if (!ref) { Reply(context,command,"proxyApplyResult","secureStorageFailed"); return; }
-      new_ref = *ref;
-      config->Set("credentialRef", new_ref);
+      secret_to_store = ReadSecret(command);
+      if (!secret_to_store) { Reply(context,command,"proxyApplyResult","invalidCredentials"); return; }
     } else if (action != "remove") { Reply(context,command,"proxyApplyResult","invalidCredentials"); return; }
   }
   const int revision = std::max(0, saved.FindInt("revision").value_or(0));
-  if (revision >= 2147483646) { RemoveShellProxySecret(new_ref); Reply(context,command,"proxyApplyResult","revisionExhausted"); return; }
+  if (revision >= 2147483646) { Reply(context,command,"proxyApplyResult","revisionExhausted"); return; }
   config->Set("revision", revision + 1);
   state->saving = true;
   const auto old_ref = String(saved,"credentialRef");
-  base::ListValue retired;
+  const auto effective_ref = String(state->effective,"credentialRef");
   std::set<std::string> retired_refs;
   if (const auto* previous = saved.FindList("_retired")) {
     for (const auto& ref : *previous) {
@@ -634,36 +671,58 @@ void ApplyProxySettings(const ShellCommandContext& context, const base::DictValu
         retired_refs.insert(ref.GetString());
     }
   }
-  // Preserve intermediate saves too, so replacing a draft several times
-  // before restart cannot orphan secure assets.
-  retired_refs.insert(String(state->effective,"credentialRef"));
-  retired_refs.insert(old_ref);
-  retired_refs.erase("");
-  retired_refs.erase(String(*config,"credentialRef"));
-  for (const auto& ref : retired_refs) retired.Append(ref);
-  config->Set("_retired",std::move(retired));
-  std::string bytes;
-  if (!base::JSONWriter::Write(*config, &bytes) || bytes.size() > 65536) {
-    state->saving = false; RemoveShellProxySecret(new_ref);
-    Reply(context,command,"proxyApplyResult","storageFailed"); return;
-  }
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
                   base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
-      base::BindOnce(&CommitConfig, SharedConfigPath(profile), revision, std::move(bytes)),
+      base::BindOnce(
+          [](base::FilePath path, int expected_revision,
+             base::DictValue cfg, std::optional<ShellProxySecret> secret,
+             std::string old_ref, std::string effective_ref,
+             std::set<std::string> retired_refs) -> int {
+            std::string new_ref;
+            if (secret) {
+              auto stored = StoreShellProxySecret(*secret);
+              OPENSSL_cleanse(secret->username.data(), secret->username.size());
+              OPENSSL_cleanse(secret->password.data(), secret->password.size());
+              if (!stored) return 3;  // secureStorageFailed
+              new_ref = *stored;
+              cfg.Set("credentialRef", new_ref);
+            }
+            // Preserve intermediate saves too, so replacing a draft several times
+            // before restart cannot orphan secure assets.
+            retired_refs.insert(effective_ref);
+            retired_refs.insert(old_ref);
+            retired_refs.erase("");
+            retired_refs.erase(String(cfg, "credentialRef"));
+            base::ListValue retired;
+            for (const auto& ref : retired_refs) retired.Append(ref);
+            cfg.Set("_retired", std::move(retired));
+            std::string bytes;
+            if (!base::JSONWriter::Write(cfg, &bytes) || bytes.size() > 65536) {
+              if (!new_ref.empty()) RemoveShellProxySecret(new_ref);
+              return 2;
+            }
+            const int rv = CommitConfig(path, expected_revision, std::move(bytes));
+            if (rv != 0 && !new_ref.empty()) RemoveShellProxySecret(new_ref);
+            return rv;
+          },
+          SharedConfigPath(profile), revision, std::move(*config),
+          std::move(secret_to_store), old_ref, effective_ref,
+          std::move(retired_refs)),
       base::BindOnce([](base::WeakPtr<ProxyState> state,
                         ShellCommandContext context, int id,
                         base::WeakPtr<BrowserWindowInterface> browser,
-                        std::string new_ref, int result) {
-        if (result != 0) RemoveShellProxySecret(new_ref);
+                        int result) {
         if (!state) return;
         state->saving = false;
         base::DictValue request; request.Set("requestId",id);
-        if (browser) Reply(context,request,"proxyApplyResult", result == 0 ? "savedRestartRequired" :
-                          result == 1 ? "conflict" : "storageFailed");
+        if (browser) Reply(context,request,"proxyApplyResult",
+                           result == 0 ? "savedRestartRequired" :
+                           result == 1 ? "conflict" :
+                           result == 3 ? "secureStorageFailed" : "storageFailed");
         if (result == 0) Broadcast(state->profile_);
       },state->weak.GetWeakPtr(),context,ReadRequestId(command),
-        context.browser ? context.browser->GetWeakPtr() : base::WeakPtr<BrowserWindowInterface>(),new_ref));
+        context.browser ? context.browser->GetWeakPtr() : base::WeakPtr<BrowserWindowInterface>()));
 }
 void TestProxySettings(const ShellCommandContext& context, const base::DictValue& command) {
   auto* profile = SettingsProfile(context);
@@ -681,8 +740,41 @@ void TestProxySettings(const ShellCommandContext& context, const base::DictValue
     if (!SameEndpoint(saved,*config)) { Reply(context,command,"proxyTestResult","credentialsRequired"); return; }
     const auto ref = String(saved,"credentialRef");
     if (!ref.empty()) {
-      secret = LoadShellProxySecret(ref);
-      if (!secret) { Reply(context,command,"proxyTestResult","secureStorageFailed"); return; }
+      base::WeakPtr<BrowserWindowInterface> browser =
+          context.browser ? context.browser->GetWeakPtr()
+                          : base::WeakPtr<BrowserWindowInterface>();
+      const int request_id = ReadRequestId(command);
+      base::ThreadPool::PostTaskAndReplyWithResult(
+          FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
+          base::BindOnce(&LoadShellProxySecret, ref),
+          base::BindOnce(
+              [](base::WeakPtr<ProxyState> state,
+                 ShellCommandContext context,
+                 base::WeakPtr<BrowserWindowInterface> browser,
+                 int request_id, base::DictValue config,
+                 std::optional<ShellProxySecret> loaded) {
+                if (!state || !browser) {
+                  if (loaded) {
+                    OPENSSL_cleanse(loaded->username.data(), loaded->username.size());
+                    OPENSSL_cleanse(loaded->password.data(), loaded->password.size());
+                  }
+                  return;
+                }
+                if (!loaded) {
+                  base::DictValue req;
+                  req.Set("requestId", request_id);
+                  Reply(context, req, "proxyTestResult", "secureStorageFailed");
+                  return;
+                }
+                if (state->test) state->test->Cancel();
+                state->test = std::make_unique<ProxyTest>(context, request_id);
+                state->test->Start(config, loaded);
+                OPENSSL_cleanse(loaded->username.data(), loaded->username.size());
+                OPENSSL_cleanse(loaded->password.data(), loaded->password.size());
+              },
+              state->weak.GetWeakPtr(), context, browser, request_id,
+              std::move(*config)));
+      return;
     }
   } else if (action == "replace") {
     secret = ReadSecret(command);
@@ -691,6 +783,10 @@ void TestProxySettings(const ShellCommandContext& context, const base::DictValue
   if (state->test) state->test->Cancel();
   state->test = std::make_unique<ProxyTest>(context, ReadRequestId(command));
   state->test->Start(*config, secret);
+  if (secret) {
+    OPENSSL_cleanse(secret->username.data(), secret->username.size());
+    OPENSSL_cleanse(secret->password.data(), secret->password.size());
+  }
 }
 void CancelProxyTest(const ShellCommandContext& context, const base::DictValue&) {
   if (auto* profile = SettingsProfile(context)) {

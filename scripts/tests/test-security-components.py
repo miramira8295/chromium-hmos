@@ -30,13 +30,14 @@ using component_updater::IsOhosSecurityComponent;
 int main() {
   static_assert(IsOhosSecurityComponent("hfnkpimlhhgieaddgfemjhofmfblmnib"));
   static_assert(IsOhosSecurityComponent("efniojlnjndmcbiieegkicadnoecjjef"));
+  static_assert(IsOhosSecurityComponent("oaanfgijljhkdknnacjidbpmmgnghhjj"));
   static_assert(IsOhosSecurityComponent("jflookgnkcckhobaglndicnbbgbonegd"));
   static_assert(IsOhosSecurityComponent("giekcmmlnklenlaomppkphknjmnnpneh"));
   static_assert(IsOhosSecurityComponent("khaoiebndkojlmppeemjhbpbandiljpe"));
   static_assert(IsOhosSecurityComponent("llkgjffcdpffmhiakmfcdcblohccpfmo"));
   static_assert(IsOhosSecurityComponent("jamhcnnkihinmdlkakkaopbjbbcngflc"));
   static_assert(IsOhosSecurityComponent("ggkkehgbnfjpeggfpleeakpidbkibbmn"));
-  for (auto id : {"ggkkehgbnfjpeggfpleeakpidbkibbmn", "jamhcnnkihinmdlkakkaopbjbbcngflc", "llkgjffcdpffmhiakmfcdcblohccpfmo", "khaoiebndkojlmppeemjhbpbandiljpe", "jflookgnkcckhobaglndicnbbgbonegd",
+  for (auto id : {"oaanfgijljhkdknnacjidbpmmgnghhjj", "ggkkehgbnfjpeggfpleeakpidbkibbmn", "jamhcnnkihinmdlkakkaopbjbbcngflc", "llkgjffcdpffmhiakmfcdcblohccpfmo", "khaoiebndkojlmppeemjhbpbandiljpe", "jflookgnkcckhobaglndicnbbgbonegd",
                   "giekcmmlnklenlaomppkphknjmnnpneh"}) {
     for (size_t i = 0; i < 32; ++i) {
       std::string mutated(id);

@@ -63,20 +63,27 @@ int main(){
   cache.SetShellProxyCredentials("https","proxy.example",443,saved);
   HttpAuthController tls(&cache);tls.auth_scheme_host_port_.protocol="https";tls.auth_scheme_host_port_.number=443;
   assert(tls.SelectNextAuthIdentityToTry());
+  cache.SetShellProxyCredentials("http","2001:db8::1",8080,saved);
+  HttpAuthController v6(&cache);v6.auth_scheme_host_port_.hostname="[2001:DB8::1]";
+  assert(v6.SelectNextAuthIdentityToTry());
+  assert(v6.identity_.credentials.password==u"proxy-password");
 }
 '''
 def main():
-    sections=['diff --git '+s for s in (ROOT/'patches/migration-157/chromium.patch').read_text().split('diff --git ')[1:]]
+    sections=['diff --git '+s for s in (ROOT/'patches/migration-159/chromium.patch').read_text().split('diff --git ')[1:]]
+    wave2=['diff --git '+s for s in (ROOT/'patches/ohos-network-wave2-159.patch').read_text().split('diff --git ')[1:]]
     with tempfile.TemporaryDirectory(prefix='proxy-http-auth-') as folder:
         root=Path(folder)
         subprocess.run(['git','init','-q'],cwd=root,check=True)
         for name in ['http_auth_controller.cc','http_auth_cache.h']:
             target='net/http/'+name;p=root/target;p.parent.mkdir(parents=True,exist_ok=True)
-            p.write_bytes((FIXTURES/name.replace('.','-157.',1)).read_bytes())
-            patch=next(s for s in sections if s.startswith('diff --git a/'+target+' '))
-            subprocess.run(['git','apply','--whitespace=nowarn','-'],input=patch,text=True,cwd=root,check=True)
+            p.write_bytes((FIXTURES/name.replace('.','-159.',1)).read_bytes())
+            for pool in (sections, wave2):
+                matches=[s for s in pool if s.startswith('diff --git a/'+target+' ')]
+                if matches:
+                    subprocess.run(['git','apply','--whitespace=nowarn','-'],input=matches[0],text=True,cwd=root,check=True)
         cache=(root/'net/http/http_auth_cache.h').read_text()
-        methods=cache[cache.index('  void SetShellProxyCredentials('):cache.index('  class NET_EXPORT Entry')]
+        methods=cache[cache.index('  static std::string NormalizeShellProxyHost('):cache.index('  class NET_EXPORT Entry')]
         source=(root/'net/http/http_auth_controller.cc').read_text()
         start=source.index('bool HttpAuthController::SelectNextAuthIdentityToTry()')
         selector=source[start:source.index('\n}\n',start)+3]
