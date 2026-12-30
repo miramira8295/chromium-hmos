@@ -1,11 +1,13 @@
 // Copyright 2026 The Chromium Authors. BSD-style license in LICENSE.
 #include "chrome/renderer/ohos/adblock.h"
 #include <atomic>
+#include <tuple>
 #include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/memory/weak_ptr.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/timer/timer.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
 #include "chrome/common/ohos/adblock/decision_throttle.h"
@@ -41,21 +43,21 @@ struct Provider::SharedState {
                          bool has_known,
                          bool known_active) {
     auto self = weak.lock();
-    if (!self || !self->remote.is_bound() || !self->remote.is_connected())
+    if (!self || !self->remote.is_bound())
       return;
+    // Omit WrapCallbackWithDefaultInvokeIfNotRun so pipe disconnect drops the
+    // callback cleanly instead of re-arming WatchActiveState in a loop.
     self->remote->WatchActiveState(
         has_known, known_active,
-        mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-            base::BindOnce(
-                [](std::weak_ptr<SharedState> weak_state, bool next) {
-                  auto state = weak_state.lock();
-                  if (!state)
-                    return;
-                  state->active.store(next, std::memory_order_relaxed);
-                  StartWatch(weak_state, true, next);
-                },
-                std::move(weak)),
-            known_active));
+        base::BindOnce(
+            [](std::weak_ptr<SharedState> weak_state, bool next) {
+              auto state = weak_state.lock();
+              if (!state)
+                return;
+              state->active.store(next, std::memory_order_relaxed);
+              StartWatch(weak_state, true, next);
+            },
+            std::move(weak)));
   }
 };
 namespace {
@@ -118,8 +120,7 @@ class Throttle : public DecisionThrottle {
 
  private:
   void Check(const GURL& url, bool* defer) {
-    if (!url.SchemeIsHTTPOrHTTPS() || !remote_.is_bound() ||
-        !remote_.is_connected())
+    if (!url.SchemeIsHTTPOrHTTPS() || !remote_.is_bound())
       return;
     *defer = true;
     remote_->Check(
@@ -266,7 +267,7 @@ class CosmeticObserver
       procedural_active_ = false;
       v8::Isolate* isolate = frame->GetAgentGroupScheduler()->Isolate();
       v8::HandleScope scope(isolate);
-      frame->ExecuteScriptInIsolatedWorldAndReturnValue(
+      std::ignore = frame->ExecuteScriptInIsolatedWorldAndReturnValue(
           ISOLATED_WORLD_ID_LUMIE_ADBLOCK,
           blink::WebScriptSource(blink::WebString::FromUtf8(
               "globalThis.__lumieAdblock?.stop();''")),
@@ -313,7 +314,8 @@ Provider::Provider(blink::ThreadSafeBrowserInterfaceBrokerProxy* broker)
     : state_(std::make_shared<SharedState>()) {
   mojo::PendingRemote<mojom::Filter> pending;
   broker->GetInterface(pending.InitWithNewPipeAndPassReceiver());
-  state_->remote.Bind(std::move(pending));
+  state_->remote.Bind(std::move(pending),
+                      base::SequencedTaskRunner::GetCurrentDefault());
   SharedState::StartWatch(state_, false, true);
 }
 Provider::Provider(std::shared_ptr<SharedState> state)
@@ -329,7 +331,7 @@ std::unique_ptr<blink::URLLoaderThrottle> Provider::Create(
     return nullptr;
   if (!state_ || !state_->active.load(std::memory_order_relaxed))
     return nullptr;
-  if (!state_->remote.is_bound() || !state_->remote.is_connected())
+  if (!state_->remote.is_bound())
     return nullptr;
   return std::make_unique<Throttle>(
       state_->remote,
