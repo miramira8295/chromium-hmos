@@ -1,0 +1,524 @@
+diff --git a/cc/base/features.cc b/cc/base/features.cc
+index 97f409d..6ccfb57 100644
+--- a/cc/base/features.cc
++++ b/cc/base/features.cc
+@@ -259,7 +259,7 @@ BASE_FEATURE(kProgrammaticScrollAnimationOverride,
+                      base::Milliseconds(duration_ms))
+ // Default to `gfx::CubicBezierTimingFunction::EaseType::EASE_IN_OUT` on
+ // Android. On other platforms, use the tweaked cubic bezier curve.
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+ PROGRAMMATIC_SCROLL_ANIMATION_CURVE(0.42, 0.0, 0.58, 1.0, 700);
+ #else
+ PROGRAMMATIC_SCROLL_ANIMATION_CURVE(0.4, 0.0, 0.0, 1.0, 1500);
+@@ -327,7 +327,7 @@ BASE_FEATURE(kBrowserControlsHeightChangeCancelAnimations,
+ BASE_FEATURE(kWebviewSchedulerStateMachine, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kBrowserControlsScrollSnapAnimation,
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+              base::FEATURE_ENABLED_BY_DEFAULT
+ #else
+              base::FEATURE_DISABLED_BY_DEFAULT
+diff --git a/cc/input/scroll_elasticity_helper.cc b/cc/input/scroll_elasticity_helper.cc
+index 95a9d20..2ad4b2c 100644
+--- a/cc/input/scroll_elasticity_helper.cc
++++ b/cc/input/scroll_elasticity_helper.cc
+@@ -7,6 +7,7 @@
+ #include <vector>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "build/build_config.h"
+ #include "cc/layers/layer_impl.h"
+ #include "cc/trees/layer_tree_host_impl.h"
+ #include "cc/trees/layer_tree_impl.h"
+@@ -36,7 +37,7 @@ void ApplyDrawnStretchAmount(LayerTreeImpl& target_tree,
+   if (scroll_node.transform_id != kInvalidPropertyNodeId) {
+     TransformNode& transform_node =
+         transform_tree.MutableNode(scroll_node.transform_id);
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+     // We set this flag to prevent re-rastering based on constantly updating the
+     // transform. This is only applicable to Android, where we have a stretch
+     // that affects the raster scale.
+diff --git a/cc/trees/property_tree.cc b/cc/trees/property_tree.cc
+index 8414fca..a070c3f 100644
+--- a/cc/trees/property_tree.cc
++++ b/cc/trees/property_tree.cc
+@@ -830,7 +830,7 @@ void TransformTree::UpdateLocalTransform(
+   // Android does a stretch effect instead of translation - since we cannot do
+   // a simple translation to undo the root elastic overscroll effect -
+   // on Android we simply skip this.
+-#if !BUILDFLAG(IS_ANDROID)
++#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_OHOS)
+   if (node->should_undo_overscroll) {
+     UndoOverscroll(*node, position_adjustment, viewport_property_ids);
+   }
+@@ -843,7 +843,7 @@ void TransformTree::UpdateLocalTransform(
+ 
+   if (!elastic_overscroll.second.IsZero()) {
+     const auto& scroll_tree = property_trees()->scroll_tree();
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+ 
+     ApplyElasticOverscrollStretch(scroll_tree, page_scale_factor(),
+                                   elastic_overscroll, &transform);
+diff --git a/components/autofill/content/renderer/autofill_agent.cc b/components/autofill/content/renderer/autofill_agent.cc
+index 5ee3543..b20f398 100644
+--- a/components/autofill/content/renderer/autofill_agent.cc
++++ b/components/autofill/content/renderer/autofill_agent.cc
+@@ -618,6 +618,10 @@ void AutofillAgent::Reset() {
+   // Navigation to a new page or a page refresh.
+   last_queried_element_id_ = {};
+   is_popup_possibly_visible_ = false;
++#if BUILDFLAG(IS_OHOS)
++  ohos_reshow_popup_after_scroll_ = false;
++  ohos_reshow_popup_field_id_ = {};
++#endif
+   form_cache_.Reset();
+   is_dom_content_loaded_ = false;
+   select_option_change_batch_timer_.clear();
+@@ -662,6 +666,23 @@ void AutofillAgent::DidChangeScrollOffset(
+     blink::mojom::ScrollType scroll_type) {
+   if (config_.focus_requires_scroll) {
+     if (ShouldHidePopupOnScroll(scroll_type)) {
++#if BUILDFLAG(IS_OHOS)
++      if (is_popup_possibly_visible_ &&
++          scroll_type != blink::mojom::ScrollType::kUser &&
++          scroll_type != blink::mojom::ScrollType::kCompositor) {
++        if (WebDocument doc = GetDocument()) {
++          if (WebFormControlElement focused =
++                  doc.FocusedElement().DynamicTo<WebFormControlElement>()) {
++            ohos_reshow_popup_after_scroll_ = true;
++            ohos_reshow_popup_field_id_ =
++                form_util::GetFieldRendererId(focused);
++          }
++        }
++      } else {
++        ohos_reshow_popup_after_scroll_ = false;
++        ohos_reshow_popup_field_id_ = {};
++      }
++#endif
+       HidePopup();
+     }
+     return;
+@@ -736,6 +757,10 @@ void AutofillAgent::FocusedElementChanged(
+   at_memory_handler_.FocusedElementChanged(new_focused_element);
+   inactivity_timer_.Stop();
+   ObserveCaret(new_focused_element);
++#if BUILDFLAG(IS_OHOS)
++  ohos_reshow_popup_after_scroll_ = false;
++  ohos_reshow_popup_field_id_ = {};
++#endif
+ 
+   HidePopup();
+ 
+@@ -2215,11 +2240,24 @@ void AutofillAgent::DidCompleteFocusChangeInFrame() {
+     // On a phone the field is scrolled into view twice: on the tap, before
+     // the keyboard is up -- which shows the suggestions, placed under the
+     // field where it was -- and again once the keyboard's inset has shrunk
+-    // the viewport and the field has moved above it. The second time is not
+-    // a click any more, so the suggestions stayed where the field had been,
+-    // under the keyboard. When they are showing, ask for them again: the
+-    // browser places them by the field's new bounds.
+-    focused_node_was_last_clicked |= is_popup_possibly_visible_;
++    // the viewport and the field has moved above it. DidChangeScrollOffset()
++    // may have hidden the popup during that programmatic scroll; re-request
++    // suggestions for the same focused field so the browser places them at
++    // the field's new bounds above the keyboard.
++    bool reshow_for_same_field = false;
++    if (ohos_reshow_popup_after_scroll_) {
++      if (WebDocument doc = GetDocument()) {
++        if (WebFormControlElement focused =
++                doc.FocusedElement().DynamicTo<WebFormControlElement>()) {
++          reshow_for_same_field = form_util::GetFieldRendererId(focused) ==
++                                  ohos_reshow_popup_field_id_;
++        }
++      }
++    }
++    ohos_reshow_popup_after_scroll_ = false;
++    ohos_reshow_popup_field_id_ = {};
++    focused_node_was_last_clicked |=
++        is_popup_possibly_visible_ || reshow_for_same_field;
+ #endif
+     HandleFocusChangeComplete(focused_node_was_last_clicked,
+                               /*form_cache=*/{});
+diff --git a/components/autofill/content/renderer/autofill_agent.h b/components/autofill/content/renderer/autofill_agent.h
+index d52cfb6..7aa5516 100644
+--- a/components/autofill/content/renderer/autofill_agent.h
++++ b/components/autofill/content/renderer/autofill_agent.h
+@@ -506,6 +506,14 @@ class AutofillAgent : public content::RenderFrameObserver,
+   // messages to close the Autofill popup when it can't possibly be showing.
+   bool is_popup_possibly_visible_ = false;
+ 
++#if BUILDFLAG(IS_OHOS)
++  // Remember when a programmatic/layout scroll (such as scrolling the focused
++  // input above the soft keyboard) hides an open popup so the following
++  // DidCompleteFocusChangeInFrame() re-requests suggestions at the new bounds.
++  bool ohos_reshow_popup_after_scroll_ = false;
++  FieldRendererId ohos_reshow_popup_field_id_;
++#endif
++
+   bool last_left_mouse_down_or_gesture_tap_in_node_caused_focus_ = false;
+ 
+   // This is never null, it is created at construction time and is not changed
+diff --git a/components/input/features.cc b/components/input/features.cc
+index 035769d..587513f 100644
+--- a/components/input/features.cc
++++ b/components/input/features.cc
+@@ -39,7 +39,7 @@ BASE_FEATURE(kIgnoreBubblingCollisionIfSourceDevicesMismatch,
+ BASE_FEATURE(kScrollBubblingFix, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kUpdateScrollPredictorInputMapping,
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+              base::FEATURE_ENABLED_BY_DEFAULT
+ #else
+              base::FEATURE_DISABLED_BY_DEFAULT
+diff --git a/components/viz/common/features.cc b/components/viz/common/features.cc
+index 9c7c8ee..463c693 100644
+--- a/components/viz/common/features.cc
++++ b/components/viz/common/features.cc
+@@ -402,7 +402,7 @@ BASE_FEATURE(kVizDirectCompositorThreadIpcNonRoot,
+ // messages and, in turn, all interfaces associated with it e.g. root compositor
+ // frame sink, display private - skipping the IO thread hop.
+ BASE_FEATURE(kVizDirectCompositorThreadIpcFrameSinkManager,
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+              base::FEATURE_ENABLED_BY_DEFAULT
+ #else
+              base::FEATURE_DISABLED_BY_DEFAULT
+diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
+index fb935aa..f04c9e7 100644
+--- a/content/browser/renderer_host/render_widget_host_view_aura.cc
++++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
+@@ -1098,14 +1098,12 @@ OhosReservedHeight GetOhosReservedHeight(RenderWidgetHostImpl* host) {
+   }
+   const int controls =
+       view->GetTopControlsHeight() + view->GetBottomControlsHeight();
+-  if (controls <= 0) {
+-    return {};
+-  }
+-  // Once the controls have slid away the page lays out in their room too
+-  // (DoBrowserControlsShrinkRendererSize turns false, as on Android), so a
+-  // fixed element sized to the viewport reaches the bottom of the screen
+-  // and not where the controls' edge was. What stays covered stays off.
+-  return {view->DoBrowserControlsShrinkRendererSize() ? controls : 0, true};
++  // Always reserve explicit bottom insets (e.g. soft keyboard) on the main
++  // frame even when controls == 0 (newly navigated page, fullscreen, or PWA),
++  // so layout viewport height reliably shrinks above the keyboard.
++  return {controls > 0 && view->DoBrowserControlsShrinkRendererSize() ? controls
++                                                                      : 0,
++          true};
+ }
+ 
+ }  // namespace
+@@ -1185,8 +1183,19 @@ void RenderWidgetHostViewAura::SetInsets(const gfx::Insets& insets) {
+     } else {
+       inset_surface_id_ = viz::LocalSurfaceId();
+     }
+-    SynchronizeVisualProperties(cc::DeadlinePolicy::UseDefaultDeadline(),
+-                                window_->GetLocalSurfaceId());
++    const bool synced = SynchronizeVisualProperties(
++        cc::DeadlinePolicy::UseDefaultDeadline(), window_->GetLocalSurfaceId());
++#if BUILDFLAG(IS_OHOS)
++    // A concurrent surface/controls update during keyboard show can leave
++    // visual_properties_ack_pending_ true and silently drop the inset resize.
++    // Force delivery ignoring any stale pending ack so the page always shrinks
++    // above the soft keyboard.
++    if (!synced && host()) {
++      host()->SynchronizeVisualPropertiesIgnoringPendingAck();
++    }
++#else
++    (void)synced;
++#endif
+   }
+ }
+ 
+diff --git a/content/public/common/content_features.cc b/content/public/common/content_features.cc
+index 5abc1ca..7207f5a 100644
+--- a/content/public/common/content_features.cc
++++ b/content/public/common/content_features.cc
+@@ -1299,7 +1299,7 @@ BASE_FEATURE(kSyntheticPointerActions, base::FEATURE_DISABLED_BY_DEFAULT);
+ // in Blink, not both (more precisely, a context menu is shown only if a drag
+ // cannot be started).
+ BASE_FEATURE(kTouchDragAndContextMenu,
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+              base::FEATURE_ENABLED_BY_DEFAULT
+ #else
+              base::FEATURE_DISABLED_BY_DEFAULT
+diff --git a/content/renderer/render_thread_impl.cc b/content/renderer/render_thread_impl.cc
+index 79bf916..5509af1 100644
+--- a/content/renderer/render_thread_impl.cc
++++ b/content/renderer/render_thread_impl.cc
+@@ -634,7 +634,7 @@ void RenderThreadImpl::Init() {
+   } else if (command_line.HasSwitch(switches::kEnableLCDText)) {
+     is_lcd_text_enabled_ = true;
+   } else {
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+     is_lcd_text_enabled_ = false;
+ #elif BUILDFLAG(IS_MAC)
+     is_lcd_text_enabled_ = IsSubpixelAntialiasingAvailable();
+diff --git a/third_party/blink/common/features.cc b/third_party/blink/common/features.cc
+index 899b2d2..f7c1997 100644
+--- a/third_party/blink/common/features.cc
++++ b/third_party/blink/common/features.cc
+@@ -737,7 +737,7 @@ BASE_FEATURE_PARAM(std::string,
+ BASE_FEATURE(kFileSystemUrlNavigation, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kFilteringScrollPrediction,
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+              base::FEATURE_ENABLED_BY_DEFAULT
+ #else
+              // TODO(b/284271126): Run the experiment on desktop and enable if
+@@ -1813,7 +1813,7 @@ BASE_FEATURE(kPrecompileInlineScripts, base::FEATURE_DISABLED_BY_DEFAULT);
+ BASE_FEATURE(kPreferCompositingToLCDText,
+ // On Android we never have LCD text. On Chrome OS we prefer composited
+ // scrolling for better scrolling performance.
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_OHOS)
+              base::FEATURE_ENABLED_BY_DEFAULT
+ #else
+              base::FEATURE_DISABLED_BY_DEFAULT
+@@ -2023,7 +2023,7 @@ BASE_FEATURE(kScrollPredictorFilteringBypassOnSynthetic,
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kScrollPredictorRefinedHasPrediction,
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+              base::FEATURE_ENABLED_BY_DEFAULT
+ #else
+              base::FEATURE_DISABLED_BY_DEFAULT
+@@ -2330,7 +2330,7 @@ BASE_FEATURE(kUpdateCompositorMemoryPolicyOnScreenChange,
+ //
+ // Enabled on Android, since a field trial showed benefits.
+ BASE_FEATURE(kUrgentMainFrameForInput,
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+              base::FEATURE_ENABLED_BY_DEFAULT
+ #else
+              base::FEATURE_DISABLED_BY_DEFAULT
+diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+index 5cd3806..e2a35e6 100644
+--- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
++++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
+@@ -772,7 +772,7 @@
+     },
+     {
+       name: "AriaNotify",
+-      status: {"Android": "stable", "Win": "stable", "Mac": "stable", "Linux": "stable"},
++      status: {"Android": "stable", "Win": "stable", "Mac": "stable", "Linux": "stable", "OHOS": "stable"},
+       implied_by: ["AriaNotifyV2"],
+     },
+     {
+@@ -1430,6 +1430,7 @@
+         "ChromeOS": "stable",
+         "Fuchsia": "stable",
+         "Linux": "stable",
++        "OHOS": "stable",
+         "Win": "stable",
+       },
+       base_feature: "none",
+@@ -1446,6 +1447,7 @@
+       name: "CompositionForegroundMarkers",
+       status: {
+         "Android": "stable",
++        "OHOS": "stable",
+         "default": "",
+       }
+     },
+@@ -1628,6 +1630,7 @@
+         "ChromeOS": "stable",
+         "Linux": "stable",
+         "Mac": "stable",
++        "OHOS": "stable",
+         "Win": "stable",
+         "default": "experimental",
+       },
+@@ -2248,6 +2251,7 @@
+         "ChromeOS": "stable",
+         "Linux": "stable",
+         "Mac": "stable",
++        "OHOS": "stable",
+         "Win": "stable",
+         "default": "experimental",
+       },
+@@ -2668,7 +2672,7 @@
+       public: true,
+       // There is an override later to ensure this is only enabled for
+       // Android P+.
+-      status: { "Android": "stable" },
++      status: { "Android": "stable", "OHOS": "stable" },
+     },
+ 
+     {
+@@ -4221,7 +4225,8 @@
+       // From crbug.com/433209485
+       name: "LeftClickToHandleSuggestion",
+       status: {
+-        "Android": "stable"
++        "Android": "stable",
++        "OHOS": "stable"
+       }
+     },
+     {
+@@ -4487,13 +4492,13 @@
+       name: "MediaControlsExpandGesture",
+       base_feature: "none",
+       public: true,
+-      status: { "Android": "stable" },
++      status: { "Android": "stable", "OHOS": "stable" },
+     },
+     {
+       name: "MediaControlsOverlayPlayButton",
+       public: true,
+       settable_from_internals: true,
+-      status: {"Android": "stable"},
++      status: {"Android": "stable", "OHOS": "stable"},
+       base_feature: "none",
+     },
+     {
+@@ -7031,7 +7036,7 @@
+     },
+     {
+       name: "TextFragmentTapOpensContextMenu",
+-      status: {"Android": "stable"},
++      status: {"Android": "stable", "OHOS": "stable"},
+     },
+     {
+       // crbug.com/556235808
+@@ -7310,6 +7315,7 @@
+       name: "UpdateComplexSafaAreaConstraints",
+       status: {
+         "Android": "stable",
++        "OHOS": "stable",
+         "default": "",
+       }
+     },
+@@ -7597,6 +7603,7 @@
+         "ChromeOS": "stable",
+         "Mac": "stable",
+         "Linux": "stable",
++        "OHOS": "stable",
+       },
+     },
+     {
+diff --git a/third_party/blink/renderer/platform/widget/input/elastic_overscroll_controller.cc b/third_party/blink/renderer/platform/widget/input/elastic_overscroll_controller.cc
+index 1b7b77f..e8bfe7a 100644
+--- a/third_party/blink/renderer/platform/widget/input/elastic_overscroll_controller.cc
++++ b/third_party/blink/renderer/platform/widget/input/elastic_overscroll_controller.cc
+@@ -49,7 +49,7 @@ namespace {
+ constexpr double kScrollVelocityZeroingTimeout = 0.10f;
+ constexpr double kRubberbandMinimumRequiredDeltaBeforeStretch = 10;
+ 
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+ // On android, overscroll should not occur if the scroller is not scrollable in
+ // the overscrolled direction.
+ constexpr bool kOverscrollNonScrollableDirection = false;
+diff --git a/third_party/blink/renderer/platform/widget/input/elastic_overscroll_controller_exponential.cc b/third_party/blink/renderer/platform/widget/input/elastic_overscroll_controller_exponential.cc
+index 47ed17d..680d8d1 100644
+--- a/third_party/blink/renderer/platform/widget/input/elastic_overscroll_controller_exponential.cc
++++ b/third_party/blink/renderer/platform/widget/input/elastic_overscroll_controller_exponential.cc
+@@ -9,7 +9,7 @@
+ namespace blink {
+ 
+ namespace {
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+ constexpr double kRubberbandStiffness = 20;
+ constexpr double kRubberbandAmplitude = 0.2f;
+ constexpr double kRubberbandPeriod = 1.1f;
+diff --git a/third_party/blink/renderer/platform/widget/input/main_thread_event_queue.cc b/third_party/blink/renderer/platform/widget/input/main_thread_event_queue.cc
+index 5822f1e..784520d 100644
+--- a/third_party/blink/renderer/platform/widget/input/main_thread_event_queue.cc
++++ b/third_party/blink/renderer/platform/widget/input/main_thread_event_queue.cc
+@@ -30,7 +30,7 @@
+ namespace blink {
+ 
+ BASE_FEATURE(kNoUrgentMainFrameForMouseMove,
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+              base::FEATURE_ENABLED_BY_DEFAULT
+ #else
+              base::FEATURE_DISABLED_BY_DEFAULT
+diff --git a/ui/base/ui_base_features.cc b/ui/base/ui_base_features.cc
+index 56e0489..6d80a05 100644
+--- a/ui/base/ui_base_features.cc
++++ b/ui/base/ui_base_features.cc
+@@ -224,7 +224,7 @@ BASE_FEATURE(kSuppressOverscrollGlow, base::FEATURE_DISABLED_BY_DEFAULT);
+ #if !BUILDFLAG(IS_APPLE)
+ // Cached in Java as well, make sure defaults are updated together.
+ BASE_FEATURE(kElasticOverscroll,
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+              base::FEATURE_ENABLED_BY_DEFAULT
+ #else  // BUILDFLAG(IS_ANDROID)
+              base::FEATURE_DISABLED_BY_DEFAULT
+@@ -280,7 +280,7 @@ bool IsTouchTextEditingRedesignEnabled() {
+ // This feature enables drag and drop using touch input devices.
+ BASE_FEATURE(kTouchDragAndDrop,
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_WIN) || \
+-    BUILDFLAG(IS_LINUX)
++    BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+              base::FEATURE_ENABLED_BY_DEFAULT
+ #else
+              base::FEATURE_DISABLED_BY_DEFAULT
+@@ -490,7 +490,7 @@ BASE_FEATURE(kAsyncVirtualFileExtraction, base::FEATURE_ENABLED_BY_DEFAULT);
+ BASE_FEATURE(kVirtualFileChunkedRead, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kCompensateGestureScrollUpdateLatency,
+-#if BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)
+              base::FEATURE_ENABLED_BY_DEFAULT
+ #else
+              base::FEATURE_DISABLED_BY_DEFAULT
+diff --git a/ui/events/gesture_detection/gesture_configuration_aura.cc b/ui/events/gesture_detection/gesture_configuration_aura.cc
+index bb71013..87abee1 100644
+--- a/ui/events/gesture_detection/gesture_configuration_aura.cc
++++ b/ui/events/gesture_detection/gesture_configuration_aura.cc
+@@ -4,7 +4,10 @@
+ 
+ #include "ui/events/gesture_detection/gesture_configuration.h"
+ 
++#include <string>
++
+ #include "base/command_line.h"
++#include "build/build_config.h"
+ #include "base/memory/singleton.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "ui/events/event_switches.h"
+@@ -54,6 +57,30 @@ class GestureConfigurationAura : public GestureConfiguration {
+     set_double_tap_timeout_in_ms(double_tap_timeout_in_ms());
+     set_gesture_begin_end_types_enabled(true);
+     set_min_gesture_bounds_length(default_radius());
++#if BUILDFLAG(IS_OHOS)
++    const std::string ui_family =
++        command_line->GetSwitchValueASCII("ohos-ui-family");
++    const std::string device_class =
++        command_line->GetSwitchValueASCII("ohos-device-class");
++    const bool is_touch_device =
++        ui_family == "mobile_phone" || ui_family == "mobile_large" ||
++        device_class == "phone" || device_class == "foldable" ||
++        device_class == "tablet";
++    if (is_touch_device) {
++      // Align touchscreen gesture thresholds with Android
++      // (gesture_configuration_android.cc): 8 dip touch slop, 300 ms
++      // double-tap timeout, [20, 32] dip gesture bounds, and double-tap
++      // enabled so double-tap zoom and double-tap-drag work on phones/tablets.
++      if (!command_line->HasSwitch(switches::kTouchSlopDistance)) {
++        set_max_touch_move_in_pixels_for_click(8.0f);
++      }
++      set_max_stylus_move_in_pixels_for_click(12.0f);
++      set_double_tap_enabled(true);
++      set_double_tap_timeout_in_ms(300);
++      set_min_gesture_bounds_length(20.0f);
++      set_max_gesture_bounds_length(32.0f);
++    }
++#endif
+     set_min_pinch_update_span_delta(
+         base::CommandLine::ForCurrentProcess()->HasSwitch(
+             switches::kCompensateForUnstablePinchZoom)

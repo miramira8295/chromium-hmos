@@ -5,6 +5,8 @@
 #include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/logging.h"
+#include "base/message_loop/message_pump_type.h"
+#include "base/no_destructor.h"
 #include "base/process/fork_server_ohos.h"
 #include "ui/base/cursor/cursor_factory.h"
 #include "ui/display/types/native_display_delegate.h"
@@ -75,6 +77,19 @@ class OzonePlatformOhos : public OzonePlatform {
         properties.parent_widget);
   }
   bool IsWindowCompositingSupported() const override { return true; }
+
+  const PlatformProperties& GetPlatformProperties() override {
+    static base::NoDestructor<OzonePlatform::PlatformProperties> properties;
+    static bool initialized = false;
+    if (!initialized) {
+      // DirectReceiver (kVizDirectCompositorThreadIpcFrameSinkManager)
+      // requires an IO message pump (MessagePumpEpoll) on VizCompositorThread.
+      properties->message_pump_type_for_viz_compositor =
+          base::MessagePumpType::IO;
+      initialized = true;
+    }
+    return *properties;
+  }
 
   const PlatformRuntimeProperties& GetPlatformRuntimeProperties() override {
     thread_local PlatformRuntimeProperties properties;

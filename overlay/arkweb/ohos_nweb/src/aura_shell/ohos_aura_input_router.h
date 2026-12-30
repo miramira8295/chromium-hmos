@@ -73,6 +73,11 @@ class OhosAuraInputRouter {
   base::TimeTicks last_event_timestamp_for_testing() const {
     return last_event_timestamp_;
   }
+  float last_touch_radius_x_for_testing() const { return last_touch_radius_x_; }
+  float last_touch_force_for_testing() const { return last_touch_force_; }
+  int last_touch_pointer_type_for_testing() const {
+    return last_touch_pointer_type_;
+  }
 
  private:
   struct PointerDispatchRecord {
@@ -137,6 +142,9 @@ class OhosAuraInputRouter {
   int last_mouse_changed_button_flags_ = 0;
   base::TimeTicks last_touch_timestamp_;
   base::TimeTicks last_event_timestamp_;
+  float last_touch_radius_x_ = 0.0f;
+  float last_touch_force_ = 0.0f;
+  int last_touch_pointer_type_ = 0;
   bool has_clock_offset_ = false;
   base::TimeDelta clock_offset_;
 };

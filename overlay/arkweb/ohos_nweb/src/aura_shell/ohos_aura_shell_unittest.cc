@@ -229,6 +229,45 @@ TEST(NWebAuraShellTest, MultiTouchAndHistoricalMovesPreserveOrder) {
   EXPECT_EQ(0u, stats.pending);
 }
 
+TEST(NWebAuraShellTest, TouchRadiusScalesWithDensityAndStylusDefaults) {
+  base::test::SingleThreadTaskEnvironment task_environment;
+  ui::OhosEventSource event_source;
+  constexpr char kComponentId[] = "aura_shell_touch_radius_density_test";
+  void* native_window = reinterpret_cast<void*>(0x2468);
+  ui::RegisterOhosNativeSurface(kComponentId, native_window,
+                                gfx::Rect(0, 0, 1316, 2832), 3.25f);
+
+  OhosAuraInputRouter router(kComponentId);
+  // Finger contact gets 10 dip * 3.25 = 32.5 physical px radius.
+  router.DispatchNativeTouchEvent(
+      {.action = 0, .pointer_id = 1, .x = 100.0f, .y = 200.0f, .tool_type = 1});
+  EXPECT_FLOAT_EQ(32.5f, router.last_touch_radius_x_for_testing());
+  EXPECT_FLOAT_EQ(1.0f, router.last_touch_force_for_testing());
+  EXPECT_EQ(static_cast<int>(ui::EventPointerType::kTouch),
+            router.last_touch_pointer_type_for_testing());
+
+  // Brush (4) and Airbrush (6) map to kPen, use fine stylus radius (1 dip *
+  // density) and W3C 0.5 default force when pressure is unreported.
+  router.DispatchNativeTouchEvent(
+      {.action = 0, .pointer_id = 2, .x = 100.0f, .y = 200.0f, .tool_type = 4});
+  EXPECT_FLOAT_EQ(3.25f, router.last_touch_radius_x_for_testing());
+  EXPECT_FLOAT_EQ(0.5f, router.last_touch_force_for_testing());
+  EXPECT_EQ(static_cast<int>(ui::EventPointerType::kPen),
+            router.last_touch_pointer_type_for_testing());
+
+  router.DispatchNativeTouchEvent({.action = 2,
+                                   .pointer_id = 2,
+                                   .x = 110.0f,
+                                   .y = 210.0f,
+                                   .tool_type = 6,
+                                   .force = 0.75f});
+  EXPECT_FLOAT_EQ(0.75f, router.last_touch_force_for_testing());
+  EXPECT_EQ(static_cast<int>(ui::EventPointerType::kPen),
+            router.last_touch_pointer_type_for_testing());
+
+  ui::UnregisterOhosNativeSurface(kComponentId, native_window);
+}
+
 TEST(NWebAuraShellTest, TouchMovesCoalesceWithoutCrossingDiscreteEvents) {
   base::test::SingleThreadTaskEnvironment task_environment;
   ui::OhosEventSource event_source;

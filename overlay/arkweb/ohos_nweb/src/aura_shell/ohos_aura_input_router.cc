@@ -54,7 +54,11 @@ constexpr double kCrossSourcePointerSlop = 4.0;
 // value does not scale the slop, it just has to be non-zero and physically
 // sane.
 constexpr float kDefaultTouchRadiusDip = 10.0f;
+constexpr float kDefaultStylusRadiusDip = 1.0f;
 constexpr float kDefaultTouchForce = 1.0f;
+// W3C Pointer Events: active stylus contact without hardware pressure must
+// report 0.5 rather than 1.0 (which looks like maximum pressure to drawing apps).
+constexpr float kDefaultStylusForce = 0.5f;
 
 bool MouseButtonsMatch(int action, int first, int second) {
   return first == second || (action == 1 && (first < 0 || second < 0));
@@ -351,13 +355,36 @@ bool IsSystemHardwareKey(int raw_key_code) {
 ui::EventPointerType ToTouchPointerType(int tool_type) {
   switch (tool_type) {
     case 2:  // OH_NATIVEXCOMPONENT_TOOL_TYPE_PEN
+    case 4:  // OH_NATIVEXCOMPONENT_TOOL_TYPE_BRUSH
     case 5:  // OH_NATIVEXCOMPONENT_TOOL_TYPE_PENCIL
+    case 6:  // OH_NATIVEXCOMPONENT_TOOL_TYPE_AIRBRUSH
       return ui::EventPointerType::kPen;
     case 3:  // OH_NATIVEXCOMPONENT_TOOL_TYPE_RUBBER
       return ui::EventPointerType::kEraser;
     default:
       return ui::EventPointerType::kTouch;
   }
+}
+
+bool IsStylusPointerType(ui::EventPointerType pointer_type) {
+  return pointer_type == ui::EventPointerType::kPen ||
+         pointer_type == ui::EventPointerType::kEraser;
+}
+
+float ResolveTouchRadiusPx(ui::EventPointerType pointer_type, float density) {
+  const float scale = density > 0.0f ? density : 1.0f;
+  const float radius_dip =
+      IsStylusPointerType(pointer_type) ? kDefaultStylusRadiusDip
+                                        : kDefaultTouchRadiusDip;
+  return radius_dip * scale;
+}
+
+float ResolveTouchForce(ui::EventPointerType pointer_type, float raw_force) {
+  if (raw_force > 0.0f && std::isfinite(raw_force)) {
+    return std::clamp(raw_force, 0.0f, 1.0f);
+  }
+  return IsStylusPointerType(pointer_type) ? kDefaultStylusForce
+                                           : kDefaultTouchForce;
 }
 
 int ApplyOsModifierMask(int flags, uint64_t mod_mask) {
@@ -633,13 +660,13 @@ void OhosAuraInputRouter::DispatchNativeTouchEvent(
     focused_ = true;
   }
 
+  const std::optional<ui::OhosNativeSurface> surface =
+      ResolvePointerSurface(component_id_);
+  const float density = ResolvePointerDensity(surface);
   const gfx::PointF location(event.x, event.y);
   gfx::PointF root_location(event.root_x, event.root_y);
-  if (event.root_window_relative) {
-    if (const std::optional<ui::OhosNativeSurface> surface =
-            ResolvePointerSurface(component_id_)) {
-      root_location.Offset(surface->bounds.x(), surface->bounds.y());
-    }
+  if (event.root_window_relative && surface) {
+    root_location.Offset(surface->bounds.x(), surface->bounds.y());
   }
   ui::UpdateOhosCursorScreenPoint(gfx::ToRoundedPoint(root_location));
   last_pointer_x_ = event.x;
@@ -648,10 +675,14 @@ void OhosAuraInputRouter::DispatchNativeTouchEvent(
   last_pointer_root_y_ = root_location.y();
   last_touch_timestamp_ =
       NormalizeOhosTimestamp(event.timestamp_ns, /*clamp_monotonic_touch=*/true);
-  ui::PointerDetails details(
-      ToTouchPointerType(event.tool_type), event.pointer_id,
-      kDefaultTouchRadiusDip, kDefaultTouchRadiusDip,
-      event.force > 0.0f ? event.force : kDefaultTouchForce);
+  const ui::EventPointerType pointer_type = ToTouchPointerType(event.tool_type);
+  const float radius_px = ResolveTouchRadiusPx(pointer_type, density);
+  const float force = ResolveTouchForce(pointer_type, event.force);
+  last_touch_radius_x_ = radius_px;
+  last_touch_force_ = force;
+  last_touch_pointer_type_ = static_cast<int>(pointer_type);
+  ui::PointerDetails details(pointer_type, event.pointer_id, radius_px,
+                             radius_px, force);
   details.tilt_x = event.tilt_x;
   details.tilt_y = event.tilt_y;
   auto touch_event = std::make_unique<ui::TouchEvent>(
@@ -746,11 +777,17 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
     ui::UpdateOhosCursorScreenPoint(gfx::ToRoundedPoint(root_location));
     last_touch_timestamp_ =
         NormalizeOhosTimestamp(raw_timestamp_ns, /*clamp_monotonic_touch=*/true);
+    const int source_tool = event->FindInt("sourceTool").value_or(0);
+    const ui::EventPointerType pointer_type = ToTouchPointerType(source_tool);
+    const float radius_px = ResolveTouchRadiusPx(pointer_type, density);
+    const float force = ResolveTouchForce(pointer_type, 0.0f);
+    last_touch_radius_x_ = radius_px;
+    last_touch_force_ = force;
+    last_touch_pointer_type_ = static_cast<int>(pointer_type);
     auto touch_event = std::make_unique<ui::TouchEvent>(
         *event_type, location, root_location, last_touch_timestamp_,
-        ui::PointerDetails(ui::EventPointerType::kTouch, pointer_id,
-                           kDefaultTouchRadiusDip, kDefaultTouchRadiusDip,
-                           kDefaultTouchForce));
+        ui::PointerDetails(pointer_type, pointer_id, radius_px, radius_px,
+                           force));
     if (!ui::OhosEventSource::PostEvent(std::move(touch_event),
                                         target_widget)) {
       WVLOG_W(
