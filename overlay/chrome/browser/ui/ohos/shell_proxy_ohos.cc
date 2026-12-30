@@ -20,6 +20,8 @@
 #include "base/threading/thread_restrictions.h"
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
+#include "base/no_destructor.h"
+#include "base/path_service.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/string_number_conversions.h"
@@ -33,6 +35,7 @@
 #include "chrome/browser/ui/ohos/shell_proxy_vault_ohos.h"
 #include "chrome/browser/ui/ohos/shell_services_ohos.h"
 #include "chrome/browser/ui/ohos/shell_settings_ohos_internal.h"
+#include "chrome/common/chrome_paths.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
@@ -186,26 +189,46 @@ net::ProxyConfigWithAnnotation BlockedConfig() {
   config.Set("scheme", "http"); config.Set("host", "127.0.0.1"); config.Set("port", 9);
   return NetworkConfig(config, true);
 }
-base::FilePath SharedConfigPath(Profile* profile) {
+base::FilePath SharedConfigPathFromUserData(const base::FilePath& user_data) {
   // Phone private browsing uses files/chromium-profiles/incognito/Default,
   // whereas normal browsing uses files/chromium-profile/Default.
-  auto user_data = profile->GetOriginalProfile()->GetPath().DirName();
   auto files = user_data.BaseName().value() == "chromium-profile"
       ? user_data.DirName()
       : user_data.DirName().BaseName().value() == "chromium-profiles"
           ? user_data.DirName().DirName() : user_data;
   return files.AppendASCII("lumie-proxy.json");
 }
-base::DictValue Desired(Profile* profile) {
+base::FilePath SharedConfigPath(Profile* profile) {
+  return SharedConfigPathFromUserData(
+      profile->GetOriginalProfile()->GetPath().DirName());
+}
+base::DictValue DesiredFromPath(const base::FilePath& path) {
   // Must finish before the profile creates any network context. An unreadable
   // existing file is an error, never a reason to reset to system/direct.
   net::ScopedAllowBlockingForSettingGetter allow;
-  const auto path = SharedConfigPath(profile);
   if (!base::PathExists(path)) return DefaultConfig();
   std::string bytes;
   if (!base::ReadFileToStringWithMaxSize(path, &bytes, 65536)) return base::DictValue();
   auto saved = base::JSONReader::ReadDict(bytes, base::JSON_PARSE_RFC);
   return saved ? std::move(*saved) : base::DictValue();
+}
+base::DictValue Desired(Profile* profile) {
+  return DesiredFromPath(SharedConfigPath(profile));
+}
+void ApplyEffectiveToPrefs(PrefService* prefs,
+                           const base::DictValue& config,
+                           bool invalid) {
+  if (invalid) {
+    prefs->SetDict(proxy_config::prefs::kProxy,
+                   ProxyConfigDictionary::CreateFixedServers("http://127.0.0.1:9", "<-loopback>"));
+  } else if (String(config, "mode") == "system") {
+    prefs->ClearPref(proxy_config::prefs::kProxy);
+  } else if (String(config, "mode") == "direct") {
+    prefs->SetDict(proxy_config::prefs::kProxy, ProxyConfigDictionary::CreateDirect());
+  } else {
+    prefs->SetDict(proxy_config::prefs::kProxy,
+                   ProxyConfigDictionary::CreateFixedServers(Server(config), Bypass(config)));
+  }
 }
 // All phone processes use the same lock file. The UI-side revision check is
 // only an early error; the authoritative check and commit happen under flock.
@@ -409,11 +432,80 @@ std::optional<ShellProxySecret> ReadSecret(const base::DictValue& command) {
       secret.password.size() > 255 || !base::IsStringUTF8(secret.username) || !base::IsStringUTF8(secret.password)) return std::nullopt;
   return secret;
 }
+bool ControlledLocalState(PrefService* local_state) {
+  if (local_state) {
+    const auto* pref = local_state->FindPreference(proxy_config::prefs::kProxy);
+    if (pref && (pref->IsManaged() || !pref->IsUserModifiable())) return true;
+  }
+  const auto* cmd = base::CommandLine::ForCurrentProcess();
+  for (const auto* flag : {"proxy-server", "no-proxy-server", "proxy-pac-url", "proxy-auto-detect"})
+    if (cmd->HasSwitch(flag)) return true;
+  return false;
+}
+struct SystemProxyState {
+  bool initialized = false;
+  bool invalid = false;
+  base::DictValue effective;
+  std::optional<ShellProxySecret> effective_secret;
+};
+SystemProxyState& GetSystemProxyState() {
+  static base::NoDestructor<SystemProxyState> state;
+  return *state;
+}
+void ApplyParamsFromState(const base::DictValue& config,
+                          bool& invalid,
+                          const std::optional<ShellProxySecret>& secret,
+                          network::mojom::NetworkContextParams* params) {
+  params->shell_proxy_protection = invalid || String(config, "mode") == "custom";
+  if (invalid) {
+    params->initial_proxy_config = BlockedConfig();
+    params->proxy_config_client_receiver.reset();
+    return;
+  }
+  const auto ref = String(config, "credentialRef");
+  if (String(config, "mode") != "custom" || ref.empty()) return;
+  if (!secret) {
+    // Device locked / secure store unavailable: never start unauthenticated or
+    // direct. A restart after unlocking is required, and the UI reports blocked.
+    invalid = true;
+    params->shell_proxy_protection = true;
+    params->initial_proxy_config = BlockedConfig();
+    params->proxy_config_client_receiver.reset();
+    return;
+  }
+  params->shell_proxy_scheme = String(config, "scheme");
+  params->shell_proxy_host = String(config, "host");
+  params->shell_proxy_port = config.FindInt("port").value_or(0);
+  params->shell_proxy_username = secret->username;
+  params->shell_proxy_password = secret->password;
+}
 }
 
 void RegisterShellProxyPrefs(PrefRegistrySimple* registry) {
   registry->RegisterDictionaryPref(kDesired);
   registry->RegisterListPref(kRetired);
+}
+void InitializeShellProxyForLocalState(PrefService* local_state) {
+  auto& state = GetSystemProxyState();
+  if (!state.initialized) {
+    base::FilePath user_data;
+    if (!base::PathService::Get(chrome::DIR_USER_DATA, &user_data) ||
+        user_data.empty()) {
+      return;
+    }
+    state.initialized = true;
+    state.effective = DesiredFromPath(SharedConfigPathFromUserData(user_data));
+    state.invalid = !Validate(state.effective).has_value();
+    const auto credential_ref = String(state.effective, "credentialRef");
+    if (!state.invalid && String(state.effective, "mode") == "custom" &&
+        !credential_ref.empty()) {
+      state.effective_secret = LoadShellProxySecret(credential_ref);
+      state.invalid = !state.effective_secret.has_value();
+    }
+  }
+  if (local_state) {
+    ApplyEffectiveToPrefs(local_state, state.effective, state.invalid);
+  }
 }
 void InitializeShellProxy(Profile* profile) {
   profile = profile->GetOriginalProfile();
@@ -429,18 +521,7 @@ void InitializeShellProxy(Profile* profile) {
   const auto config = state->effective.Clone();
   const bool invalid = state->invalid;
   profile->SetUserData(&kStateKey, std::move(state));
-  auto* prefs = profile->GetPrefs();
-  if (invalid) {
-    prefs->SetDict(proxy_config::prefs::kProxy,
-                  ProxyConfigDictionary::CreateFixedServers("http://127.0.0.1:9", "<-loopback>"));
-  } else if (String(config,"mode") == "system") {
-    prefs->ClearPref(proxy_config::prefs::kProxy);
-  } else if (String(config,"mode") == "direct") {
-    prefs->SetDict(proxy_config::prefs::kProxy, ProxyConfigDictionary::CreateDirect());
-  } else {
-    prefs->SetDict(proxy_config::prefs::kProxy,
-                  ProxyConfigDictionary::CreateFixedServers(Server(config), Bypass(config)));
-  }
+  ApplyEffectiveToPrefs(profile->GetPrefs(), config, invalid);
   State(profile)->Watch();
   // References retired by a committed save can be removed after restart.
   if (const auto* retired = config.FindList("_retired")) {
@@ -453,38 +534,31 @@ void InitializeShellProxy(Profile* profile) {
   }
 }
 bool ShellProxyProtectsTraffic(Profile* profile) {
+  if (Controlled(profile)) return false;
   auto* state = State(profile);
   return state->invalid || String(state->effective,"mode") == "custom";
 }
 void ConfigureShellProxyNetworkContext(Profile* profile, network::mojom::NetworkContextParams* params) {
-  auto* state = State(profile);
-  params->shell_proxy_protection = ShellProxyProtectsTraffic(profile);
-  if (Controlled(profile)) return;
-  const auto& config = state->effective;
-  if (state->invalid) {
-    params->initial_proxy_config = BlockedConfig();
-    params->proxy_config_client_receiver.reset();
+  if (Controlled(profile)) {
+    params->shell_proxy_protection = false;
     return;
   }
-  const auto ref = String(config,"credentialRef");
-  if (String(config,"mode") != "custom" || ref.empty()) return;
+  auto* state = State(profile);
   // Freeze the effective secret with the effective configuration. A second
   // phone process may retire the disk asset after its own restart; existing
   // profiles must still be able to recreate their network contexts.
-  const auto& secret = state->effective_secret;
-  if (!secret) {
-    // Device locked / secure store unavailable: never start unauthenticated or
-    // direct. A restart after unlocking is required, and the UI reports blocked.
-    state->invalid = true;
-    params->initial_proxy_config = BlockedConfig();
-    params->proxy_config_client_receiver.reset();
+  ApplyParamsFromState(state->effective, state->invalid, state->effective_secret, params);
+}
+void ConfigureShellProxySystemNetworkContext(PrefService* local_state,
+                                             network::mojom::NetworkContextParams* params) {
+  if (ControlledLocalState(local_state)) {
+    params->shell_proxy_protection = false;
     return;
   }
-  params->shell_proxy_scheme = String(config,"scheme");
-  params->shell_proxy_host = String(config,"host");
-  params->shell_proxy_port = config.FindInt("port").value_or(0);
-  params->shell_proxy_username = secret->username;
-  params->shell_proxy_password = secret->password;
+  InitializeShellProxyForLocalState(local_state);
+  auto& state = GetSystemProxyState();
+  if (!state.initialized) return;
+  ApplyParamsFromState(state.effective, state.invalid, state.effective_secret, params);
 }
 namespace settings_internal {
 void GetProxySettings(const ShellCommandContext& context, const base::DictValue& command) {

@@ -6,12 +6,15 @@
 #include "services/network/public/mojom/network_context.mojom-forward.h"
 class Profile;
 class PrefRegistrySimple;
+class PrefService;
 namespace chrome::ohos {
 struct ShellCommandContext;
 void RegisterShellProxyPrefs(PrefRegistrySimple* registry);
 // Called BEFORE ProxyConfigMonitor constructs its preference tracker.
 void InitializeShellProxy(Profile* profile);
+void InitializeShellProxyForLocalState(PrefService* local_state);
 void ConfigureShellProxyNetworkContext(Profile* profile, network::mojom::NetworkContextParams* params);
+void ConfigureShellProxySystemNetworkContext(PrefService* local_state, network::mojom::NetworkContextParams* params);
 bool ShellProxyProtectsTraffic(Profile* profile);
 namespace settings_internal {
 void GetProxySettings(const ShellCommandContext&, const base::DictValue&);

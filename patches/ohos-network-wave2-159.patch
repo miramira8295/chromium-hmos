@@ -1,0 +1,314 @@
+diff --git a/chrome/browser/net/proxy_config_monitor.cc b/chrome/browser/net/proxy_config_monitor.cc
+index 075711b57285ad833b70c8e205e58c8bdd39d5ab..14817db7880a4d2da92abeef09dfea828817f363 100644
+--- a/chrome/browser/net/proxy_config_monitor.cc
++++ b/chrome/browser/net/proxy_config_monitor.cc
+@@ -85,6 +85,9 @@ ProxyConfigMonitor::ProxyConfigMonitor(PrefService* local_state) {
+             !BrowserThread::IsThreadInitialized(BrowserThread::UI),
+         base::NotFatalUntil::M161);
+ 
++#if BUILDFLAG(IS_OHOS)
++  chrome::ohos::InitializeShellProxyForLocalState(local_state);
++#endif
+   pref_proxy_config_tracker_ =
+       ProxyServiceFactory::CreatePrefProxyConfigTrackerOfLocalState(
+           local_state);
+diff --git a/chrome/browser/net/system_network_context_manager.cc b/chrome/browser/net/system_network_context_manager.cc
+index d914cb5a9a231d4b4cb2ddd8f4f0e7d9b6ee2c47..c88b6a1fef23a2c8c39a10951ec28716d33dd0ce 100644
+--- a/chrome/browser/net/system_network_context_manager.cc
++++ b/chrome/browser/net/system_network_context_manager.cc
+@@ -25,6 +25,9 @@
+ #include "base/values.h"
+ #include "build/build_config.h"
+ #include "build/chromeos_buildflags.h"
++#if BUILDFLAG(IS_OHOS)
++#include "chrome/browser/ui/ohos/shell_proxy_ohos.h"
++#endif
+ #include "build/config/linux/dbus/buildflags.h"
+ #include "chrome/browser/browser_features.h"
+ #include "chrome/browser/browser_process.h"
+@@ -1198,6 +1201,10 @@ SystemNetworkContextManager::CreateNetworkContextParams() {
+   network_context_params->http_cache_enabled = false;
+ 
+   proxy_config_monitor_.AddToNetworkContextParams(network_context_params.get());
++#if BUILDFLAG(IS_OHOS)
++  chrome::ohos::ConfigureShellProxySystemNetworkContext(
++      local_state_, network_context_params.get());
++#endif
+ 
+   return network_context_params;
+ }
+diff --git a/net/base/features.cc b/net/base/features.cc
+index 22b1d11567007f6964562f1a24916d6109fd48e8..5bad920cbda8cff00380912b8ab49eae4189bcdb 100644
+--- a/net/base/features.cc
++++ b/net/base/features.cc
+@@ -934,7 +934,7 @@ BASE_FEATURE_PARAM(size_t,
+ 
+ BASE_FEATURE(kQuicUseReadMultiple,
+ #if (BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
+-     BUILDFLAG(IS_ANDROID)) &&                        \
++     BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_OHOS)) &&  \
+     !BUILDFLAG(CRONET_BUILD)
+              // Only Linux, ChromeOS, and Android implement batched recvmmsg()
+              // in UDPSocketPosix::ReadMultiple(). Cronet is still running its
+diff --git a/net/base/sockaddr_util_posix.cc b/net/base/sockaddr_util_posix.cc
+index 9924ae36d4af7edb9203c2a1293b449d33ae8fee..9d52f4a0078c2b7e37b94ba0b847b0d7c514528b 100644
+--- a/net/base/sockaddr_util_posix.cc
++++ b/net/base/sockaddr_util_posix.cc
+@@ -51,7 +51,8 @@ bool FillUnixAddress(std::string_view socket_path,
+     return true;
+   }
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
++    BUILDFLAG(IS_OHOS)
+   // Convert the path given into abstract socket name. It must start with
+   // the '\0' character, skip over it, as it should already be zero. `addr_len`
+   // must specify the length of the structure exactly, as potentially the socket
+diff --git a/net/cert/ev_root_ca_metadata.h b/net/cert/ev_root_ca_metadata.h
+index b7ea9eb9c0f0028a7afe8a26c9fb68c7cbe4e251..10035f86bf52f762bc7c9469bf3520b20cd4c554 100644
+--- a/net/cert/ev_root_ca_metadata.h
++++ b/net/cert/ev_root_ca_metadata.h
+@@ -17,7 +17,7 @@
+ #include "net/cert/x509_certificate.h"
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN) || \
+-    BUILDFLAG(IS_MAC) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_MAC) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_OHOS)
+ // When not defined, the EVRootCAMetadata singleton is a dumb placeholder
+ // implementation that will fail all EV lookup operations.
+ #define PLATFORM_USES_CHROMIUM_EV_METADATA
+diff --git a/net/http/http_auth_cache.cc b/net/http/http_auth_cache.cc
+index a597e47a637b872b35b9ddb6348e47b3ef7bb7a8..e5da6056e8d03e2f90c80c37736f2c34ab57404d 100644
+--- a/net/http/http_auth_cache.cc
++++ b/net/http/http_auth_cache.cc
+@@ -356,6 +356,13 @@ void HttpAuthCache::CopyProxyEntriesFrom(const HttpAuthCache& other) {
+     if (it->first.target != HttpAuth::AUTH_PROXY)
+       continue;
+ 
++    // Never copy explicit shell proxy credentials to another context.
++    if (other.ShellProxyCredentials(e.scheme_host_port().scheme(),
++                                    e.scheme_host_port().host(),
++                                    e.scheme_host_port().port())) {
++      continue;
++    }
++
+     // Sanity check - proxy entries should have an empty
+     // NetworkAnonymizationKey.
+     DCHECK(NetworkAnonymizationKey() == it->first.network_anonymization_key);
+diff --git a/net/http/http_auth_cache.h b/net/http/http_auth_cache.h
+index b94abcfebd229ce57e048ab88b3d6c38317149c1..efd3a2ab91e060e4adeb93297ea4d723e0f1c01b 100644
+--- a/net/http/http_auth_cache.h
++++ b/net/http/http_auth_cache.h
+@@ -36,11 +36,23 @@ class NET_EXPORT HttpAuthCache {
+  public:
+   // Explicit shell credentials are separate from cached challenge identities.
+   // They must not be copied by CopyProxyEntriesFrom or returned to a renderer.
++  static std::string NormalizeShellProxyHost(const std::string& host) {
++    std::string out = host;
++    if (out.size() >= 2 && out.front() == '[' && out.back() == ']') {
++      out = out.substr(1, out.size() - 2);
++    }
++    for (char& ch : out) {
++      if (ch >= 'A' && ch <= 'Z') {
++        ch = static_cast<char>(ch - 'A' + 'a');
++      }
++    }
++    return out;
++  }
+   void SetShellProxyCredentials(const std::string& scheme,
+                                const std::string& host, uint16_t port,
+                                const AuthCredentials& credentials) {
+     shell_proxy_scheme_ = scheme;
+-    shell_proxy_host_ = host;
++    shell_proxy_host_ = NormalizeShellProxyHost(host);
+     shell_proxy_port_ = port;
+     shell_proxy_credentials_ = credentials;
+   }
+@@ -48,7 +60,8 @@ class NET_EXPORT HttpAuthCache {
+                                                const std::string& host,
+                                                uint16_t port) const {
+     return !shell_proxy_host_.empty() && scheme == shell_proxy_scheme_ &&
+-                   host == shell_proxy_host_ && port == shell_proxy_port_
++                   NormalizeShellProxyHost(host) == shell_proxy_host_ &&
++                   port == shell_proxy_port_
+                ? &shell_proxy_credentials_ : nullptr;
+   }
+ 
+diff --git a/net/http/http_auth_controller.cc b/net/http/http_auth_controller.cc
+index dc8389d1e9b5d2c8468a30af788bd648b0895362..e9785f31df55ff205741529c4ed41c6fa251ab8d 100644
+--- a/net/http/http_auth_controller.cc
++++ b/net/http/http_auth_controller.cc
+@@ -336,6 +336,15 @@ int HttpAuthController::HandleAuthChallenge(
+ 
+     // From this point on, we are restartable.
+ 
++    if (target_ == HttpAuth::AUTH_PROXY && !identity_.invalid &&
++        shell_proxy_identity_used_ &&
++        identity_.source == HttpAuth::IDENT_SRC_EXTERNAL) {
++      http_auth_cache_->Add(auth_scheme_host_port_, target_, handler_->realm(),
++                            handler_->auth_scheme(), network_anonymization_key_,
++                            handler_->challenge(), identity_.credentials,
++                            auth_path_);
++    }
++
+     if (identity_.invalid && shell_proxy_identity_used_) {
+       net_log_.EndEventWithNetErrorCode(NetLogEventType::AUTH_HANDLE_CHALLENGE,
+                                        ERR_INVALID_AUTH_CREDENTIALS);
+diff --git a/net/proxy_resolution/proxy_config_service.cc b/net/proxy_resolution/proxy_config_service.cc
+index 1758bb880e3f26160f9b3e20f2e1ba5b4d2d3ca1..53f2ebf8d6f1e80e0a4048a280ac1dafd21e6163 100644
+--- a/net/proxy_resolution/proxy_config_service.cc
++++ b/net/proxy_resolution/proxy_config_service.cc
+@@ -27,14 +27,16 @@
+ #include "net/proxy_resolution/proxy_config_service_android.h"
+ #endif
+ 
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_OHOS)
+ #include "net/traffic_annotation/network_traffic_annotation.h"
+ #endif
+ 
+ namespace net {
+ 
+ namespace {
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_OHOS)
+ constexpr net::NetworkTrafficAnnotationTag kSystemProxyConfigTrafficAnnotation =
+     net::DefineNetworkTrafficAnnotation("proxy_config_system", R"(
+       semantics {
+@@ -130,7 +132,8 @@ ProxyConfigService::CreateSystemProxyConfigService(
+ 
+   return std::move(linux_config_service);
+ #elif BUILDFLAG(IS_OHOS)
+-  return std::make_unique<ProxyConfigServiceOHOSNative>();
++  return std::make_unique<ProxyConfigServiceOHOSNative>(
++      std::move(main_task_runner), kSystemProxyConfigTrafficAnnotation);
+ #elif BUILDFLAG(IS_ANDROID)
+   return std::make_unique<ProxyConfigServiceAndroid>(
+       std::move(main_task_runner),
+diff --git a/net/socket/extra_socket_defines.h b/net/socket/extra_socket_defines.h
+index 501edcd148d45b6472af3e942f20b085f8b707c9..1eb4b233943d6678b9982d5b674dd29d9fb3eb1c 100644
+--- a/net/socket/extra_socket_defines.h
++++ b/net/socket/extra_socket_defines.h
+@@ -7,7 +7,8 @@
+ 
+ #include "build/build_config.h"
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
++    BUILDFLAG(IS_OHOS)
+ #include <netinet/in.h>
+ #include <sys/socket.h>
+ 
+diff --git a/net/socket/tcp_socket_posix.cc b/net/socket/tcp_socket_posix.cc
+index 298393b3f93ee26ad025e3d805e3b3344028f052..ad11c60bb00faced4d97304fd6da717f7404586b 100644
+--- a/net/socket/tcp_socket_posix.cc
++++ b/net/socket/tcp_socket_posix.cc
+@@ -86,7 +86,8 @@ bool SetTCPKeepAlive(int fd, bool enable, int delay) {
+   // A delay of 0 doesn't work, and is the default, so ignore that and rely on
+   // whatever the OS defaults are once we turned it on above.
+   if (delay) {
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
++    BUILDFLAG(IS_OHOS)
+     // Setting the keepalive interval varies by platform.
+ 
+     // Set seconds until first TCP keep alive.
+@@ -514,7 +515,7 @@ void TCPSocketPosix::SetDefaultOptionsForClient() {
+   // are very high (on the order of seconds). Given the number of
+   // retransmissions required before killing the connection, this can lead to
+   // tens of seconds or even minutes of delay, depending on OS.
+-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
++#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_OHOS)
+   const int kTCPKeepAliveSeconds = 45;
+ 
+   SetTCPKeepAlive(socket_->socket_fd(), true, kTCPKeepAliveSeconds);
+diff --git a/net/socket/udp_socket_posix.cc b/net/socket/udp_socket_posix.cc
+index 5dc4e432cb43b46385cc81f86c322fc0e5ba146f..f9586b1da78e6165763040796bf74e8d72991a08 100644
+--- a/net/socket/udp_socket_posix.cc
++++ b/net/socket/udp_socket_posix.cc
+@@ -84,7 +84,8 @@ namespace {
+ constexpr int kBindRetries = 10;
+ constexpr int kPortStart = 1024;
+ constexpr int kPortEnd = 65535;
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
++    BUILDFLAG(IS_OHOS)
+ // Maximum number of UDP packets that can be read at a time from recvmmsg.
+ constexpr size_t kMaxMmsgMessages = 128;
+ #endif
+@@ -276,7 +277,8 @@ int UDPSocketPosix::AdoptOpenedSocket(AddressFamily address_family,
+   return ConfigureOpenedSocket();
+ }
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
++    BUILDFLAG(IS_OHOS)
+ namespace {
+ 
+ SetSocketOptionGroResult GetSetSocketOptionGroResult(int setsockopt_rv,
+@@ -316,7 +318,8 @@ void RecordRecvMmsgPacketsRead(size_t packet_count) {
+ #endif
+ 
+ void UDPSocketPosix::ConfigureGroSocketOption() {
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
++    BUILDFLAG(IS_OHOS)
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+   CHECK_NE(socket_, kInvalidSocket);
+   CHECK_EQ(gro_status_, GroStatus::kUnconfigured);
+@@ -505,7 +508,8 @@ base::expected<DatagramsMetadata, Error> UDPSocketPosix::ReadMultiple(
+   // when reading coalesced superpackets (e.g. UDP GRO).
+   CHECK_GE(buf_len, kMinimumReadMultipleBufferSize);
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
++    BUILDFLAG(IS_OHOS)
+   if (gro_status_ == GroStatus::kUnconfigured) {
+     if (base::FeatureList::IsEnabled(features::kEnableUdpGro)) {
+       ConfigureGroSocketOption();
+@@ -1128,7 +1132,8 @@ void UDPSocketPosix::FillResultFromMessageHeader(struct msghdr* msg,
+       base::byte_span_from_ref(tclass_val).copy_from(cmsg_data_as_span);
+       result->tos = static_cast<uint8_t>(tclass_val);
+     }
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
++    BUILDFLAG(IS_OHOS)
+     else if (gro_status_ == GroStatus::kEnabled &&
+              cmsg->cmsg_level == SOL_UDP && cmsg->cmsg_type == UDP_GRO &&
+              cmsg->cmsg_len >= CMSG_LEN(sizeof(int)) &&
+@@ -1164,7 +1169,8 @@ base::expected<DatagramsMetadata, Error> UDPSocketPosix::InternalReadMultiple(
+   if (socket_ == kInvalidSocket) {
+     return base::unexpected(ERR_SOCKET_NOT_CONNECTED);
+   }
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
++    BUILDFLAG(IS_OHOS)
+   if (gro_status_ == GroStatus::kEnabled) {
+     return InternalReadMultipleWithGro(buffer, buf_len, maximum_packet_size);
+   }
+@@ -1175,7 +1181,8 @@ base::expected<DatagramsMetadata, Error> UDPSocketPosix::InternalReadMultiple(
+ #endif
+ }
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
++    BUILDFLAG(IS_OHOS)
+ base::expected<DatagramsMetadata, Error> UDPSocketPosix::InternalRecvMmsg(
+     IOBuffer* buffer,
+     size_t num_messages,
+diff --git a/net/socket/udp_socket_posix.h b/net/socket/udp_socket_posix.h
+index e1e59b1217af9f1622c1889ddfff53557ef362c7..5e7dc1713d373f44b5cf52e291d55b6128273f4b 100644
+--- a/net/socket/udp_socket_posix.h
++++ b/net/socket/udp_socket_posix.h
+@@ -451,7 +451,8 @@ class NET_EXPORT UDPSocketPosix {
+       size_t maximum_packet_size);
+ 
+   // recvmmsg() and GRO are only available on Linux, ChromeOS, and Android.
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
++    BUILDFLAG(IS_OHOS)
+   base::expected<DatagramsMetadata, Error> InternalReadMultipleWithGro(
+       IOBuffer* buffer,
+       size_t buf_len,

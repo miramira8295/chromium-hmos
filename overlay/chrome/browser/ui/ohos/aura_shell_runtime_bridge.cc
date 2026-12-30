@@ -203,6 +203,8 @@
 #include "content/public/browser/media_capture_devices.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/ssl_status.h"
+#include "net/cert/cert_status_flags.h"
 #include "content/public/browser/overscroll_configuration.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/browser/document_service.h"
@@ -3484,6 +3486,30 @@ std::string BuildBrowserStateJson(std::string_view ui_family,
     state.Set("bookmarked", IsUrlBookmarked(browser->GetProfile(), url));
     const std::string visible_url = ShellVisibleUrl(url);
     state.Set("url", visible_url);
+    state.Set("connection", [&]() -> const char* {
+      if (!url.SchemeIs("https")) {
+        return url.SchemeIs("http") ? "insecure" : "unknown";
+      }
+      content::NavigationEntry* entry =
+          active->GetController().GetVisibleEntry();
+      if (!entry) {
+        entry = active->GetController().GetLastCommittedEntry();
+      }
+      if (!entry) {
+        return "unknown";
+      }
+      const content::SSLStatus& ssl = entry->GetSSL();
+      if (!ssl.initialized || !ssl.certificate) {
+        return "unknown";
+      }
+      if (net::IsCertStatusError(ssl.cert_status)) {
+        return "invalid";
+      }
+      if (ssl.content_status != content::SSLStatus::NORMAL_CONTENT) {
+        return "mixed";
+      }
+      return "secure";
+    }());
     state.Set("domain", url.host().empty() ? visible_url : url.host());
     state.Set("title", base::UTF16ToUTF8(active->GetTitle()));
     const bool show_loading = ShouldShowShellLoading(active);
