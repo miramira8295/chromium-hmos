@@ -1,8 +1,18 @@
 diff --git a/rtc_base/physical_socket_server.cc b/rtc_base/physical_socket_server.cc
-index 0fc4cea..9a5580b 100644
+index 0fc4cea..b2282d8 100644
 --- a/rtc_base/physical_socket_server.cc
 +++ b/rtc_base/physical_socket_server.cc
-@@ -63,7 +63,7 @@
+@@ -47,7 +47,9 @@
+ #if defined(WEBRTC_USE_EPOLL)
+ // "poll" will be used to wait for the signal dispatcher.
+ #include <poll.h>
++#if !defined(OS_OHOS)
+ #include <sys/poll.h>
++#endif
+ #elif defined(WEBRTC_USE_POLL)
+ #include <poll.h>
+ #endif
+@@ -63,7 +65,7 @@
  #undef SetPort
  #endif
  
@@ -11,7 +21,7 @@ index 0fc4cea..9a5580b 100644
  #include <asm-generic/socket.h>
  #include <sys/epoll.h>
  #endif
-@@ -83,7 +83,7 @@ typedef void* SockOptArg;
+@@ -83,7 +85,7 @@ typedef void* SockOptArg;
  typedef char* SockOptArg;
  #endif
  
@@ -20,7 +30,7 @@ index 0fc4cea..9a5580b 100644
  // POLLRDHUP / EPOLLRDHUP are only defined starting with Linux 2.6.17.
  #if !defined(POLLRDHUP)
  #define POLLRDHUP 0x2000
-@@ -381,7 +381,7 @@ int PhysicalSocket::GetOption(Option opt, int* value) {
+@@ -381,7 +383,7 @@ int PhysicalSocket::GetOption(Option opt, int* value) {
      return -1;
    }
    if (opt == OPT_DONTFRAGMENT) {
@@ -29,7 +39,7 @@ index 0fc4cea..9a5580b 100644
      *value = (*value != IP_PMTUDISC_DONT) ? 1 : 0;
  #endif
    } else if (opt == OPT_DSCP) {
-@@ -410,7 +410,7 @@ int PhysicalSocket::SetOption(Option opt, int value) {
+@@ -410,7 +412,7 @@ int PhysicalSocket::SetOption(Option opt, int value) {
    if (TranslateOption(opt, &slevel, &sopt) == -1)
      return -1;
    if (opt == OPT_DONTFRAGMENT) {
@@ -38,7 +48,7 @@ index 0fc4cea..9a5580b 100644
      value = (value) ? IP_PMTUDISC_DO : IP_PMTUDISC_DONT;
  #endif
    } else if (opt == OPT_DSCP) {
-@@ -445,7 +445,7 @@ int PhysicalSocket::SetOption(Option opt, int value) {
+@@ -445,7 +447,7 @@ int PhysicalSocket::SetOption(Option opt, int value) {
  int PhysicalSocket::Send(const void* pv, size_t cb) {
    int sent = DoSend(
        s_, reinterpret_cast<const char*>(pv), static_cast<int>(cb),
@@ -47,7 +57,7 @@ index 0fc4cea..9a5580b 100644
        // Suppress SIGPIPE. Without this, attempting to send on a socket whose
        // other end is closed will result in a SIGPIPE signal being raised to
        // our process, which by default will terminate the process, which we
-@@ -474,7 +474,7 @@ int PhysicalSocket::SendTo(const void* buffer,
+@@ -474,7 +476,7 @@ int PhysicalSocket::SendTo(const void* buffer,
    size_t len = addr.ToSockAddrStorage(&saddr);
    int sent =
        DoSendTo(s_, static_cast<const char*>(buffer), static_cast<int>(length),
@@ -56,7 +66,7 @@ index 0fc4cea..9a5580b 100644
                 // Suppress SIGPIPE. See above for explanation.
                 MSG_NOSIGNAL,
  #else
-@@ -857,7 +857,7 @@ int PhysicalSocket::TranslateOption(Option opt, int* slevel, int* sopt) {
+@@ -857,7 +859,7 @@ int PhysicalSocket::TranslateOption(Option opt, int* slevel, int* sopt) {
        *sopt = TCP_KEEPINTVL;
        break;
      case OPT_TCP_USER_TIMEOUT:
@@ -65,7 +75,7 @@ index 0fc4cea..9a5580b 100644
        *slevel = IPPROTO_TCP;
        *sopt = TCP_USER_TIMEOUT;
        break;
-@@ -1536,7 +1536,7 @@ static void ProcessPollEvents(Dispatcher* dispatcher, const pollfd& pfd) {
+@@ -1536,7 +1538,7 @@ static void ProcessPollEvents(Dispatcher* dispatcher, const pollfd& pfd) {
  
    // Linux and Fuchsia define POLLRDHUP, which is set when the peer has
    // disconnected. On other platforms, we only check for POLLHUP.

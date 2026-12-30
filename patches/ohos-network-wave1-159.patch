@@ -117,7 +117,7 @@ index 439018c..f5502fc 100644
  
  void NetworkServiceClient::OnSSLCertificateError(
 diff --git a/content/browser/network_service_client.h b/content/browser/network_service_client.h
-index 078a809..f249110 100644
+index 078a809..d350ec4 100644
 --- a/content/browser/network_service_client.h
 +++ b/content/browser/network_service_client.h
 @@ -31,10 +31,13 @@ class WebRtcConnectionsObserver;
@@ -157,6 +157,18 @@ index 078a809..f249110 100644
  
  #if BUILDFLAG(IS_WIN)
    // Called when the network service sandbox is enabled.
+@@ -144,9 +151,9 @@ class NetworkServiceClient
+       app_status_listener_;
+ #endif
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+   mojo::Remote<network::mojom::NetworkChangeManager> network_change_manager_;
+-#endif  // BUILDFLAG(IS_ANDROID)
++#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+ 
+ #if BUILDFLAG(IS_WIN)
+   network::SocketBrokerImpl socket_broker_;
 diff --git a/net/BUILD.gn b/net/BUILD.gn
 index 5790594..d31dadd 100644
 --- a/net/BUILD.gn
