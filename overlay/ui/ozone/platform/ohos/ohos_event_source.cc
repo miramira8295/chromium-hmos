@@ -23,10 +23,14 @@ thread_local OhosEventSource* g_current_ohos_event_source = nullptr;
 
 using TouchMoveKey = std::pair<int, gfx::AcceleratedWidget>;
 
+constexpr size_t kMaxQueuedHistoricalTouchMoves = 16;
+
 struct PendingTouchMove {
   std::unique_ptr<Event> event;
   gfx::AcceleratedWidget target_hint = gfx::kNullAcceleratedWidget;
   TouchMoveKey key;
+  uint64_t sequence = 0;
+  bool coalescable = true;
   base::TimeTicks queued_at;
 };
 
@@ -36,6 +40,7 @@ struct EventSourceBridge {
   base::WeakPtr<OhosEventSource> event_source GUARDED_BY(lock);
   std::map<TouchMoveKey, std::shared_ptr<PendingTouchMove>> pending_touch_moves
       GUARDED_BY(lock);
+  uint64_t touch_move_sequence GUARDED_BY(lock) = 0;
   uint64_t touch_moves_received GUARDED_BY(lock) = 0;
   uint64_t touch_moves_dispatched GUARDED_BY(lock) = 0;
   uint64_t touch_moves_coalesced GUARDED_BY(lock) = 0;
@@ -59,6 +64,7 @@ OhosEventSource::OhosEventSource() {
   bridge.task_runner = base::SingleThreadTaskRunner::GetCurrentDefault();
   bridge.event_source = weak_factory_.GetWeakPtr();
   bridge.pending_touch_moves.clear();
+  bridge.touch_move_sequence = 0;
   bridge.touch_moves_received = 0;
   bridge.touch_moves_dispatched = 0;
   bridge.touch_moves_coalesced = 0;
@@ -80,7 +86,8 @@ OhosEventSource::~OhosEventSource() {
 
 // static
 bool OhosEventSource::PostEvent(std::unique_ptr<Event> event,
-                                gfx::AcceleratedWidget target_hint) {
+                                gfx::AcceleratedWidget target_hint,
+                                bool allow_coalesce) {
   if (!event) {
     return false;
   }
@@ -98,27 +105,54 @@ bool OhosEventSource::PostEvent(std::unique_ptr<Event> event,
       if (event->type() == EventType::kTouchMoved) {
         ++bridge.touch_moves_received;
         const TouchMoveKey key(pointer_id, target_hint);
-        auto existing = bridge.pending_touch_moves.find(key);
-        if (existing != bridge.pending_touch_moves.end()) {
-          existing->second->event = std::move(event);
-          ++bridge.touch_moves_coalesced;
-          return true;
+        if (!allow_coalesce) {
+          if (bridge.queued_touch_move_tasks >=
+              kMaxQueuedHistoricalTouchMoves) {
+            // UI thread is severely backed up; drop intermediate historical
+            // samples and rely on the latest coalesced current MOVE.
+            ++bridge.touch_moves_coalesced;
+            return true;
+          }
+          // Close open coalescing windows so subsequent coalescable MOVEs
+          // cannot jump ahead of this historical sample.
+          bridge.pending_touch_moves.clear();
+          const uint64_t seq = ++bridge.touch_move_sequence;
+          pending_touch_move = std::make_shared<PendingTouchMove>();
+          pending_touch_move->event = std::move(event);
+          pending_touch_move->target_hint = target_hint;
+          pending_touch_move->key = key;
+          pending_touch_move->sequence = seq;
+          pending_touch_move->coalescable = false;
+          pending_touch_move->queued_at = base::TimeTicks::Now();
+          ++bridge.queued_touch_move_tasks;
+        } else {
+          // Only coalesce into the tail MOVE task so multi-touch streams
+          // cannot reorder a newer MOVE ahead of another finger's queued task.
+          auto existing = bridge.pending_touch_moves.find(key);
+          if (existing != bridge.pending_touch_moves.end() &&
+              existing->second->sequence == bridge.touch_move_sequence) {
+            existing->second->event = std::move(event);
+            ++bridge.touch_moves_coalesced;
+            return true;
+          }
+          bridge.pending_touch_moves.clear();
+          const uint64_t seq = ++bridge.touch_move_sequence;
+          pending_touch_move = std::make_shared<PendingTouchMove>();
+          pending_touch_move->event = std::move(event);
+          pending_touch_move->target_hint = target_hint;
+          pending_touch_move->key = key;
+          pending_touch_move->sequence = seq;
+          pending_touch_move->coalescable = true;
+          pending_touch_move->queued_at = base::TimeTicks::Now();
+          bridge.pending_touch_moves.emplace(key, pending_touch_move);
+          ++bridge.queued_touch_move_tasks;
         }
-        pending_touch_move = std::make_shared<PendingTouchMove>();
-        pending_touch_move->event = std::move(event);
-        pending_touch_move->target_hint = target_hint;
-        pending_touch_move->key = key;
-        pending_touch_move->queued_at = base::TimeTicks::Now();
-        bridge.pending_touch_moves.emplace(key, pending_touch_move);
-        ++bridge.queued_touch_move_tasks;
       } else {
-        // Close the current coalescing window. A MOVE arriving after this
-        // discrete event must be queued after it, even if the earlier MOVE's
-        // task has not run yet.
-        std::erase_if(bridge.pending_touch_moves,
-                      [pointer_id](const auto& entry) {
-                        return entry.first.first == pointer_id;
-                      });
+        // Close all coalescing windows on any discrete touch event
+        // (DOWN/UP/CANCEL) across all pointers so no later MOVE can overwrite
+        // an earlier queued MOVE and invert timestamps relative to this event.
+        bridge.pending_touch_moves.clear();
+        ++bridge.touch_move_sequence;
       }
     }
   }
@@ -145,10 +179,12 @@ bool OhosEventSource::PostEvent(std::unique_ptr<Event> event,
                 EventSourceBridge& bridge = GetEventSourceBridge();
                 base::AutoLock lock(bridge.lock);
                 event = std::move(pending->event);
-                auto active = bridge.pending_touch_moves.find(pending->key);
-                if (active != bridge.pending_touch_moves.end() &&
-                    active->second == pending) {
-                  bridge.pending_touch_moves.erase(active);
+                if (pending->coalescable) {
+                  auto active = bridge.pending_touch_moves.find(pending->key);
+                  if (active != bridge.pending_touch_moves.end() &&
+                      active->second == pending) {
+                    bridge.pending_touch_moves.erase(active);
+                  }
                 }
                 if (bridge.queued_touch_move_tasks > 0) {
                   --bridge.queued_touch_move_tasks;
@@ -196,10 +232,12 @@ bool OhosEventSource::PostEvent(std::unique_ptr<Event> event,
     if (!posted) {
       EventSourceBridge& bridge = GetEventSourceBridge();
       base::AutoLock lock(bridge.lock);
-      auto active = bridge.pending_touch_moves.find(pending_touch_move->key);
-      if (active != bridge.pending_touch_moves.end() &&
-          active->second == pending_touch_move) {
-        bridge.pending_touch_moves.erase(active);
+      if (pending_touch_move->coalescable) {
+        auto active = bridge.pending_touch_moves.find(pending_touch_move->key);
+        if (active != bridge.pending_touch_moves.end() &&
+            active->second == pending_touch_move) {
+          bridge.pending_touch_moves.erase(active);
+        }
       }
       if (bridge.queued_touch_move_tasks > 0) {
         --bridge.queued_touch_move_tasks;

@@ -129,7 +129,9 @@ TEST(NWebAuraShellTest, NativeTouchPreservesPlatformTimestamp) {
   base::test::SingleThreadTaskEnvironment task_environment;
   ui::OhosEventSource event_source;
   OhosAuraInputRouter router;
-  constexpr int64_t kTimestampNs = 123456789;
+  const base::TimeTicks expected =
+      base::TimeTicks::Now() - base::Milliseconds(5);
+  const int64_t kTimestampNs = expected.since_origin().InNanoseconds();
 
   router.DispatchNativeTouchEvent({.action = 0,
                                    .pointer_id = 7,
@@ -139,12 +141,92 @@ TEST(NWebAuraShellTest, NativeTouchPreservesPlatformTimestamp) {
                                    .root_y = 230.0f,
                                    .timestamp_ns = kTimestampNs});
 
-  EXPECT_EQ(base::TimeTicks() + base::Nanoseconds(kTimestampNs),
-            router.last_touch_timestamp_for_testing());
+  EXPECT_EQ(expected, router.last_touch_timestamp_for_testing());
   EXPECT_DOUBLE_EQ(20.0, router.last_pointer_x_for_testing());
   EXPECT_DOUBLE_EQ(30.0, router.last_pointer_y_for_testing());
   EXPECT_DOUBLE_EQ(120.0, router.last_pointer_root_x_for_testing());
   EXPECT_DOUBLE_EQ(230.0, router.last_pointer_root_y_for_testing());
+}
+
+TEST(NWebAuraShellTest, ClockSkewTouchTimestampRebasesWhilePreservingDeltas) {
+  base::test::SingleThreadTaskEnvironment task_environment;
+  ui::OhosEventSource event_source;
+  OhosAuraInputRouter router;
+  // Simulate a timestamp shifted 1 hour ahead of CLOCK_MONOTONIC (e.g. from
+  // CLOCK_BOOTTIME after deep suspend).
+  const int64_t base_ns =
+      (base::TimeTicks::Now() + base::Hours(1)).since_origin().InNanoseconds();
+
+  router.DispatchNativeTouchEvent({.action = 0,
+                                   .pointer_id = 1,
+                                   .x = 10.0f,
+                                   .y = 10.0f,
+                                   .timestamp_ns = base_ns});
+  const base::TimeTicks t0 = router.last_touch_timestamp_for_testing();
+  const base::TimeTicks now_after_first = base::TimeTicks::Now();
+  EXPECT_LE((t0 - now_after_first).magnitude(), base::Seconds(2));
+
+  router.DispatchNativeTouchEvent({.action = 2,
+                                   .pointer_id = 1,
+                                   .x = 15.0f,
+                                   .y = 20.0f,
+                                   .timestamp_ns = base_ns + 4000000});
+  const base::TimeTicks t1 = router.last_touch_timestamp_for_testing();
+  EXPECT_EQ(base::Milliseconds(4), t1 - t0);
+}
+
+TEST(NWebAuraShellTest, MetaModifierClearsOnReleaseWithOsModifierStates) {
+  OhosAuraInputRouter router;
+
+  // ARKUI_KEYCODE_META_LEFT = 2076, ARKUI_KEY_EVENT_DOWN = 0, UP = 1.
+  router.DispatchKeyEvent(
+      R"({"action":0,"keyCode":2076,"keyText":"","dispatchSource":"native","modifierStates":0})");
+  EXPECT_NE(0, router.event_flags_for_testing() & ui::EF_COMMAND_DOWN);
+
+  router.DispatchKeyEvent(
+      R"({"action":1,"keyCode":2076,"keyText":"","dispatchSource":"native","modifierStates":0})");
+  EXPECT_EQ(0, router.event_flags_for_testing() & ui::EF_COMMAND_DOWN);
+}
+
+TEST(NWebAuraShellTest, MultiTouchAndHistoricalMovesPreserveOrder) {
+  base::test::SingleThreadTaskEnvironment task_environment;
+  ui::OhosEventSource event_source;
+  const auto make_touch = [](ui::EventType type, int pointer_id, float y) {
+    return std::make_unique<ui::TouchEvent>(
+        type, gfx::PointF(10.0f, y), gfx::PointF(10.0f, y),
+        base::TimeTicks::Now(),
+        ui::PointerDetails(ui::EventPointerType::kTouch, pointer_id));
+  };
+
+  // Historical samples (allow_coalesce = false) must not coalesce away.
+  EXPECT_TRUE(ui::OhosEventSource::PostEvent(
+      make_touch(ui::EventType::kTouchMoved, 1, 10.0f),
+      gfx::kNullAcceleratedWidget, /*allow_coalesce=*/false));
+  EXPECT_TRUE(ui::OhosEventSource::PostEvent(
+      make_touch(ui::EventType::kTouchMoved, 1, 20.0f),
+      gfx::kNullAcceleratedWidget, /*allow_coalesce=*/false));
+  EXPECT_TRUE(ui::OhosEventSource::PostEvent(
+      make_touch(ui::EventType::kTouchMoved, 1, 30.0f)));
+  auto stats = ui::OhosEventSource::GetTouchMoveQueueStatsForTesting();
+  EXPECT_EQ(3u, stats.received);
+  EXPECT_EQ(0u, stats.coalesced);
+  EXPECT_EQ(3u, stats.pending);
+
+  // Another finger's discrete UP must close finger 1's coalescing window so a
+  // subsequent finger 1 MOVE cannot jump ahead of finger 2's UP.
+  EXPECT_TRUE(ui::OhosEventSource::PostEvent(
+      make_touch(ui::EventType::kTouchReleased, 2, 30.0f)));
+  EXPECT_TRUE(ui::OhosEventSource::PostEvent(
+      make_touch(ui::EventType::kTouchMoved, 1, 40.0f)));
+  stats = ui::OhosEventSource::GetTouchMoveQueueStatsForTesting();
+  EXPECT_EQ(4u, stats.received);
+  EXPECT_EQ(0u, stats.coalesced);
+  EXPECT_EQ(4u, stats.pending);
+
+  task_environment.RunUntilIdle();
+  stats = ui::OhosEventSource::GetTouchMoveQueueStatsForTesting();
+  EXPECT_EQ(4u, stats.dispatched);
+  EXPECT_EQ(0u, stats.pending);
 }
 
 TEST(NWebAuraShellTest, TouchMovesCoalesceWithoutCrossingDiscreteEvents) {
@@ -653,6 +735,28 @@ TEST(NWebAuraShellTest, TabletUsesNativeChildProcessMode) {
   EXPECT_TRUE(ContainsArgument(arguments, "--use-angle=gles-egl"));
   EXPECT_FALSE(ContainsArgument(arguments, "--use-mobile-user-agent"));
   EXPECT_FALSE(ContainsArgument(arguments, "--single-process"));
+}
+
+TEST(NWebAuraShellTest, UnfoldedFoldableKeepsMobileProcessFeaturesEnabled) {
+  AuraStartupConfig config;
+  config.device_class = "foldable";
+  config.is_foldable = true;
+  config.ui_family = "mobile_large";
+
+  OhosChromeMainRunner runner;
+  const std::vector<std::string> arguments =
+      runner.BuildArgumentsForTesting(config);
+
+  EXPECT_TRUE(ContainsArgument(
+      arguments,
+      "--enable-features=UseOzonePlatform,OverlayScrollbar,"
+      "OhosExternalPopupMenus,TouchTextEditingRedesign"));
+  EXPECT_TRUE(ContainsArgument(
+      arguments,
+      "--enable-blink-features=BarcodeDetector,FaceDetector,"
+      "TextDetector,WebShare,MediaCapture,ContactsManager,"
+      "ContactsManagerExtraProperties,WebNFC,OrientationEvent,"
+      "ImplicitRootScroller"));
 }
 
 TEST(NWebAuraShellTest, DisplayMetricsAreIndependentFromWindowBounds) {

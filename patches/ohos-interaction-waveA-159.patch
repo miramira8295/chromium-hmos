@@ -1,0 +1,126 @@
+diff --git a/base/features.cc b/base/features.cc
+index 76a4c6b..304519d 100644
+--- a/base/features.cc
++++ b/base/features.cc
+@@ -18,7 +18,8 @@
+ #include "build/build_config.h"
+ #include "build/buildflag.h"
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
++    BUILDFLAG(IS_OHOS)
+ #include "base/message_loop/message_pump_epoll.h"
+ #endif
+ 
+@@ -276,7 +277,8 @@ void Init() {
+   FilePath::InitializeFeatures();
+   MessagePumpWakeupCounter::InitializeFeatures();
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
++    BUILDFLAG(IS_OHOS)
+   MessagePumpEpoll::InitializeFeatures();
+ #endif
+ 
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index fa28d24..b83e486 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -4776,21 +4776,66 @@ bool ApplyOhosPhoneWebPreferences(WebContents* web_contents,
+     // A tablet, or an unfolded foldable showing the large-screen UI, has a
+     // touchscreen too, and Ozone OHOS reports it no more than a phone's:
+     // maxTouchPoints read 0 and pages saw no touch events behind a window
+-    // that is a tablet. --ohos-device-class says which devices have one (an
+-    // unfolded foldable is still "phone"); a 2in1 may not, and keeps the
+-    // desktop defaults. The primary pointer and hover stay as Chromium finds
+-    // them, since a tablet with a keyboard and mouse attached still hovers.
+-    // Not URL-dependent, so it never needs revisiting.
++    // that is a tablet or unfolded foldable. --ohos-device-class says which
++    // devices have one; a 2in1 may not, and keeps the desktop defaults. The
++    // primary pointer and hover stay as Chromium finds them, since a tablet
++    // with a keyboard and mouse attached still hovers.
++    bool changed = false;
+     const std::string device_class =
+         base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+             "ohos-device-class");
+-    if (device_class == "tablet" || device_class == "phone") {
++    const bool has_touchscreen = device_class == "tablet" ||
++                                 device_class == "phone" ||
++                                 device_class == "foldable";
++    if (has_touchscreen) {
++      const int coarse_type =
++          static_cast<int>(blink::mojom::PointerType::kPointerCoarseType);
++      changed |= !web_prefs->touch_event_feature_detection_enabled ||
++                 web_prefs->pointer_events_max_touch_points < 10 ||
++                 (web_prefs->available_pointer_types & coarse_type) == 0;
+       web_prefs->touch_event_feature_detection_enabled = true;
+       web_prefs->pointer_events_max_touch_points = 10;
+-      web_prefs->available_pointer_types |=
+-          static_cast<int>(blink::mojom::PointerType::kPointerCoarseType);
++      web_prefs->available_pointer_types |= coarse_type;
+     }
+-    return false;
++
++    // When a foldable unfolds (mobile_phone -> mobile_large), existing tabs
++    // retain phone-only viewport/pointer/editing overrides across navigations
++    // because OverrideWebPreferencesAfterNavigation mutates WebPreferences in
++    // place. Reset them to large-screen defaults and return changed=true so
++    // the renderer receives the updated preferences.
++    if (web_prefs->viewport_enabled) {
++      const WebPreferences defaults;
++      web_prefs->viewport_enabled = defaults.viewport_enabled;
++      web_prefs->viewport_meta_enabled = defaults.viewport_meta_enabled;
++      web_prefs->viewport_style = defaults.viewport_style;
++      web_prefs->shrinks_viewport_contents_to_fit =
++          defaults.shrinks_viewport_contents_to_fit;
++      web_prefs->main_frame_resizes_are_orientation_changes =
++          defaults.main_frame_resizes_are_orientation_changes;
++      web_prefs->double_tap_to_zoom_enabled =
++          defaults.double_tap_to_zoom_enabled;
++      web_prefs->default_minimum_page_scale_factor =
++          defaults.default_minimum_page_scale_factor;
++      web_prefs->default_maximum_page_scale_factor =
++          defaults.default_maximum_page_scale_factor;
++      web_prefs->auto_zoom_focused_editable_to_legible_scale =
++          defaults.auto_zoom_focused_editable_to_legible_scale;
++      web_prefs->smooth_scroll_for_find_enabled =
++          defaults.smooth_scroll_for_find_enabled;
++      web_prefs->editing_behavior = defaults.editing_behavior;
++      web_prefs->available_pointer_types =
++          static_cast<int>(blink::mojom::PointerType::kPointerFineType) |
++          (has_touchscreen
++               ? static_cast<int>(blink::mojom::PointerType::kPointerCoarseType)
++               : 0);
++      web_prefs->primary_pointer_type =
++          blink::mojom::PointerType::kPointerFineType;
++      web_prefs->available_hover_types =
++          static_cast<int>(blink::mojom::HoverType::kHoverHoverType);
++      web_prefs->primary_hover_type = blink::mojom::HoverType::kHoverHoverType;
++      changed = true;
++    }
++    return changed;
+   }
+ 
+   // Ozone OHOS registers no touchscreen device; report the phone's touch
+diff --git a/content/browser/renderer_host/overscroll_controller.cc b/content/browser/renderer_host/overscroll_controller.cc
+index fe2289c..bd966bb 100644
+--- a/content/browser/renderer_host/overscroll_controller.cc
++++ b/content/browser/renderer_host/overscroll_controller.cc
+@@ -560,6 +560,17 @@ bool OverscrollController::ProcessOverscroll(float delta_x,
+     new_mode = OVERSCROLL_NONE;
+   }
+ 
++#if BUILDFLAG(IS_OHOS)
++  // On HarmonyOS touchscreens, system edge-swipe gestures own back navigation.
++  // Keeping Aura's desktop horizontal history overscroll active steals
++  // horizontal carousels/maps and conflicts with OS navigation. Keep
++  // OVERSCROLL_SOUTH pull-to-refresh and touchpad history navigation intact.
++  if ((new_mode == OVERSCROLL_EAST || new_mode == OVERSCROLL_WEST) &&
++      !is_touchpad) {
++    new_mode = OVERSCROLL_NONE;
++  }
++#endif
++
+   if (overscroll_mode_ == OVERSCROLL_NONE) {
+     SetOverscrollMode(new_mode, is_touchpad ? OverscrollSource::TOUCHPAD
+                                             : OverscrollSource::TOUCHSCREEN);

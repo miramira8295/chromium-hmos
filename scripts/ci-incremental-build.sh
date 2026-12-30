@@ -345,6 +345,7 @@ else
       apply_incremental_patch "${repo_root}/patches/ohos-network-wave3-159.patch"
       apply_incremental_patch "${repo_root}/patches/ohos-webrtc-epoll-159.patch" \
         "${src}/third_party/webrtc"
+      apply_incremental_patch "${repo_root}/patches/ohos-interaction-waveA-159.patch"
     fi
     bash "${repo_root}/scripts/setup-adblock-rust.sh" || die "Rust toolchain setup failed"
   else

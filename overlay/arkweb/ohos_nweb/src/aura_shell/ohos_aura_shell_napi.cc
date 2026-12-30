@@ -1002,6 +1002,121 @@ void NativeDispatchTouchEvent(OH_NativeXComponent* component, void* window) {
 
   const uint32_t point_count = std::min<uint32_t>(
       touch_event.numPoints, OH_NATIVE_XCOMPONENT_MAX_TOUCH_POINTS_NUMBER);
+  if (touch_event.type == OH_NATIVEXCOMPONENT_MOVE && point_count > 0) {
+    // Extract sub-frame 240Hz historical touch samples collected before this
+    // frame's final MOVE so VelocityTracker and PointerEvent.getCoalescedEvents
+    // receive smooth high-frequency motion samples.
+    int32_t hist_size = 0;
+    OH_NativeXComponent_HistoricalPoint* hist_points = nullptr;
+    if (OH_NativeXComponent_GetHistoricalPoints(component, window, &hist_size,
+                                                &hist_points) ==
+            OH_NATIVEXCOMPONENT_RESULT_SUCCESS &&
+        hist_size > 0 && hist_points) {
+      struct ActiveMovePointInfo {
+        int32_t id = -1;
+        int64_t current_ts = 0;
+        bool has_display = false;
+        float display_offset_x = 0.0f;
+        float display_offset_y = 0.0f;
+        int tool_type = 0;
+      };
+      std::vector<ActiveMovePointInfo> active_points;
+      active_points.reserve(point_count);
+      for (uint32_t i = 0; i < point_count; ++i) {
+        const OH_NativeXComponent_TouchPoint& pt = touch_event.touchPoints[i];
+        if (pt.type != OH_NATIVEXCOMPONENT_MOVE) {
+          continue;
+        }
+        float display_x = 0.0f;
+        float display_y = 0.0f;
+        const bool has_display =
+            OH_NativeXComponent_GetTouchPointDisplayX(component, i,
+                                                      &display_x) ==
+                OH_NATIVEXCOMPONENT_RESULT_SUCCESS &&
+            OH_NativeXComponent_GetTouchPointDisplayY(component, i,
+                                                      &display_y) ==
+                OH_NATIVEXCOMPONENT_RESULT_SUCCESS;
+        OH_NativeXComponent_TouchPointToolType pt_tool = tool_type;
+        OH_NativeXComponent_GetTouchPointToolType(component, i, &pt_tool);
+        active_points.push_back({
+            .id = pt.id,
+            .current_ts = pt.timeStamp > 0 ? pt.timeStamp : touch_event.timeStamp,
+            .has_display = has_display,
+            .display_offset_x = has_display ? (display_x - pt.screenX) : 0.0f,
+            .display_offset_y = has_display ? (display_y - pt.screenY) : 0.0f,
+            .tool_type = static_cast<int>(pt_tool),
+        });
+      }
+
+      if (!active_points.empty()) {
+        struct HistoricalDispatchItem {
+          OH_NativeXComponent_HistoricalPoint point;
+          const ActiveMovePointInfo* active_info;
+        };
+        std::vector<HistoricalDispatchItem> kept;
+        kept.reserve(std::min<int32_t>(hist_size, 32));
+        for (int32_t h = 0; h < hist_size; ++h) {
+          const OH_NativeXComponent_HistoricalPoint& hp = hist_points[h];
+          if (hp.type != OH_NATIVEXCOMPONENT_MOVE || hp.timeStamp <= 0 ||
+              hp.sourceTool == OH_NATIVEXCOMPONENT_SOURCETOOL_MOUSE ||
+              hp.sourceTool == OH_NATIVEXCOMPONENT_SOURCETOOL_TOUCHPAD) {
+            continue;
+          }
+          const ActiveMovePointInfo* matched = nullptr;
+          for (const ActiveMovePointInfo& info : active_points) {
+            if (info.id == hp.id &&
+                (info.current_ts <= 0 || hp.timeStamp < info.current_ts)) {
+              matched = &info;
+              break;
+            }
+          }
+          if (matched) {
+            kept.push_back({hp, matched});
+          }
+        }
+        if (!kept.empty()) {
+          std::stable_sort(kept.begin(), kept.end(),
+                           [](const HistoricalDispatchItem& a,
+                              const HistoricalDispatchItem& b) {
+                             return a.point.timeStamp < b.point.timeStamp;
+                           });
+          constexpr size_t kMaxHistoricalPerFrame = 16;
+          const size_t start_idx =
+              kept.size() > kMaxHistoricalPerFrame
+                  ? kept.size() - kMaxHistoricalPerFrame
+                  : 0;
+          for (size_t idx = start_idx; idx < kept.size(); ++idx) {
+            const OH_NativeXComponent_HistoricalPoint& hp = kept[idx].point;
+            const ActiveMovePointInfo& info = *kept[idx].active_info;
+            const int hp_tool =
+                hp.sourceTool != OH_NATIVEXCOMPONENT_SOURCETOOL_UNKNOWN
+                    ? static_cast<int>(hp.sourceTool)
+                    : info.tool_type;
+            host->DispatchNativeTouchEvent({
+                .action = static_cast<int>(OH_NATIVEXCOMPONENT_MOVE),
+                .pointer_id = hp.id,
+                .x = hp.x,
+                .y = hp.y,
+                .root_x = info.has_display
+                              ? (hp.screenX + info.display_offset_x)
+                              : hp.screenX,
+                .root_y = info.has_display
+                              ? (hp.screenY + info.display_offset_y)
+                              : hp.screenY,
+                .root_window_relative = !info.has_display,
+                .tool_type = hp_tool,
+                .force = hp.force,
+                .tilt_x = hp.titlX,
+                .tilt_y = hp.titlY,
+                .timestamp_ns = hp.timeStamp,
+                .is_historical = true,
+                .target_widget = target_widget,
+            });
+          }
+        }
+      }
+    }
+  }
   if ((touch_event.type == OH_NATIVEXCOMPONENT_MOVE ||
        touch_event.type == OH_NATIVEXCOMPONENT_CANCEL) &&
       point_count > 0) {
@@ -1177,16 +1292,28 @@ void NativeDispatchAxisEvent(OH_NativeXComponent* component,
   }
   using GetAxisActionFn = int32_t (*)(const ArkUI_UIInputEvent*);
   using GetModKeysFn = int32_t (*)(const ArkUI_UIInputEvent*, uint64_t*);
+  using GetCoordFn = float (*)(const ArkUI_UIInputEvent*);
   static const auto get_axis_action = reinterpret_cast<GetAxisActionFn>(
       dlsym(RTLD_DEFAULT, "OH_ArkUI_AxisEvent_GetAxisAction"));
   static const auto get_ui_mods = reinterpret_cast<GetModKeysFn>(
       dlsym(RTLD_DEFAULT, "OH_ArkUI_UIInputEvent_GetModifierKeyStates"));
+  static const auto get_global_display_x = reinterpret_cast<GetCoordFn>(
+      dlsym(RTLD_DEFAULT, "OH_ArkUI_PointerEvent_GetGlobalDisplayX"));
+  static const auto get_global_display_y = reinterpret_cast<GetCoordFn>(
+      dlsym(RTLD_DEFAULT, "OH_ArkUI_PointerEvent_GetGlobalDisplayY"));
 
   const int32_t axis_action = get_axis_action ? get_axis_action(axis_event) : 2;
+  // OH_ArkUI_PointerEvent_Get* APIs return logical pixels (vp), not physical
+  // pixels. Leave physicalPixels=false so OhosAuraInputRouter scales them by
+  // surface density into physical pixels once before Aura divides by DPR.
   const float x = OH_ArkUI_PointerEvent_GetX(axis_event);
   const float y = OH_ArkUI_PointerEvent_GetY(axis_event);
-  const float display_x = OH_ArkUI_PointerEvent_GetDisplayX(axis_event);
-  const float display_y = OH_ArkUI_PointerEvent_GetDisplayY(axis_event);
+  const float display_x = get_global_display_x
+                              ? get_global_display_x(axis_event)
+                              : OH_ArkUI_PointerEvent_GetDisplayX(axis_event);
+  const float display_y = get_global_display_y
+                              ? get_global_display_y(axis_event)
+                              : OH_ArkUI_PointerEvent_GetDisplayY(axis_event);
   const double vert = OH_ArkUI_AxisEvent_GetVerticalAxisValue(axis_event);
   const double horiz = OH_ArkUI_AxisEvent_GetHorizontalAxisValue(axis_event);
   const double pinch = OH_ArkUI_AxisEvent_GetPinchAxisScaleValue(axis_event);
@@ -1204,7 +1331,7 @@ void NativeDispatchAxisEvent(OH_NativeXComponent* component,
   event.Set("rootX", static_cast<double>(display_x));
   event.Set("rootY", static_cast<double>(display_y));
   event.Set("rootWindowRelative", false);
-  event.Set("physicalPixels", true);
+  event.Set("physicalPixels", false);
   event.Set("deltaX", -horiz);
   event.Set("deltaY", -vert);
   event.Set("pinchScale", pinch);

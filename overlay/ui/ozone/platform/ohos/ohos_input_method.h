@@ -90,7 +90,7 @@ class OhosInputMethod : public InputMethodMinimal {
 
   void HandleInsertText(std::u16string text);
   void HandleDelete(size_t before, size_t after);
-  void HandleEnterKey();
+  void HandleEnterKey(InputMethod_EnterKeyType type);
   void HandleMoveCursor(InputMethod_Direction direction);
   void HandleSelection(int32_t start, int32_t end);
   void HandleExtend(InputMethod_ExtendAction action);

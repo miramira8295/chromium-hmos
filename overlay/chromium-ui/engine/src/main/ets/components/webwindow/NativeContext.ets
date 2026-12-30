@@ -45,6 +45,7 @@ export interface WindowRect {
 
 export interface PointerEventPayload {
   action: number;
+  axisAction?: number;
   pointerType: string;
   dispatchSource?: string;
   pointerId: number;

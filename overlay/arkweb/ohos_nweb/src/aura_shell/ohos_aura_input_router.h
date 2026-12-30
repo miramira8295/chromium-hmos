@@ -26,6 +26,7 @@ struct OhosNativeTouchEvent {
   float tilt_x = 0.0f;
   float tilt_y = 0.0f;
   int64_t timestamp_ns = 0;
+  bool is_historical = false;
   gfx::AcceleratedWidget target_widget = gfx::kNullAcceleratedWidget;
 };
 
@@ -69,6 +70,9 @@ class OhosAuraInputRouter {
   base::TimeTicks last_touch_timestamp_for_testing() const {
     return last_touch_timestamp_;
   }
+  base::TimeTicks last_event_timestamp_for_testing() const {
+    return last_event_timestamp_;
+  }
 
  private:
   struct PointerDispatchRecord {
@@ -105,6 +109,8 @@ class OhosAuraInputRouter {
                            bool has_text,
                            bool* recovered_text = nullptr);
   gfx::AcceleratedWidget GetBoundWidget() const;
+  base::TimeTicks NormalizeOhosTimestamp(int64_t timestamp_ns,
+                                         bool clamp_monotonic_touch = false);
 
   const std::string component_id_;
   bool focused_ = false;
@@ -130,6 +136,9 @@ class OhosAuraInputRouter {
   int last_mouse_event_flags_ = 0;
   int last_mouse_changed_button_flags_ = 0;
   base::TimeTicks last_touch_timestamp_;
+  base::TimeTicks last_event_timestamp_;
+  bool has_clock_offset_ = false;
+  base::TimeDelta clock_offset_;
 };
 
 }  // namespace ohos_nweb

@@ -3,10 +3,13 @@
 
 #include "ohos_nweb/src/aura_shell/ohos_aura_input_router.h"
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <time.h>
 #include <utility>
 
 #include "arkui/native_key_event.h"
@@ -87,9 +90,31 @@ std::optional<ui::EventType> ToTouchEventType(int action) {
   }
 }
 
-base::TimeTicks ToTouchTimestamp(int64_t timestamp_ns) {
-  return timestamp_ns > 0 ? base::TimeTicks() + base::Nanoseconds(timestamp_ns)
-                          : base::TimeTicks::Now();
+constexpr base::TimeDelta kMaxEventClockSkew = base::Seconds(2);
+
+std::optional<int64_t> ExtractEventTimestampNs(const base::DictValue& event) {
+  std::optional<double> raw = FindNumber(event, "timestamp");
+  if (!raw || !std::isfinite(*raw) || *raw <= 0.0 ||
+      *raw >= static_cast<double>(std::numeric_limits<int64_t>::max())) {
+    return std::nullopt;
+  }
+  return static_cast<int64_t>(*raw);
+}
+
+std::optional<base::TimeDelta> ReadBoottimeMinusMonotonic() {
+#if defined(CLOCK_BOOTTIME) && defined(CLOCK_MONOTONIC)
+  struct timespec mono = {};
+  struct timespec boot = {};
+  if (clock_gettime(CLOCK_MONOTONIC, &mono) == 0 &&
+      clock_gettime(CLOCK_BOOTTIME, &boot) == 0) {
+    const int64_t mono_ns =
+        static_cast<int64_t>(mono.tv_sec) * 1000000000LL + mono.tv_nsec;
+    const int64_t boot_ns =
+        static_cast<int64_t>(boot.tv_sec) * 1000000000LL + boot.tv_nsec;
+    return base::Nanoseconds(boot_ns - mono_ns);
+  }
+#endif
+  return std::nullopt;
 }
 
 int ToMouseButtonFlag(int button) {
@@ -412,6 +437,55 @@ gfx::AcceleratedWidget OhosAuraInputRouter::GetBoundWidget() const {
   return ui::GetOhosAcceleratedWidgetForNativeSurface(component_id_);
 }
 
+base::TimeTicks OhosAuraInputRouter::NormalizeOhosTimestamp(
+    int64_t timestamp_ns,
+    bool clamp_monotonic_touch) {
+  const base::TimeTicks now = base::TimeTicks::Now();
+  base::TimeTicks candidate = now;
+  if (timestamp_ns > 0) {
+    const base::TimeTicks raw =
+        base::TimeTicks() + base::Nanoseconds(timestamp_ns);
+    if (raw >= now - kMaxEventClockSkew && raw <= now + kMaxEventClockSkew) {
+      has_clock_offset_ = false;
+      candidate = raw;
+    } else {
+      bool mapped = false;
+      if (std::optional<base::TimeDelta> boot_offset =
+              ReadBoottimeMinusMonotonic()) {
+        const base::TimeTicks from_boot = raw - *boot_offset;
+        if (from_boot >= now - kMaxEventClockSkew &&
+            from_boot <= now + kMaxEventClockSkew) {
+          has_clock_offset_ = false;
+          candidate = from_boot;
+          mapped = true;
+        }
+      }
+      if (!mapped) {
+        if (has_clock_offset_) {
+          const base::TimeTicks shifted = raw - clock_offset_;
+          if (shifted >= now - kMaxEventClockSkew &&
+              shifted <= now + kMaxEventClockSkew) {
+            candidate = shifted;
+            mapped = true;
+          }
+        }
+        if (!mapped) {
+          clock_offset_ = raw - now;
+          has_clock_offset_ = true;
+          candidate = now;
+        }
+      }
+    }
+  }
+  if (clamp_monotonic_touch && !last_touch_timestamp_.is_null() &&
+      candidate < last_touch_timestamp_ &&
+      (last_touch_timestamp_ - candidate) <= kMaxEventClockSkew) {
+    candidate = last_touch_timestamp_;
+  }
+  last_event_timestamp_ = candidate;
+  return candidate;
+}
+
 bool OhosAuraInputRouter::IsDuplicatePointerEvent(
     const std::string& pointer_type,
     const std::string& dispatch_source,
@@ -548,9 +622,7 @@ void OhosAuraInputRouter::DispatchNativeTouchEvent(
     const OhosNativeTouchEvent& event) {
   const std::optional<ui::EventType> event_type =
       ToTouchEventType(event.action);
-  if (!event_type ||
-      IsDuplicatePointerEvent("touch", "native", event.action, event.pointer_id,
-                              0, event.x, event.y)) {
+  if (!event_type) {
     return;
   }
 
@@ -570,9 +642,12 @@ void OhosAuraInputRouter::DispatchNativeTouchEvent(
     }
   }
   ui::UpdateOhosCursorScreenPoint(gfx::ToRoundedPoint(root_location));
+  last_pointer_x_ = event.x;
+  last_pointer_y_ = event.y;
   last_pointer_root_x_ = root_location.x();
   last_pointer_root_y_ = root_location.y();
-  last_touch_timestamp_ = ToTouchTimestamp(event.timestamp_ns);
+  last_touch_timestamp_ =
+      NormalizeOhosTimestamp(event.timestamp_ns, /*clamp_monotonic_touch=*/true);
   ui::PointerDetails details(
       ToTouchPointerType(event.tool_type), event.pointer_id,
       kDefaultTouchRadiusDip, kDefaultTouchRadiusDip,
@@ -584,7 +659,8 @@ void OhosAuraInputRouter::DispatchNativeTouchEvent(
   const gfx::AcceleratedWidget target_widget =
       event.target_widget != gfx::kNullAcceleratedWidget ? event.target_widget
                                                          : GetBoundWidget();
-  if (!ui::OhosEventSource::PostEvent(std::move(touch_event), target_widget)) {
+  if (!ui::OhosEventSource::PostEvent(std::move(touch_event), target_widget,
+                                      /*allow_coalesce=*/!event.is_historical)) {
     WVLOG_W(
         "Aura input router could not post native touch event action=%{public}d "
         "id=%{public}d",
@@ -661,14 +737,17 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
         dispatch_source.c_str(), *action, button, physical_x, physical_y,
         root_location.x(), root_location.y(), mouse_button_flags_);
   }
+  const int64_t raw_timestamp_ns = ExtractEventTimestampNs(*event).value_or(0);
   if (*pointer_type == "touch") {
     std::optional<ui::EventType> event_type = ToTouchEventType(*action);
     if (!event_type) {
       return;
     }
     ui::UpdateOhosCursorScreenPoint(gfx::ToRoundedPoint(root_location));
+    last_touch_timestamp_ =
+        NormalizeOhosTimestamp(raw_timestamp_ns, /*clamp_monotonic_touch=*/true);
     auto touch_event = std::make_unique<ui::TouchEvent>(
-        *event_type, location, root_location, base::TimeTicks::Now(),
+        *event_type, location, root_location, last_touch_timestamp_,
         ui::PointerDetails(ui::EventPointerType::kTouch, pointer_id,
                            kDefaultTouchRadiusDip, kDefaultTouchRadiusDip,
                            kDefaultTouchForce));
@@ -683,9 +762,10 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
   }
 
   if (*pointer_type == "wheel") {
-    const int axis_action = event->FindInt("axisAction").value_or(0);
+    const int axis_action = event->FindInt("axisAction").value_or(*action);
     const double pinch_scale = FindNumber(*event, "pinchScale").value_or(0.0);
-    const base::TimeTicks now = base::TimeTicks::Now();
+    const base::TimeTicks event_time =
+        NormalizeOhosTimestamp(raw_timestamp_ns);
     if (pinch_scale > 0.0 ||
         (pinch_active_ && (axis_action == 3 || axis_action == 4))) {
       ui::UpdateOhosCursorScreenPoint(gfx::ToRoundedPoint(root_location));
@@ -693,7 +773,8 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
         ui::GestureEventDetails begin_details(ui::EventType::kGesturePinchBegin);
         begin_details.set_device_type(ui::GestureDeviceType::DEVICE_TOUCHPAD);
         auto begin_event = std::make_unique<ui::GestureEvent>(
-            location.x(), location.y(), event_flags_, now, begin_details);
+            location.x(), location.y(), event_flags_, event_time,
+            begin_details);
         begin_event->set_root_location_f(root_location);
         ui::OhosEventSource::PostEvent(std::move(begin_event), target_widget);
         pinch_active_ = true;
@@ -703,7 +784,7 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
         ui::GestureEventDetails end_details(ui::EventType::kGesturePinchEnd);
         end_details.set_device_type(ui::GestureDeviceType::DEVICE_TOUCHPAD);
         auto end_event = std::make_unique<ui::GestureEvent>(
-            location.x(), location.y(), event_flags_, now, end_details);
+            location.x(), location.y(), event_flags_, event_time, end_details);
         end_event->set_root_location_f(root_location);
         ui::OhosEventSource::PostEvent(std::move(end_event), target_widget);
         pinch_active_ = false;
@@ -719,7 +800,8 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
         update_details.set_device_type(ui::GestureDeviceType::DEVICE_TOUCHPAD);
         update_details.set_scale(step);
         auto update_event = std::make_unique<ui::GestureEvent>(
-            location.x(), location.y(), event_flags_, now, update_details);
+            location.x(), location.y(), event_flags_, event_time,
+            update_details);
         update_event->set_root_location_f(root_location);
         ui::OhosEventSource::PostEvent(std::move(update_event), target_widget);
       }
@@ -735,7 +817,7 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
     ui::OhosEventSource::PostEvent(
         std::make_unique<ui::MouseWheelEvent>(
             gfx::Vector2d(ToWheelOffset(*delta_x), ToWheelOffset(*delta_y)),
-            location, root_location, now,
+            location, root_location, event_time,
             event_flags_ | mouse_button_flags_, 0),
         target_widget);
     return;
@@ -745,7 +827,8 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
     ui::OhosEventSource::PostEvent(
         std::make_unique<ui::MouseEvent>(
             ui::EventType::kMouseExited, location, root_location,
-            base::TimeTicks::Now(), event_flags_ | mouse_button_flags_, 0),
+            NormalizeOhosTimestamp(raw_timestamp_ns),
+            event_flags_ | mouse_button_flags_, 0),
         target_widget);
     return;
   }
@@ -801,8 +884,9 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
   last_mouse_changed_button_flags_ = changed_button_flags;
   if (!ui::OhosEventSource::PostEvent(
           std::make_unique<ui::MouseEvent>(
-              event_type, location, root_location, base::TimeTicks::Now(),
-              mouse_event_flags, changed_button_flags),
+              event_type, location, root_location,
+              NormalizeOhosTimestamp(raw_timestamp_ns), mouse_event_flags,
+              changed_button_flags),
           target_widget)) {
     WVLOG_W("Aura input router could not post mouse event action=%{public}d",
             *action);
@@ -865,14 +949,18 @@ bool OhosAuraInputRouter::DispatchKeyEvent(const std::string& event_json) {
 
   std::optional<double> mod_states = FindNumber(*event, "modifierStates");
   std::optional<bool> caps_lock = event->FindBool("capsLock");
+  const int modifier_flag = ModifierFlagForKey(key_code);
   if (mod_states) {
     event_flags_ =
         ApplyOsModifierMask(event_flags_, static_cast<uint64_t>(*mod_states));
     if (pressed) {
-      event_flags_ |= ModifierFlagForKey(key_code);
+      event_flags_ |= modifier_flag;
+    } else if (modifier_flag == ui::EF_COMMAND_DOWN) {
+      // ArkUI_ModifierKeyName only reports Ctrl/Shift/Alt; clear Meta on
+      // release so EF_COMMAND_DOWN does not remain latched until focus loss.
+      event_flags_ &= ~ui::EF_COMMAND_DOWN;
     }
   } else {
-    const int modifier_flag = ModifierFlagForKey(key_code);
     if (pressed) {
       event_flags_ |= modifier_flag;
     } else {
@@ -893,9 +981,11 @@ bool OhosAuraInputRouter::DispatchKeyEvent(const std::string& event_json) {
       pressed ? ui::EventType::kKeyPressed : ui::EventType::kKeyReleased;
   // To this component's window: see OhosEventSource::ResolveDispatchTarget.
   const gfx::AcceleratedWidget target = GetBoundWidget();
+  const base::TimeTicks key_time =
+      NormalizeOhosTimestamp(ExtractEventTimestampNs(*event).value_or(0));
   bool posted = ui::OhosEventSource::PostEvent(
       std::make_unique<ui::KeyEvent>(event_type, key_code, event_flags_,
-                                     base::TimeTicks::Now()),
+                                     key_time),
       target);
   if (!posted) {
     WVLOG_W("Aura input router could not post key event code=%{public}d",

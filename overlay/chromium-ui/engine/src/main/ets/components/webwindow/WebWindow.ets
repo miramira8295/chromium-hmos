@@ -1680,6 +1680,7 @@ export struct WebWindow {
 
     const payload: PointerEventPayload = {
       action: Number(event.action),
+      axisAction: Number(event.action),
       pointerType: 'wheel',
       dispatchSource: 'arkui',
       pointerId: 0,

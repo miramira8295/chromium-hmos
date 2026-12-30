@@ -680,7 +680,48 @@ void OhosInputMethod::HandleDelete(size_t before, size_t after) {
       before, after));
 }
 
-void OhosInputMethod::HandleEnterKey() {
+void OhosInputMethod::HandleEnterKey(InputMethod_EnterKeyType type) {
+  const auto weak_this = weak_factory_.GetWeakPtr();
+  switch (type) {
+    case IME_ENTER_KEY_NEXT:
+    case IME_ENTER_KEY_PREVIOUS: {
+      if (TextInputClient* client = GetTextInputClient();
+          client && client->HasCompositionText()) {
+        client->ConfirmCompositionText(/*keep_selection=*/false);
+        if (!weak_this) {
+          return;
+        }
+      }
+      DispatchSyntheticKey(
+          VKEY_TAB, type == IME_ENTER_KEY_PREVIOUS ? EF_SHIFT_DOWN : 0);
+      if (!weak_this) {
+        return;
+      }
+      RefreshTextSnapshot(true);
+      NotifyCursorRect();
+      return;
+    }
+    case IME_ENTER_KEY_DONE: {
+      DispatchSyntheticKey(VKEY_RETURN);
+      if (!weak_this || !focused_ || IsTextInputTypeNone()) {
+        return;
+      }
+      const TextInputType input_type = GetTextInputType();
+      if (input_type != TEXT_INPUT_TYPE_TEXT_AREA &&
+          input_type != TEXT_INPUT_TYPE_CONTENT_EDITABLE) {
+        SetVirtualKeyboardVisibilityIfEnabled(false);
+      }
+      return;
+    }
+    case IME_ENTER_KEY_UNSPECIFIED:
+    case IME_ENTER_KEY_NONE:
+    case IME_ENTER_KEY_GO:
+    case IME_ENTER_KEY_SEARCH:
+    case IME_ENTER_KEY_SEND:
+    case IME_ENTER_KEY_NEWLINE:
+      DispatchSyntheticKey(VKEY_RETURN);
+      return;
+  }
   DispatchSyntheticKey(VKEY_RETURN);
 }
 
@@ -896,10 +937,12 @@ void OhosInputMethod::SendKeyboardStatus(InputMethod_TextEditorProxy* proxy,
 
 void OhosInputMethod::SendEnterKey(InputMethod_TextEditorProxy* proxy,
                                    InputMethod_EnterKeyType type) {
-  (void)type;
-  PostToInputMethod(proxy, base::BindOnce([](OhosInputMethod* input_method) {
-                      input_method->HandleEnterKey();
-                    }));
+  PostToInputMethod(proxy, base::BindOnce(
+                               [](InputMethod_EnterKeyType type,
+                                  OhosInputMethod* input_method) {
+                                 input_method->HandleEnterKey(type);
+                               },
+                               type));
 }
 
 void OhosInputMethod::MoveCursor(InputMethod_TextEditorProxy* proxy,

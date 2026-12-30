@@ -28,7 +28,8 @@ class OhosEventSource : public PlatformEventSource {
 
   static bool PostEvent(
       std::unique_ptr<Event> event,
-      gfx::AcceleratedWidget target_hint = gfx::kNullAcceleratedWidget);
+      gfx::AcceleratedWidget target_hint = gfx::kNullAcceleratedWidget,
+      bool allow_coalesce = true);
   static bool ResetPointerCaptures(
       gfx::AcceleratedWidget widget = gfx::kNullAcceleratedWidget);
   static gfx::AcceleratedWidget GetCurrentDispatchTarget();

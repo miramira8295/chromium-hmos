@@ -751,8 +751,16 @@ std::vector<std::string> OhosChromeMainRunner::BuildArgumentsLocked(
   // selection with a magnifier above the finger, and a horizontal swipe moves
   // the caret -- what a phone user expects from any text field. Without it
   // Aura offers only the handles.
+  // A foldable booted unfolded starts in mobile_large and can fold into
+  // mobile_phone at runtime without restarting the browser process. Enable
+  // process-wide mobile features for foldables as well so folding does not
+  // leave scrollbars, native pickers, touch text editing, orientation events,
+  // or implicit root scroller permanently off.
+  const bool is_phone_or_foldable = config.ui_family == "mobile_phone" ||
+                                    config.device_class == "foldable" ||
+                                    config.is_foldable;
   arguments.push_back(
-      config.ui_family == "mobile_phone"
+      is_phone_or_foldable
           ? "--enable-features=UseOzonePlatform,OverlayScrollbar,"
             "OhosExternalPopupMenus,TouchTextEditingRedesign"
           : "--enable-features=UseOzonePlatform");
@@ -787,7 +795,7 @@ std::vector<std::string> OhosChromeMainRunner::BuildArgumentsLocked(
   // ImplicitRootScroller is also Android-only upstream. It lets a full-screen
   // scrolling container drive the phone's browser controls, not just <html>.
   const char* extra_blink_features =
-      config.ui_family == "mobile_phone"
+      is_phone_or_foldable
           ? ",WebNFC,OrientationEvent,ImplicitRootScroller"
           : (config.ui_family == "mobile_large" ? ",WebNFC" : "");
   arguments.push_back(std::string(
