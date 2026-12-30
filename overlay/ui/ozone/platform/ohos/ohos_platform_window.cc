@@ -527,7 +527,6 @@ void OhosPlatformWindow::ConfineCursorToBounds(const gfx::Rect& bounds) {
 
 void OhosPlatformWindow::ReleaseCapture() {
   UnlockPlatformCursorIfNeeded();
-  StubWindow::ReleaseCapture();
 }
 
 void OhosPlatformWindow::UnlockPlatformCursorIfNeeded() {
