@@ -1,0 +1,67 @@
+diff --git a/content/browser/renderer_host/overscroll_controller.cc b/content/browser/renderer_host/overscroll_controller.cc
+index bd966bb..efca9d6 100644
+--- a/content/browser/renderer_host/overscroll_controller.cc
++++ b/content/browser/renderer_host/overscroll_controller.cc
+@@ -238,8 +238,20 @@ void OverscrollController::ReceivedEventACK(const blink::WebInputEvent& event,
+     // In overscrolling state, only return if we are in an overscroll mode;
+     // otherwise, we would want to ProcessEventForOverscroll to let it start a
+     // new overscroll mode.
+-    if (scroll_state_ != ScrollState::OVERSCROLLING ||
+-        overscroll_mode_ != OVERSCROLL_NONE) {
++    // On OHOS with kElasticOverscroll enabled, the renderer's elastic spring
++    // consumes kGestureScrollEnd to animate back the initial pre-threshold
++    // stretch; always forward kGestureScrollEnd so active OVERSCROLL_SOUTH
++    // pull-to-refresh can still complete or cancel cleanly.
++    const bool force_ohos_ptr_scroll_end =
++#if BUILDFLAG(IS_OHOS)
++        overscroll_mode_ == OVERSCROLL_SOUTH &&
++        event.GetType() == blink::WebInputEvent::Type::kGestureScrollEnd;
++#else
++        false;
++#endif
++    if (!force_ohos_ptr_scroll_end &&
++        (scroll_state_ != ScrollState::OVERSCROLLING ||
++         overscroll_mode_ != OVERSCROLL_NONE)) {
+       return;
+     }
+   }
+@@ -282,14 +294,25 @@ bool OverscrollController::DispatchEventCompletesAction(
+   }
+ 
+   // Complete the overscroll gesture for inertial scroll (fling) event from
+-  // touchpad.
++  // touchpad (and on OHOS, for active OVERSCROLL_SOUTH pull-to-refresh once
++  // the user lifts their finger after crossing the completion threshold).
+   if (event.GetType() == blink::WebInputEvent::Type::kGestureScrollUpdate) {
+-    if (overscroll_source_ != OverscrollSource::TOUCHPAD) {
++    const bool allow_ohos_ptr_inertial =
++#if BUILDFLAG(IS_OHOS)
++        overscroll_mode_ == OVERSCROLL_SOUTH &&
++        overscroll_source_ == OverscrollSource::TOUCHSCREEN;
++#else
++        false;
++#endif
++    if (overscroll_source_ != OverscrollSource::TOUCHPAD &&
++        !allow_ohos_ptr_inertial) {
+       return false;
+     }
+     // TODO(crbug.com/542429344): CHECK-exclusion: Convert to a CHECK once we
+     // are confident it won't be triggered.
+-    DCHECK(IsGestureEventFromTouchpad(event));
++    if (!allow_ohos_ptr_inertial) {
++      DCHECK(IsGestureEventFromTouchpad(event));
++    }
+     const blink::WebGestureEvent gesture_event =
+         static_cast<const blink::WebGestureEvent&>(event);
+     if (gesture_event.data.scroll_update.inertial_phase !=
+@@ -540,7 +563,9 @@ bool OverscrollController::ProcessOverscroll(float delta_x,
+   }
+ 
+ #if BUILDFLAG(IS_OHOS)
+-  if (!is_touchpad && !is_inertial && behavior_.PropagatesYScroll() &&
++  if (!is_touchpad &&
++      (!is_inertial || overscroll_mode_ == OVERSCROLL_SOUTH) &&
++      behavior_.PropagatesYScroll() &&
+       OverscrollConfig::GetOhosPullToRefreshCallback() &&
+       overscroll_delta_y_ > start_threshold &&
+       overscroll_delta_y_ > fabs(overscroll_delta_x_) * kMinRatio) {
