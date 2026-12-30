@@ -1266,5 +1266,74 @@ TEST(NWebAuraShellTest, AuxiliarySurfaceInheritsRealDisplayDensity) {
   aux_host.OnNativeSurfaceDestroyed(aux_window);
 }
 
+TEST(NWebAuraShellTest, PopupWorkAreaSubtractsViewportBottomInset) {
+  base::test::SingleThreadTaskEnvironment task_environment;
+  constexpr char kComponentId[] = "aura_shell_inset_work_area_test";
+  constexpr gfx::AcceleratedWidget kWidget = 900031;
+  void* native_window = reinterpret_cast<void*>(0x7777);
+
+  ui::UpdateOhosDisplayMetrics(gfx::Size(1316, 2832), 3.5f);
+  ui::RegisterOhosNativeSurface(kComponentId, native_window,
+                                gfx::Rect(0, 0, 1316, 2832), 3.5f);
+  ASSERT_TRUE(ui::BindOhosNativeSurface(kWidget).has_value());
+  ui::SetOhosViewportBottomInset(kWidget, 280);
+
+  ui::OhosScreen screen;
+  const display::Display display = screen.GetDisplayForAcceleratedWidget(kWidget);
+  EXPECT_EQ(376, display.work_area().width());
+  EXPECT_EQ(809 - 280, display.work_area().height());
+
+  // Large insets still preserve a minimum 120 dip band.
+  ui::SetOhosViewportBottomInset(kWidget, 999);
+  const display::Display clamped = screen.GetDisplayForAcceleratedWidget(kWidget);
+  EXPECT_EQ(120, clamped.work_area().height());
+
+  ui::SetOhosViewportBottomInset(kWidget, 0);
+  ui::UnregisterOhosNativeSurface(kComponentId, native_window);
+  ui::UnbindOhosNativeSurface(kWidget);
+}
+
+TEST(NWebAuraShellTest, MouseCancelHoverCoordsAndKeyBackBehavior) {
+  base::test::SingleThreadTaskEnvironment task_environment;
+  ui::OhosEventSource event_source;
+  OhosAuraInputRouter router;
+
+  // Physical KEYCODE_BACK (2) returns false so ArkUI onBackPress() handles it.
+  EXPECT_FALSE(router.DispatchKeyEvent(
+      R"({"action":0,"keyCode":2,"keyText":"","dispatchSource":"native"})"));
+
+  // Mouse move records last pointer location without triggering duplicate
+  // suppression; hover_enter/hover_exit with useLastPointer preserve coords.
+  router.DispatchPointerEvent(
+      R"({"action":2,"pointerType":"mouse","dispatchSource":"native","pointerId":0,"button":-1,"x":240,"y":360,"physicalPixels":true})");
+  EXPECT_DOUBLE_EQ(240.0, router.last_pointer_x_for_testing());
+  EXPECT_DOUBLE_EQ(360.0, router.last_pointer_y_for_testing());
+  EXPECT_TRUE(ui::IsOhosMousePointerActive());
+
+  router.DispatchPointerEvent(
+      R"({"action":15,"pointerType":"hover_enter","dispatchSource":"native","pointerId":0,"button":-1,"x":0,"y":0,"useLastPointer":true,"physicalPixels":true})");
+  EXPECT_EQ(static_cast<int>(ui::EventType::kMouseEntered),
+            router.last_dispatched_event_type_for_testing());
+  EXPECT_DOUBLE_EQ(240.0, router.last_pointer_x_for_testing());
+  EXPECT_DOUBLE_EQ(360.0, router.last_pointer_y_for_testing());
+
+  router.DispatchPointerEvent(
+      R"({"action":14,"pointerType":"hover_exit","dispatchSource":"native","pointerId":0,"button":-1,"x":0,"y":0,"useLastPointer":true,"physicalPixels":true})");
+  EXPECT_EQ(static_cast<int>(ui::EventType::kMouseExited),
+            router.last_dispatched_event_type_for_testing());
+  EXPECT_DOUBLE_EQ(240.0, router.last_pointer_x_for_testing());
+  EXPECT_DOUBLE_EQ(360.0, router.last_pointer_y_for_testing());
+
+  // MOUSE_CANCEL (13) dispatches kMouseCaptureChanged and clears buttons.
+  router.DispatchPointerEvent(
+      R"({"action":0,"pointerType":"mouse","dispatchSource":"native","pointerId":0,"button":0,"x":240,"y":360,"physicalPixels":true})");
+  EXPECT_NE(0, router.mouse_button_flags_for_testing());
+  router.DispatchPointerEvent(
+      R"({"action":13,"pointerType":"mouse","dispatchSource":"native","pointerId":0,"button":0,"x":240,"y":360,"physicalPixels":true})");
+  EXPECT_EQ(0, router.mouse_button_flags_for_testing());
+  EXPECT_EQ(static_cast<int>(ui::EventType::kMouseCaptureChanged),
+            router.last_dispatched_event_type_for_testing());
+}
+
 }  // namespace
 }  // namespace ohos_nweb

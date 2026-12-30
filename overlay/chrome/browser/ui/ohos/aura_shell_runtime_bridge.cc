@@ -4554,6 +4554,7 @@ void UpdateBrowserStateOnUiThread(uint64_t generation,
         state.page_fullscreen.erase(closed_widget);
         state.last_browser_state_json.erase(closed_widget);
         state.viewport_bottom_inset.erase(closed_widget);
+        ui::SetOhosViewportBottomInset(closed_widget, 0);
         state.controls_shown_for.erase(closed_widget);
         state.controls_shown_for_entry.erase(closed_widget);
         state.browser_controls.erase(closed_widget);
@@ -5750,6 +5751,7 @@ void ExecuteBrowserCommandOnUiThread(gfx::AcceleratedWidget widget,
       generation = state.browser_generation;
       bottom_insets = state.viewport_bottom_inset;
     }
+    ui::SetOhosViewportBottomInset(widget, bottom);
     if (bottom > 0) {
       ViewportInsetFastTicksRemaining() = kViewportInsetFastRetryTicks;
       EnsureViewportInsetRetry(generation, bottom_insets);
@@ -7779,6 +7781,10 @@ bool IsAuraShellMobilePhoneUi() {
   RuntimeBridgeState& state = GetState();
   base::AutoLock lock(state.lock);
   return state.ui_family == "mobile_phone";
+}
+
+bool IsAuraShellMousePointerActive() {
+  return ui::IsOhosMousePointerActive();
 }
 
 bool IsAuraShellDesktopUi() {

@@ -3,6 +3,7 @@
 #include <window_manager/oh_display_info.h>
 #include <window_manager/oh_display_manager.h>
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 
@@ -110,6 +111,22 @@ display::Display::Rotation ReadDisplayRotation() {
       return display::Display::ROTATE_270;
     default:
       return display::Display::ROTATE_0;
+  }
+}
+
+// Shrink the bottom of a popup/selection work area by the shell's bottom
+// occluded inset (soft keyboard or floating dock) while retaining a minimum
+// usable band so menus and selection toolbars never collapse to zero height.
+void ApplyViewportBottomInset(gfx::Rect* work_area, int bottom_inset_dip) {
+  if (!work_area || bottom_inset_dip <= 0 || work_area->IsEmpty()) {
+    return;
+  }
+  constexpr int kMinUsableWorkAreaHeightDip = 120;
+  const int max_shrink =
+      std::max(0, work_area->height() - kMinUsableWorkAreaHeightDip);
+  const int applied = std::min(bottom_inset_dip, max_shrink);
+  if (applied > 0) {
+    work_area->Inset(gfx::Insets::TLBR(0, 0, applied, 0));
   }
 }
 
@@ -296,6 +313,7 @@ display::Display OhosScreen::GetDisplayForAcceleratedWidget(
   if (work_area.Intersects(display.bounds())) {
     work_area.Intersect(display.bounds());
   }
+  ApplyViewportBottomInset(&work_area, GetOhosViewportBottomInset(widget));
   if (!work_area.IsEmpty()) {
     display.set_work_area(work_area);
   }
@@ -360,6 +378,7 @@ display::Display OhosScreen::GetPrimaryDisplayWithSurfaceWorkArea() const {
   }
   gfx::Rect work_area = gfx::ScaleToEnclosedRect(surface->bounds, 1.0f / scale);
   work_area.Intersect(display.bounds());
+  ApplyViewportBottomInset(&work_area, GetOhosPrimaryViewportBottomInset());
   if (!work_area.IsEmpty()) {
     display.set_work_area(work_area);
   }

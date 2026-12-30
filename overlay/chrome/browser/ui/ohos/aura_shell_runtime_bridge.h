@@ -105,6 +105,7 @@ void UpdateAuraShellUiFamily(const std::string& ui_family);
 void UpdateAuraShellColorScheme(const std::string& color_scheme);
 void UpdateAuraShellPrintOutputDirectory(const std::string& output_directory);
 bool IsAuraShellMobilePhoneUi();
+bool IsAuraShellMousePointerActive();
 // Whether the shell draws the browser and Chromium draws only the page. Set
 // once at startup and unchanged afterwards, so unfolding a foldable or
 // docking a 2-in-1 does not put Chromium's tab strip back on screen.

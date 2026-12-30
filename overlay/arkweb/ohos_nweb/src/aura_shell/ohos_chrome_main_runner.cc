@@ -759,8 +759,10 @@ std::vector<std::string> OhosChromeMainRunner::BuildArgumentsLocked(
   const bool is_phone_or_foldable = config.ui_family == "mobile_phone" ||
                                     config.device_class == "foldable" ||
                                     config.is_foldable;
+  const bool is_touch_device =
+      is_phone_or_foldable || config.device_class == "tablet";
   arguments.push_back(
-      is_phone_or_foldable
+      is_touch_device
           ? "--enable-features=UseOzonePlatform,OverlayScrollbar,"
             "OhosExternalPopupMenus,TouchTextEditingRedesign"
           : "--enable-features=UseOzonePlatform");
@@ -793,11 +795,14 @@ std::vector<std::string> OhosChromeMainRunner::BuildArgumentsLocked(
   // rotation. Not on a tablet or PC: their desktop User-Agent is there to get
   // desktop pages, and sites take window.orientation for a phone.
   // ImplicitRootScroller is also Android-only upstream. It lets a full-screen
-  // scrolling container drive the phone's browser controls, not just <html>.
+  // scrolling container drive collapsible browser controls on phones,
+  // foldables, and tablets, not just <html>.
   const char* extra_blink_features =
       is_phone_or_foldable
           ? ",WebNFC,OrientationEvent,ImplicitRootScroller"
-          : (config.ui_family == "mobile_large" ? ",WebNFC" : "");
+          : (config.device_class == "tablet" || config.ui_family == "mobile_large"
+                 ? ",WebNFC,ImplicitRootScroller"
+                 : "");
   arguments.push_back(std::string(
       "--enable-blink-features=BarcodeDetector,FaceDetector,"
       "TextDetector,WebShare,MediaCapture,ContactsManager,"

@@ -304,6 +304,7 @@ class NativeWindowRegistry {
     std::erase(pending_widgets_, widget);
     expected_native_surfaces_.erase(widget);
     bounds_callbacks_.erase(widget);
+    viewport_bottom_insets_.erase(widget);
     surface_available_.Broadcast();
   }
 
@@ -455,6 +456,7 @@ class NativeWindowRegistry {
       if (focused_widget_ == widget) {
         focused_widget_ = gfx::kNullAcceleratedWidget;
       }
+      viewport_bottom_insets_.erase(widget);
     }
     if (callback && state) {
       callback.Run(*state);
@@ -677,6 +679,55 @@ class NativeWindowRegistry {
   gfx::Point GetCursorScreenPoint() {
     base::AutoLock lock(lock_);
     return cursor_screen_point_;
+  }
+
+  void SetViewportBottomInset(gfx::AcceleratedWidget widget, int bottom_dip) {
+    if (widget == gfx::kNullAcceleratedWidget) {
+      return;
+    }
+    base::AutoLock lock(lock_);
+    if (bottom_dip > 0) {
+      viewport_bottom_insets_[widget] = bottom_dip;
+    } else {
+      viewport_bottom_insets_.erase(widget);
+    }
+  }
+
+  int GetViewportBottomInset(gfx::AcceleratedWidget widget) {
+    base::AutoLock lock(lock_);
+    if (widget != gfx::kNullAcceleratedWidget) {
+      if (auto it = viewport_bottom_insets_.find(widget);
+          it != viewport_bottom_insets_.end()) {
+        return it->second;
+      }
+      auto logical = logical_windows_.find(widget);
+      if (logical != logical_windows_.end() &&
+          logical->second.owner_widget != gfx::kNullAcceleratedWidget) {
+        if (auto owner_it =
+                viewport_bottom_insets_.find(logical->second.owner_widget);
+            owner_it != viewport_bottom_insets_.end()) {
+          return owner_it->second;
+        }
+      }
+    }
+    return 0;
+  }
+
+  int GetPrimaryViewportBottomInset() {
+    base::AutoLock lock(lock_);
+    if (auto main_surface = surfaces_.find("aura_shell");
+        main_surface != surfaces_.end() &&
+        main_surface->second.widget != gfx::kNullAcceleratedWidget) {
+      if (auto it = viewport_bottom_insets_.find(main_surface->second.widget);
+          it != viewport_bottom_insets_.end()) {
+        return it->second;
+      }
+    }
+    int max_inset = 0;
+    for (const auto& [widget, inset] : viewport_bottom_insets_) {
+      max_inset = std::max(max_inset, inset);
+    }
+    return max_inset;
   }
 
   void SetApplicationWindowId(int32_t window_id) {
@@ -963,6 +1014,8 @@ class NativeWindowRegistry {
   OhosDisplayMetricsChangedCallback display_metrics_changed_callback_
       GUARDED_BY(lock_);
   gfx::Point cursor_screen_point_ GUARDED_BY(lock_);
+  std::map<gfx::AcceleratedWidget, int> viewport_bottom_insets_
+      GUARDED_BY(lock_);
   int32_t application_window_id_ GUARDED_BY(lock_) = 0;
   std::map<std::string, int32_t> application_window_ids_ GUARDED_BY(lock_);
   OhosApplicationWindowIdChangedCallback application_window_id_changed_callback_
@@ -1165,6 +1218,30 @@ void UpdateOhosCursorScreenPoint(const gfx::Point& point) {
 
 gfx::Point GetOhosCursorScreenPoint() {
   return GetRegistry().GetCursorScreenPoint();
+}
+
+namespace {
+std::atomic<bool> g_mouse_pointer_active{false};
+}  // namespace
+
+void SetOhosMousePointerActive(bool active) {
+  g_mouse_pointer_active.store(active, std::memory_order_relaxed);
+}
+
+bool IsOhosMousePointerActive() {
+  return g_mouse_pointer_active.load(std::memory_order_relaxed);
+}
+
+void SetOhosViewportBottomInset(gfx::AcceleratedWidget widget, int bottom_dip) {
+  GetRegistry().SetViewportBottomInset(widget, bottom_dip);
+}
+
+int GetOhosViewportBottomInset(gfx::AcceleratedWidget widget) {
+  return GetRegistry().GetViewportBottomInset(widget);
+}
+
+int GetOhosPrimaryViewportBottomInset() {
+  return GetRegistry().GetPrimaryViewportBottomInset();
 }
 
 void SetOhosApplicationWindowId(int32_t window_id) {

@@ -210,6 +210,17 @@ void SetOhosDisplayMetricsChangedCallback(
     OhosDisplayMetricsChangedCallback callback);
 void UpdateOhosCursorScreenPoint(const gfx::Point& point);
 gfx::Point GetOhosCursorScreenPoint();
+// Tracks whether a real mouse, trackpad, or hover pointer event has been
+// observed so tablets and unfolded foldables can report touch-primary
+// WebPreferences until an external pointer is actually used.
+void SetOhosMousePointerActive(bool active);
+bool IsOhosMousePointerActive();
+// Publishes the shell's bottom occluded inset (soft keyboard / floating dock,
+// in DIP) per top-level widget so OhosScreen::work_area() avoids placing
+// selection menus and Aura popups behind the keyboard or dock.
+void SetOhosViewportBottomInset(gfx::AcceleratedWidget widget, int bottom_dip);
+int GetOhosViewportBottomInset(gfx::AcceleratedWidget widget);
+int GetOhosPrimaryViewportBottomInset();
 void SetOhosApplicationWindowId(int32_t window_id);
 int32_t GetOhosApplicationWindowId();
 void SetOhosApplicationWindowIdForNativeSurface(const std::string& component_id,

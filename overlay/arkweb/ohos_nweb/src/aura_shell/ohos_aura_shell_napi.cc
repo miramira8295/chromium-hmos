@@ -1130,12 +1130,30 @@ void NativeDispatchTouchEvent(OH_NativeXComponent* component, void* window) {
           pt.type != OH_NATIVEXCOMPONENT_MOVE) {
         continue;
       }
+      if (touch_event.type == OH_NATIVEXCOMPONENT_CANCEL &&
+          pt.type != OH_NATIVEXCOMPONENT_CANCEL && !pt.isPressed) {
+        continue;
+      }
       dispatch_point(i, static_cast<int>(touch_event.type), pt.id, pt.x, pt.y,
                      pt.force, pt.timeStamp);
       dispatched_any = true;
     }
     if (dispatched_any) {
       return;
+    }
+  } else if ((touch_event.type == OH_NATIVEXCOMPONENT_DOWN ||
+              touch_event.type == OH_NATIVEXCOMPONENT_UP) &&
+             point_count > 1) {
+    // Preserve concurrent movement of other active fingers carried in the same
+    // frame as a secondary finger DOWN/UP so multi-touch pinches and drags do
+    // not lose a sample.
+    for (uint32_t i = 0; i < point_count; ++i) {
+      const OH_NativeXComponent_TouchPoint& pt = touch_event.touchPoints[i];
+      if (pt.id == touch_event.id || pt.type != OH_NATIVEXCOMPONENT_MOVE) {
+        continue;
+      }
+      dispatch_point(i, static_cast<int>(OH_NATIVEXCOMPONENT_MOVE), pt.id, pt.x,
+                     pt.y, pt.force, pt.timeStamp);
     }
   }
 
@@ -1252,9 +1270,6 @@ void NativeDispatchMouseEvent(OH_NativeXComponent* component, void* window) {
 }
 
 void NativeDispatchHoverEvent(OH_NativeXComponent* component, bool is_hover) {
-  if (is_hover) {
-    return;
-  }
   std::optional<std::string> component_id = ReadNativeComponentId(component);
   if (!component_id) {
     return;
@@ -1264,13 +1279,14 @@ void NativeDispatchHoverEvent(OH_NativeXComponent* component, bool is_hover) {
     return;
   }
   base::DictValue event;
-  event.Set("action", 14);
-  event.Set("pointerType", "hover_exit");
+  event.Set("action", is_hover ? 15 : 14);
+  event.Set("pointerType", is_hover ? "hover_enter" : "hover_exit");
   event.Set("dispatchSource", "native");
   event.Set("pointerId", 0);
   event.Set("button", -1);
   event.Set("x", 0.0);
   event.Set("y", 0.0);
+  event.Set("useLastPointer", true);
   event.Set("physicalPixels", true);
   AddComponentEventTarget(*component_id, &event);
   std::string event_json;

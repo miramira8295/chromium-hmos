@@ -69,6 +69,9 @@ class OhosAuraInputRouter {
   int last_mouse_changed_button_flags_for_testing() const {
     return last_mouse_changed_button_flags_;
   }
+  int last_dispatched_event_type_for_testing() const {
+    return last_dispatched_event_type_;
+  }
   base::TimeTicks last_touch_timestamp_for_testing() const {
     return last_touch_timestamp_;
   }
@@ -156,6 +159,7 @@ class OhosAuraInputRouter {
   int suppressed_key_events_ = 0;
   int last_mouse_event_flags_ = 0;
   int last_mouse_changed_button_flags_ = 0;
+  int last_dispatched_event_type_ = 0;
   ui::DomCode last_key_dom_code_ = ui::DomCode::NONE;
   int last_key_event_flags_ = 0;
   int last_wheel_offset_y_ = 0;

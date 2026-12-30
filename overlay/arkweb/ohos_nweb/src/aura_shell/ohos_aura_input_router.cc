@@ -576,6 +576,7 @@ ui::DomCode ToDomCode(int key_code) {
 bool IsSystemHardwareKey(int raw_key_code) {
   switch (raw_key_code) {
     case 1:  // OHOS KEYCODE_HOME
+    case 2:  // OHOS KEYCODE_BACK — bubble to ArkUI onBackPress()
     case ARKUI_KEYCODE_VOLUME_UP:
     case ARKUI_KEYCODE_VOLUME_DOWN:
     case ARKUI_KEYCODE_POWER:
@@ -690,6 +691,7 @@ void OhosAuraInputRouter::ResetPointerState() {
   last_pointer_root_y_ = 0.0;
   last_mouse_event_flags_ = 0;
   last_mouse_changed_button_flags_ = 0;
+  last_dispatched_event_type_ = 0;
   recent_pointer_events_.clear();
   recent_key_events_.clear();
   pressed_raw_key_codes_.clear();
@@ -763,21 +765,26 @@ bool OhosAuraInputRouter::IsDuplicatePointerEvent(
     int button,
     double x,
     double y) {
+  // Only discrete mouse press/release/cancel events can duplicate across
+  // native XComponent and ArkUI listeners. Skip TimeTicks::Now(), deque
+  // pruning, and string copies on high-frequency touch/mouse-move/wheel/hover
+  // streams so they neither allocate nor pollute last_pointer_* state.
+  const bool discrete_mouse_event =
+      pointer_type == "mouse" && (action == 0 || action == 1 || action == 13);
+  if (!discrete_mouse_event) {
+    return false;
+  }
+
   const base::TimeTicks now = base::TimeTicks::Now();
   const bool same_event =
       pointer_type == last_pointer_type_ && action == last_pointer_action_ &&
       pointer_id == last_pointer_id_ &&
-      (pointer_type == "mouse"
-           ? MouseButtonsMatch(action, button, last_pointer_button_)
-           : button == last_pointer_button_);
+      MouseButtonsMatch(action, button, last_pointer_button_);
   const base::TimeDelta elapsed = last_pointer_time_.is_null()
                                       ? base::TimeDelta::Max()
                                       : now - last_pointer_time_;
-  const bool discrete_mouse_event =
-      pointer_type == "mouse" && (action == 0 || action == 1 || action == 13);
   const bool same_source_duplicate =
-      discrete_mouse_event && same_event &&
-      dispatch_source == last_pointer_dispatch_source_ &&
+      same_event && dispatch_source == last_pointer_dispatch_source_ &&
       elapsed <= kSameSourceDuplicateEventWindow &&
       std::abs(x - last_pointer_x_) <= 1.0 &&
       std::abs(y - last_pointer_y_) <= 1.0;
@@ -788,8 +795,7 @@ bool OhosAuraInputRouter::IsDuplicatePointerEvent(
   }
 
   bool cross_source_duplicate = false;
-  if (!same_source_duplicate && discrete_mouse_event &&
-      dispatch_source != "unknown") {
+  if (!same_source_duplicate && dispatch_source != "unknown") {
     for (auto record = recent_pointer_events_.rbegin();
          record != recent_pointer_events_.rend(); ++record) {
       if (record->matched || record->dispatch_source == dispatch_source ||
@@ -827,14 +833,12 @@ bool OhosAuraInputRouter::IsDuplicatePointerEvent(
   last_pointer_time_ = now;
   if (duplicate) {
     ++suppressed_pointer_events_;
-    if (discrete_mouse_event) {
-      WVLOG_W(
-          "Aura mouse duplicate source=%{public}s action=%{public}d "
-          "button=%{public}d x=%{public}.1f y=%{public}.1f "
-          "sameSource=%{public}d crossSource=%{public}d",
-          dispatch_source.c_str(), action, button, x, y, same_source_duplicate,
-          cross_source_duplicate);
-    }
+    WVLOG_W(
+        "Aura mouse duplicate source=%{public}s action=%{public}d "
+        "button=%{public}d x=%{public}.1f y=%{public}.1f "
+        "sameSource=%{public}d crossSource=%{public}d",
+        dispatch_source.c_str(), action, button, x, y, same_source_duplicate,
+        cross_source_duplicate);
   }
   return duplicate;
 }
@@ -996,12 +1000,26 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
     focused_ = true;
   }
 
-  const gfx::PointF location(static_cast<float>(physical_x),
-                             static_cast<float>(physical_y));
-  const gfx::PointF root_location = ToRootLocation(
-      *event, location, density, physical_pixels, pointer_surface);
-  last_pointer_root_x_ = root_location.x();
-  last_pointer_root_y_ = root_location.y();
+  const bool use_last_pointer =
+      event->FindBool("useLastPointer").value_or(false);
+  const gfx::PointF location =
+      use_last_pointer
+          ? gfx::PointF(static_cast<float>(last_pointer_x_),
+                        static_cast<float>(last_pointer_y_))
+          : gfx::PointF(static_cast<float>(physical_x),
+                        static_cast<float>(physical_y));
+  const gfx::PointF root_location =
+      use_last_pointer
+          ? gfx::PointF(static_cast<float>(last_pointer_root_x_),
+                        static_cast<float>(last_pointer_root_y_))
+          : ToRootLocation(*event, location, density, physical_pixels,
+                           pointer_surface);
+  if (!use_last_pointer) {
+    last_pointer_x_ = location.x();
+    last_pointer_y_ = location.y();
+    last_pointer_root_x_ = root_location.x();
+    last_pointer_root_y_ = root_location.y();
+  }
   if (*pointer_type == "mouse" && (*action == 0 || *action == 1)) {
     WVLOG_W(
         "Aura mouse route source=%{public}s action=%{public}d "
@@ -1042,6 +1060,7 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
   }
 
   if (*pointer_type == "wheel") {
+    ui::SetOhosMousePointerActive(true);
     const int axis_action = event->FindInt("axisAction").value_or(*action);
     const int axis_tool_type = event->FindInt("toolType").value_or(0);
     const std::optional<bool> has_pinch_axis = event->FindBool("hasPinchAxis");
@@ -1266,10 +1285,17 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
     return;
   }
 
-  if (*pointer_type == "hover_exit") {
+  if (*pointer_type == "hover_enter" || *pointer_type == "hover_exit") {
+    const ui::EventType hover_type = *pointer_type == "hover_enter"
+                                         ? ui::EventType::kMouseEntered
+                                         : ui::EventType::kMouseExited;
+    if (*pointer_type == "hover_enter") {
+      ui::SetOhosMousePointerActive(true);
+    }
+    last_dispatched_event_type_ = static_cast<int>(hover_type);
     ui::OhosEventSource::PostEvent(
         std::make_unique<ui::MouseEvent>(
-            ui::EventType::kMouseExited, location, root_location,
+            hover_type, location, root_location,
             NormalizeOhosTimestamp(raw_timestamp_ns),
             event_flags_ | mouse_button_flags_, 0),
         target_widget);
@@ -1280,6 +1306,7 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
     return;
   }
 
+  ui::SetOhosMousePointerActive(true);
   ui::UpdateOhosCursorScreenPoint(gfx::ToRoundedPoint(root_location));
 
   const int button_flag = ToMouseButtonFlag(button);
@@ -1311,9 +1338,21 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
       event_type = mouse_button_flags_ ? ui::EventType::kMouseDragged
                                        : ui::EventType::kMouseMoved;
       break;
-    case 13:
+    case 13: {
+      // Notify Aura/Views that capture was cancelled before clearing local
+      // pointer state so active scrollbar/text drags unwind cleanly instead of
+      // staying latched until the next click.
+      const int cancel_flags = event_flags_ | mouse_button_flags_;
+      ui::OhosEventSource::PostEvent(
+          std::make_unique<ui::MouseEvent>(
+              ui::EventType::kMouseCaptureChanged, location, root_location,
+              NormalizeOhosTimestamp(raw_timestamp_ns), cancel_flags, 0),
+          target_widget);
       ResetPointerState();
+      last_dispatched_event_type_ =
+          static_cast<int>(ui::EventType::kMouseCaptureChanged);
       return;
+    }
     default:
       return;
   }
@@ -1325,6 +1364,7 @@ void OhosAuraInputRouter::DispatchPointerEvent(const std::string& event_json) {
       event_flags_ | mouse_button_flags_ | changed_button_flags;
   last_mouse_event_flags_ = mouse_event_flags;
   last_mouse_changed_button_flags_ = changed_button_flags;
+  last_dispatched_event_type_ = static_cast<int>(event_type);
   if (!ui::OhosEventSource::PostEvent(
           std::make_unique<ui::MouseEvent>(
               event_type, location, root_location,

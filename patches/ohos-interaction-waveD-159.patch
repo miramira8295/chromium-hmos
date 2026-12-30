@@ -1,0 +1,420 @@
+diff --git a/base/system/sys_info.cc b/base/system/sys_info.cc
+index 889c2a2..7f9b613 100644
+--- a/base/system/sys_info.cc
++++ b/base/system/sys_info.cc
+@@ -22,6 +22,11 @@
+ #if BUILDFLAG(IS_ANDROID)
+ #include "base/android/sys_utils.h"
+ #endif  // BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_OHOS)
++#include <dlfcn.h>
++
++#include "base/no_destructor.h"
++#endif  // BUILDFLAG(IS_OHOS)
+ 
+ namespace base {
+ namespace {
+@@ -175,11 +180,61 @@ bool SysInfo::Is6GbDevice() {
+ // We need to update the java-side code, i.e.
+ // base/android/java/src/org/chromium/base/SysUtils.java,
+ // and to make the selected components in java to see this feature.
++#if BUILDFLAG(IS_OHOS)
++namespace {
++
++bool IsOhosPartialLowEndDevice() {
++  if (CommandLine::ForCurrentProcess()->HasSwitch(
++          switches::kDisableLowEndDeviceMode)) {
++    return false;
++  }
++  const ByteSize ram_size = SysInfo::AmountOfTotalPhysicalMemory();
++  // Match Android mid-range partial low-end tier (<= 6 GiB devices).
++  return ram_size > ByteSize(0) && ram_size <= MiB(6144);
++}
++
++std::string ReadOhosDeviceInfoString(const char* primary_symbol,
++                                     const char* fallback_symbol) {
++  using DeviceInfoFn = const char* (*)();
++  auto resolve = [](const char* symbol) -> DeviceInfoFn {
++    if (!symbol) {
++      return nullptr;
++    }
++    if (void* sym = dlsym(RTLD_DEFAULT, symbol)) {
++      return reinterpret_cast<DeviceInfoFn>(sym);
++    }
++    static void* dl = []() -> void* {
++      void* handle = dlopen("libdeviceinfo_ndk.z.so", RTLD_LAZY | RTLD_LOCAL);
++      if (!handle) {
++        handle = dlopen("libdeviceinfo_ndk.so", RTLD_LAZY | RTLD_LOCAL);
++      }
++      return handle;
++    }();
++    return dl ? reinterpret_cast<DeviceInfoFn>(dlsym(dl, symbol)) : nullptr;
++  };
++  if (DeviceInfoFn fn = resolve(primary_symbol)) {
++    if (const char* value = fn(); value && value[0] != '\0') {
++      return value;
++    }
++  }
++  if (DeviceInfoFn fn = resolve(fallback_symbol)) {
++    if (const char* value = fn(); value && value[0] != '\0') {
++      return value;
++    }
++  }
++  return std::string();
++}
++
++}  // namespace
++#endif  // BUILDFLAG(IS_OHOS)
++
+ bool SysInfo::IsLowEndDeviceOrPartialLowEndModeEnabled() {
+ #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS)
+   return base::SysInfo::IsLowEndDevice() ||
+          IsPartialLowEndModeOnMidRangeDevicesEnabled() ||
+          IsPartialLowEndModeOn3GbDevicesEnabled();
++#elif BUILDFLAG(IS_OHOS)
++  return base::SysInfo::IsLowEndDevice() || IsOhosPartialLowEndDevice();
+ #else
+   return base::SysInfo::IsLowEndDevice();
+ #endif
+@@ -192,6 +247,9 @@ bool SysInfo::IsLowEndDeviceOrPartialLowEndModeEnabled(
+          ((IsPartialLowEndModeOnMidRangeDevicesEnabled() ||
+            IsPartialLowEndModeOn3GbDevicesEnabled()) &&
+           !param_for_exclusion.Get());
++#elif BUILDFLAG(IS_OHOS)
++  return base::SysInfo::IsLowEndDevice() ||
++         (IsOhosPartialLowEndDevice() && !param_for_exclusion.Get());
+ #else
+   return base::SysInfo::IsLowEndDevice();
+ #endif
+@@ -236,13 +294,25 @@ bool SysInfo::IsLowEndDeviceImpl() {
+ #if !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_WIN) && \
+     !BUILDFLAG(IS_CHROMEOS)
+ std::string SysInfo::HardwareModelName() {
++#if BUILDFLAG(IS_OHOS)
++  static const NoDestructor<std::string> model(
++      ReadOhosDeviceInfoString("OH_GetProductModel", "OH_GetHardwareModel"));
++  return *model;
++#else
+   return std::string();
++#endif
+ }
+ #endif
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+ std::string SysInfo::SocManufacturer() {
++#if BUILDFLAG(IS_OHOS)
++  static const NoDestructor<std::string> manufacturer(
++      ReadOhosDeviceInfoString("OH_GetManufacture", nullptr));
++  return *manufacturer;
++#else
+   return std::string();
++#endif
+ }
+ #endif
+ 
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index b83e486..47e5315 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -4963,6 +4963,59 @@ bool ApplyOhosPhoneWebPreferences(WebContents* web_contents,
+ 
+   return changed;
+ }
++
++bool ApplyOhosTouchAndTabletWebPreferences(WebPreferences* web_prefs) {
++  bool changed = false;
++  const std::string device_class =
++      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++          "ohos-device-class");
++  const bool has_touchscreen = chrome::ohos::IsAuraShellMobilePhoneUi() ||
++                               device_class == "phone" ||
++                               device_class == "tablet" ||
++                               device_class == "foldable";
++  if (has_touchscreen && !web_prefs->password_echo_enabled_touch) {
++    web_prefs->password_echo_enabled_touch = true;
++    changed = true;
++  }
++
++  // On pure-touch tablets and unfolded foldables, report coarse primary pointer
++  // and no primary hover until a real mouse/trackpad event is observed.
++  if (!chrome::ohos::IsAuraShellMobilePhoneUi() &&
++      (device_class == "tablet" || device_class == "foldable")) {
++    const bool mouse_active = chrome::ohos::IsAuraShellMousePointerActive();
++    const int coarse_type =
++        static_cast<int>(blink::mojom::PointerType::kPointerCoarseType);
++    const int fine_type =
++        static_cast<int>(blink::mojom::PointerType::kPointerFineType);
++    const int desired_available_pointer =
++        mouse_active ? (fine_type | coarse_type) : coarse_type;
++    const blink::mojom::PointerType desired_primary_pointer =
++        mouse_active ? blink::mojom::PointerType::kPointerFineType
++                     : blink::mojom::PointerType::kPointerCoarseType;
++    const int desired_available_hover = static_cast<int>(
++        mouse_active ? blink::mojom::HoverType::kHoverHoverType
++                     : blink::mojom::HoverType::kHoverNone);
++    const blink::mojom::HoverType desired_primary_hover =
++        mouse_active ? blink::mojom::HoverType::kHoverHoverType
++                     : blink::mojom::HoverType::kHoverNone;
++    const blink::mojom::EditingBehavior desired_editing =
++        mouse_active ? blink::mojom::EditingBehavior::kEditingUnixBehavior
++                     : blink::mojom::EditingBehavior::kEditingAndroidBehavior;
++    if (web_prefs->available_pointer_types != desired_available_pointer ||
++        web_prefs->primary_pointer_type != desired_primary_pointer ||
++        web_prefs->available_hover_types != desired_available_hover ||
++        web_prefs->primary_hover_type != desired_primary_hover ||
++        web_prefs->editing_behavior != desired_editing) {
++      web_prefs->available_pointer_types = desired_available_pointer;
++      web_prefs->primary_pointer_type = desired_primary_pointer;
++      web_prefs->available_hover_types = desired_available_hover;
++      web_prefs->primary_hover_type = desired_primary_hover;
++      web_prefs->editing_behavior = desired_editing;
++      changed = true;
++    }
++  }
++  return changed;
++}
+ #endif  // BUILDFLAG(IS_OHOS)
+ 
+ void ChromeContentBrowserClient::OverrideWebPreferences(
+@@ -5324,6 +5377,7 @@ void ChromeContentBrowserClient::OverrideWebPreferences(
+ #if BUILDFLAG(IS_OHOS)
+   ApplyOhosSystemFontWebPreferences(web_prefs);
+   ApplyOhosPhoneWebPreferences(web_contents, main_frame_site, web_prefs);
++  ApplyOhosTouchAndTabletWebPreferences(web_prefs);
+ #endif
+ 
+   for (auto& parts : extra_parts_) {
+@@ -5371,6 +5425,7 @@ bool ChromeContentBrowserClient::OverrideWebPreferencesAfterNavigation(
+   prefs_changed |= ApplyOhosSystemFontWebPreferences(web_prefs);
+   prefs_changed |=
+       ApplyOhosPhoneWebPreferences(web_contents, main_frame_site, web_prefs);
++  prefs_changed |= ApplyOhosTouchAndTabletWebPreferences(web_prefs);
+ #endif
+ 
+   const auto autoplay_policy = GetAutoplayPolicyForWebContents(web_contents);
+diff --git a/content/browser/display_cutout/safe_area_insets_host_impl.cc b/content/browser/display_cutout/safe_area_insets_host_impl.cc
+index 4137c90..afd52ce 100644
+--- a/content/browser/display_cutout/safe_area_insets_host_impl.cc
++++ b/content/browser/display_cutout/safe_area_insets_host_impl.cc
+@@ -10,8 +10,115 @@
+ #include "content/public/browser/navigation_handle.h"
+ #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+ 
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_OHOS)
++#include <dlfcn.h>
++#include <window_manager/oh_display_info.h>
++
++#include <algorithm>
++#include <cmath>
++
++#include "ui/display/display.h"
++#include "ui/display/screen.h"
++#endif
++
+ namespace content {
+ 
++#if BUILDFLAG(IS_OHOS)
++namespace {
++
++gfx::Insets QueryOhosDisplayCutoutSafeAreaDip() {
++  display::Screen* screen = display::Screen::Get();
++  if (!screen) {
++    return gfx::Insets();
++  }
++  const display::Display display = screen->GetPrimaryDisplay();
++  const float scale = display.device_scale_factor();
++  const gfx::Size px_size = display.GetSizeInPixel();
++  if (scale <= 0.0f || px_size.width() <= 0 || px_size.height() <= 0) {
++    return gfx::Insets();
++  }
++
++  using CreateCutoutFn = int32_t (*)(NativeDisplayManager_CutoutInfo**);
++  using DestroyCutoutFn = int32_t (*)(NativeDisplayManager_CutoutInfo*);
++  static const auto resolve_display_sym = [](const char* name) -> void* {
++    if (void* sym = dlsym(RTLD_DEFAULT, name)) {
++      return sym;
++    }
++    static void* dl =
++        dlopen("libnative_display_manager.so", RTLD_LAZY | RTLD_LOCAL);
++    return dl ? dlsym(dl, name) : nullptr;
++  };
++  static const auto create_cutout = reinterpret_cast<CreateCutoutFn>(
++      resolve_display_sym("OH_NativeDisplayManager_CreateDefaultDisplayCutoutInfo"));
++  static const auto destroy_cutout = reinterpret_cast<DestroyCutoutFn>(
++      resolve_display_sym("OH_NativeDisplayManager_DestroyDefaultDisplayCutoutInfo"));
++  if (!create_cutout || !destroy_cutout) {
++    return gfx::Insets();
++  }
++
++  NativeDisplayManager_CutoutInfo* cutout_info = nullptr;
++  if (create_cutout(&cutout_info) != 0 || !cutout_info) {
++    return gfx::Insets();
++  }
++
++  int top_px = static_cast<int>(cutout_info->waterfallDisplayAreaRects.top.height);
++  int left_px = static_cast<int>(cutout_info->waterfallDisplayAreaRects.left.width);
++  int bottom_px =
++      static_cast<int>(cutout_info->waterfallDisplayAreaRects.bottom.height);
++  int right_px =
++      static_cast<int>(cutout_info->waterfallDisplayAreaRects.right.width);
++
++  const int max_edge_inset =
++      std::min(px_size.width(), px_size.height()) / 3;
++  if (cutout_info->boundingRects && cutout_info->boundingRectsLength > 0) {
++    for (int32_t i = 0; i < cutout_info->boundingRectsLength; ++i) {
++      const NativeDisplayManager_Rect& rect = cutout_info->boundingRects[i];
++      if (rect.width == 0 || rect.height == 0) {
++        continue;
++      }
++      const int r_left = std::clamp(rect.left, 0, px_size.width());
++      const int r_top = std::clamp(rect.top, 0, px_size.height());
++      const int r_right = std::clamp(
++          rect.left + static_cast<int>(rect.width), 0, px_size.width());
++      const int r_bottom = std::clamp(
++          rect.top + static_cast<int>(rect.height), 0, px_size.height());
++      if (r_right <= r_left || r_bottom <= r_top) {
++        continue;
++      }
++      const int dist_top = r_bottom;
++      const int dist_bottom = px_size.height() - r_top;
++      const int dist_left = r_right;
++      const int dist_right = px_size.width() - r_left;
++      const int min_dist =
++          std::min({dist_top, dist_bottom, dist_left, dist_right});
++      if (min_dist <= 0 || min_dist > max_edge_inset) {
++        continue;
++      }
++      if (min_dist == dist_top) {
++        top_px = std::max(top_px, dist_top);
++      } else if (min_dist == dist_bottom) {
++        bottom_px = std::max(bottom_px, dist_bottom);
++      } else if (min_dist == dist_left) {
++        left_px = std::max(left_px, dist_left);
++      } else {
++        right_px = std::max(right_px, dist_right);
++      }
++    }
++  }
++  destroy_cutout(cutout_info);
++
++  const auto to_dip = [scale](int px) -> int {
++    return px > 0 ? static_cast<int>(std::ceil(px / scale)) : 0;
++  };
++  return gfx::Insets::TLBR(to_dip(top_px), to_dip(left_px), to_dip(bottom_px),
++                           to_dip(right_px));
++}
++
++}  // namespace
++#endif  // BUILDFLAG(IS_OHOS)
++
+ // DocumentUserData stored inside each RenderFrameHost indicating the
+ // viewport-fit value for that document.
+ class CONTENT_EXPORT SafeAreaUserData
+@@ -139,6 +246,17 @@ void SafeAreaInsetsHostImpl::MaybeActiveRenderFrameHostChanged() {
+     web_contents_impl_->NotifySafeAreaConstraintChanged(new_has_constraint);
+   }
+ 
++#if BUILDFLAG(IS_OHOS)
++  // Populate real HarmonyOS display cutout safe-area insets for viewport-fit=cover
++  // documents, and clear them when returning to auto/contain documents.
++  if (new_viewport_fit == blink::mojom::ViewportFit::kCover ||
++      new_viewport_fit == blink::mojom::ViewportFit::kCoverForcedByUserAgent) {
++    insets_ = QueryOhosDisplayCutoutSafeAreaDip();
++  } else {
++    insets_ = gfx::Insets();
++  }
++#endif
++
+   // Update Blink so its document displays with the current insets.
+   if (new_active_rfh) {
+     MaybeSendSafeAreaToFrame(new_active_rfh.get(), insets_);
+diff --git a/content/browser/renderer_host/overscroll_controller.cc b/content/browser/renderer_host/overscroll_controller.cc
+index efca9d6..5f7f7c2 100644
+--- a/content/browser/renderer_host/overscroll_controller.cc
++++ b/content/browser/renderer_host/overscroll_controller.cc
+@@ -26,6 +26,11 @@ constexpr float kFlingVelocityThreshold = 1100.f;
+ 
+ #if BUILDFLAG(IS_OHOS)
+ constexpr base::TimeDelta kPullToRefreshCoolOffDelay = base::Milliseconds(600);
++// Cap OHOS touchscreen pull-to-refresh distance near Android Chrome (~140 dip
++// total including the 50 dip start threshold) and require meaningful travel
++// before a fast downward flick auto-completes refresh.
++constexpr float kOhosPullToRefreshMaxCompleteDistanceDips = 140.f;
++constexpr float kOhosPullToRefreshMinFlingDistanceDips = 90.f;
+ 
+ bool IsPullToRefreshFling(const blink::WebGestureEvent& gesture) {
+   return gesture.SourceDevice() == blink::WebGestureDevice::kTouchscreen &&
+@@ -355,7 +360,8 @@ bool OverscrollController::DispatchEventCompletesAction(
+         if (gesture.data.fling_start.velocity_y < 0) {
+           return false;
+         }
+-        if (IsPullToRefreshFling(gesture)) {
++        if (IsPullToRefreshFling(gesture) &&
++            overscroll_delta_y_ >= kOhosPullToRefreshMinFlingDistanceDips) {
+           return true;
+         }
+         break;
+@@ -377,8 +383,13 @@ bool OverscrollController::DispatchEventCompletesAction(
+ 
+   float distance = fabs(overscroll_delta_x_);
+ #if BUILDFLAG(IS_OHOS)
+-  if (overscroll_mode_ == OVERSCROLL_SOUTH)
+-    distance = overscroll_delta_y_;
++  if (overscroll_mode_ == OVERSCROLL_SOUTH) {
++    const float complete_distance = std::min(
++        std::max(size.width(), size.height()) *
++            OverscrollConfig::kCompleteTouchscreenThresholdPercent,
++        kOhosPullToRefreshMaxCompleteDistanceDips);
++    return overscroll_delta_y_ >= complete_distance;
++  }
+ #endif
+   const float ratio = distance / std::max(size.width(), size.height());
+   const float threshold =
+@@ -477,7 +488,9 @@ bool OverscrollController::ProcessEventForOverscroll(
+       const blink::WebGestureEvent& gesture =
+           static_cast<const blink::WebGestureEvent&>(event);
+ #if BUILDFLAG(IS_OHOS)
+-      if (overscroll_mode_ == OVERSCROLL_SOUTH && IsPullToRefreshFling(gesture)) {
++      if (overscroll_mode_ == OVERSCROLL_SOUTH &&
++          IsPullToRefreshFling(gesture) &&
++          overscroll_delta_y_ >= kOhosPullToRefreshMinFlingDistanceDips) {
+         CompleteAction();
+         return true;
+       }
+diff --git a/content/browser/web_contents/aura/gesture_nav_simple.cc b/content/browser/web_contents/aura/gesture_nav_simple.cc
+index 4901b1e..9ece36d 100644
+--- a/content/browser/web_contents/aura/gesture_nav_simple.cc
++++ b/content/browser/web_contents/aura/gesture_nav_simple.cc
+@@ -585,6 +585,11 @@ void GestureNavSimple::OnOverscrollModeChange(OverscrollMode old_mode,
+   // The shell draws the indicator: report the start, with the distance a
+   // release has to reach, instead of adding the affordance's layers.
+   if (mode_ == OVERSCROLL_SOUTH) {
++    constexpr float kOhosPullToRefreshMaxCompleteDistanceDips = 140.f;
++    const float ohos_complete_total = std::min(
++        max_size * complete_percent, kOhosPullToRefreshMaxCompleteDistanceDips);
++    completion_threshold_ =
++        std::max(0.f, ohos_complete_total - start_threshold);
+     ohos_pull_to_refresh_ = true;
+     ReportOhosPullToRefresh("start", completion_threshold_, false);
+     return;
+diff --git a/ui/base/ui_base_features.cc b/ui/base/ui_base_features.cc
+index 6d80a05..1d6ac1a 100644
+--- a/ui/base/ui_base_features.cc
++++ b/ui/base/ui_base_features.cc
+@@ -379,7 +379,13 @@ const char kPredictionTypeDefaultFramesVariation1[] = "0.25";
+ const char kPredictionTypeDefaultFramesVariation2[] = "0.375";
+ const char kPredictionTypeDefaultFramesVariation3[] = "0.5";
+ 
+-BASE_FEATURE(kSwipeToMoveCursor, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kSwipeToMoveCursor,
++#if BUILDFLAG(IS_OHOS)
++             base::FEATURE_ENABLED_BY_DEFAULT
++#else
++             base::FEATURE_DISABLED_BY_DEFAULT
++#endif
++);
+ 
+ BASE_FEATURE(kUIDebugTools,
+              "ui-debug-tools",

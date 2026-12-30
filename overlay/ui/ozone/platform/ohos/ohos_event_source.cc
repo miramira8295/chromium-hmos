@@ -420,8 +420,10 @@ void OhosEventSource::ReleasePointerCaptureAfterDispatch(const Event& event) {
                                event.type() == EventType::kTouchCancelled)) {
     touch_captures_.erase(event.AsTouchEvent()->pointer_details().id);
   }
-  if (event.type() == EventType::kMouseReleased ||
-      event.type() == EventType::kMouseCaptureChanged) {
+  if (event.type() == EventType::kMouseCaptureChanged ||
+      (event.type() == EventType::kMouseReleased &&
+       (event.AsMouseEvent()->button_flags() &
+        ~event.AsMouseEvent()->changed_button_flags()) == 0)) {
     mouse_capture_ = gfx::kNullAcceleratedWidget;
   }
 }
