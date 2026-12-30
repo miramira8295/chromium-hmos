@@ -33,17 +33,26 @@ namespace chrome::ohos {
 // not.
 std::unique_ptr<os_crypt_async::KeyProvider> MakeHuksKeyProvider();
 
-// Whether the key this build encrypts with is held by HUKS. False while only
-// PosixKeyProvider is registered, which is what the password cleanup and the
-// password manager switch both read.
+// Decrypt-only legacy "v10" provider (hardcoded Chromium POSIX key). Keeps
+// values written before HUKS existed readable without ever allowing new writes
+// to silently downgrade when HUKS is temporarily unavailable.
+std::unique_ptr<os_crypt_async::KeyProvider>
+MakeLegacyPosixDecryptKeyProvider();
+
+// Whether the key this build encrypts with is held by HUKS. False while HUKS
+// failed to load or initialize.
 bool PasswordsAreProtectedByHuks();
 
-// Whether the wrapped key could not be opened and a new one was made, which
-// happens on a new device, a restored backup, or a reinstall: HUKS keys do not
-// travel, so the old wrapping key is gone and everything it protected is
-// unreadable. Anything encrypted with the lost key has to go rather than sit
-// there failing to decrypt forever.
+// Whether the wrapped key could not be opened permanently and a new one was
+// made, which happens on a new device, a restored backup, or a reinstall:
+// HUKS keys do not travel, so the old wrapping key is gone and everything it
+// protected is unreadable. Anything encrypted with the lost key has to go
+// rather than sit there failing to decrypt forever.
 bool WrappedKeyWasReplaced();
+
+// Returns true once if the wrapped key was replaced and atomically clears the
+// flag so cleanup runs at most once per replacement.
+bool ConsumeWrappedKeyWasReplaced();
 
 }  // namespace chrome::ohos
 

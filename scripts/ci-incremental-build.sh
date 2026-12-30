@@ -340,6 +340,9 @@ else
       done < <(find "${stacked_159_backup}" -type f -print0)
       rm -rf "$stacked_159_backup"
       trap - EXIT
+      apply_incremental_patch "${repo_root}/patches/ohos-network-wave1-159.patch"
+      apply_incremental_patch "${repo_root}/patches/ohos-webrtc-epoll-159.patch" \
+        "${src}/third_party/webrtc"
     fi
     bash "${repo_root}/scripts/setup-adblock-rust.sh" || die "Rust toolchain setup failed"
   else

@@ -1156,14 +1156,15 @@ class FilterHost : public mojom::Filter {
       return;
     }
     auto* contents = content::WebContents::FromRenderFrameHost(frame);
-    auto* page = Page::Get(contents);
-    const GURL site = page->RequestSite(frame, initiator);
+    auto* page = contents ? Page::Get(contents) : nullptr;
+    const GURL site = page ? page->RequestSite(frame, initiator) : initiator;
     auto* service =
         Service::Get(Profile::FromBrowserContext(frame->GetBrowserContext()));
     CheckRequest(
         service,
-        frame->GetOutermostMainFrame() == contents->GetPrimaryMainFrame()
-            ? Page::Get(contents)
+        (contents &&
+         frame->GetOutermostMainFrame() == contents->GetPrimaryMainFrame())
+            ? page
             : nullptr,
         url, site, type, method,
         base::BindRepeating(
@@ -1333,10 +1334,10 @@ void CheckWebSocket(const content::GlobalRenderFrameHostId& frame_id,
       Service::Get(Profile::FromBrowserContext(process->GetBrowserContext()));
   auto* contents =
       frame ? content::WebContents::FromRenderFrameHost(frame) : nullptr;
+  auto* page = contents ? Page::Get(contents) : nullptr;
   const GURL site =
-      frame ? Page::Get(contents)->RequestSite(frame, origin.GetURL())
-            : origin.GetURL();
-  CheckRequest(service, contents ? Page::Get(contents) : nullptr, url, site,
+      page ? page->RequestSite(frame, origin.GetURL()) : origin.GetURL();
+  CheckRequest(service, page, url, site,
                "websocket", "GET", base::BindRepeating([] { return true; }),
                base::BindOnce(
                    [](base::OnceCallback<void(bool)> callback,

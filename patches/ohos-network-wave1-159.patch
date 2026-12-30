@@ -1,0 +1,664 @@
+diff --git a/chrome/browser/browser_process_impl.cc b/chrome/browser/browser_process_impl.cc
+index 9b47bdd..2a4f1de 100644
+--- a/chrome/browser/browser_process_impl.cc
++++ b/chrome/browser/browser_process_impl.cc
+@@ -287,12 +287,13 @@ void OnLocalStatePrefsLoaded();
+ #include "components/password_manager/core/browser/password_manager_switches.h"
+ #endif
+ 
+-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_OHOS)
+ #include "components/os_crypt/async/browser/posix_key_provider.h"
++#endif
++
+ #if BUILDFLAG(IS_OHOS)
+ #include "chrome/browser/ui/ohos/huks_key_provider_ohos.h"
+ #endif
+-#endif
+ 
+ #if BUILDFLAG(IS_MAC)
+ #include "base/types/expected.h"
+@@ -1688,17 +1689,19 @@ void BrowserProcessImpl::PreMainMessageLoopRun() {
+           password_store, l10n_util::GetStringUTF8(IDS_PRODUCT_NAME), nullptr));
+ #endif  // BUILDFLAG(IS_LINUX)
+ 
+-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_OHOS)
+   // On other POSIX systems, this is the only key provider. On Linux, it is used
+   // as a fallback.
+   providers.emplace_back(
+       /*precedence=*/5u, std::make_unique<os_crypt_async::PosixKeyProvider>());
+-#endif  // BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_OHOS)
+ 
+ #if BUILDFLAG(IS_OHOS)
+-  // Above PosixKeyProvider, whose key is a constant every Chromium build
+-  // shares. That one stays registered underneath so values written before this
+-  // existed can still be read; new values take the key HUKS wraps.
++  // Legacy "v10" provider stays registered underneath as decrypt-only so
++  // values written before HUKS existed remain readable, while new writes
++  // never silently downgrade to the hardcoded key if HUKS is unavailable.
++  providers.emplace_back(
++      /*precedence=*/5u, chrome::ohos::MakeLegacyPosixDecryptKeyProvider());
+   if (auto provider = chrome::ohos::MakeHuksKeyProvider()) {
+     providers.emplace_back(/*precedence=*/10u, std::move(provider));
+   }
+diff --git a/content/browser/network_service_client.cc b/content/browser/network_service_client.cc
+index 439018c..f5502fc 100644
+--- a/content/browser/network_service_client.cc
++++ b/content/browser/network_service_client.cc
+@@ -137,11 +137,14 @@ NetworkServiceClient::NetworkServiceClient()
+ NetworkServiceClient::~NetworkServiceClient() {
+   if (IsOutOfProcessNetworkService()) {
+     net::CertDatabase::GetInstance()->RemoveObserver(this);
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+     net::NetworkChangeNotifier::RemoveConnectionTypeObserver(this);
+     net::NetworkChangeNotifier::RemoveMaxBandwidthObserver(this);
+     net::NetworkChangeNotifier::RemoveIPAddressObserver(this);
+-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
++#if BUILDFLAG(IS_OHOS)
++    net::NetworkChangeNotifier::RemoveDNSObserver(this);
++#endif  // BUILDFLAG(IS_OHOS)
+   }
+ }
+ 
+@@ -164,7 +167,7 @@ void NetworkServiceClient::OnApplicationStateChange(
+ }
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+ void NetworkServiceClient::OnConnectionTypeChanged(
+     net::NetworkChangeNotifier::ConnectionType type) {
+   network_change_manager_->OnNetworkChanged(
+@@ -200,7 +203,19 @@ void NetworkServiceClient::OnIPAddressChanged(
+       network::mojom::ConnectionSubtype(
+           net::NetworkChangeNotifier::GetConnectionSubtype()));
+ }
+-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
++#if BUILDFLAG(IS_OHOS)
++void NetworkServiceClient::OnDNSChanged() {
++  network_change_manager_->OnNetworkChanged(
++      /*dns_changed=*/true,
++      network::mojom::IPAddressChangeType::IP_ADDRESS_CHANGE_NONE,
++      /*connection_type_changed=*/false,
++      net::NetworkChangeNotifier::GetConnectionType(),
++      /*connection_subtype_changed=*/false,
++      network::mojom::ConnectionSubtype(
++          net::NetworkChangeNotifier::GetConnectionSubtype()));
++}
++#endif  // BUILDFLAG(IS_OHOS)
+ 
+ #if BUILDFLAG(IS_WIN)
+ mojo::PendingRemote<network::mojom::SocketBroker>
+@@ -220,7 +235,7 @@ NetworkServiceClient::BindURLLoaderNetworkServiceObserver() {
+ 
+ void NetworkServiceClient::OnNetworkServiceInitialized(
+     network::mojom::NetworkService* service) {
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+   if (IsOutOfProcessNetworkService()) {
+     CHECK(!net::NetworkChangeNotifier::CreateIfNeeded(),
+           base::NotFatalUntil::M160);
+@@ -249,8 +264,11 @@ void NetworkServiceClient::OnNetworkServiceInitialized(
+     net::NetworkChangeNotifier::AddConnectionTypeObserver(this);
+     net::NetworkChangeNotifier::AddMaxBandwidthObserver(this);
+     net::NetworkChangeNotifier::AddIPAddressObserver(this);
++#if BUILDFLAG(IS_OHOS)
++    net::NetworkChangeNotifier::AddDNSObserver(this);
++#endif  // BUILDFLAG(IS_OHOS)
+   }
+-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+ }
+ 
+ void NetworkServiceClient::OnSSLCertificateError(
+diff --git a/content/browser/network_service_client.h b/content/browser/network_service_client.h
+index 078a809..f249110 100644
+--- a/content/browser/network_service_client.h
++++ b/content/browser/network_service_client.h
+@@ -31,10 +31,13 @@ class WebRtcConnectionsObserver;
+ 
+ class NetworkServiceClient
+     : public network::mojom::URLLoaderNetworkServiceObserver,
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+       public net::NetworkChangeNotifier::ConnectionTypeObserver,
+       public net::NetworkChangeNotifier::MaxBandwidthObserver,
+       public net::NetworkChangeNotifier::IPAddressObserver,
++#endif
++#if BUILDFLAG(IS_OHOS)
++      public net::NetworkChangeNotifier::DNSObserver,
+ #endif
+       public net::CertDatabase::Observer {
+  public:
+@@ -63,7 +66,7 @@ class NetworkServiceClient
+   void OnApplicationStateChange(base::android::ApplicationState state);
+ #endif
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+   // net::NetworkChangeNotifier::ConnectionTypeObserver implementation:
+   void OnConnectionTypeChanged(
+       net::NetworkChangeNotifier::ConnectionType type) override;
+@@ -76,7 +79,11 @@ class NetworkServiceClient
+   // net::NetworkChangeNotifier::IPAddressObserver implementation:
+   void OnIPAddressChanged(
+       net::NetworkChangeNotifier::IPAddressChangeType change_type) override;
+-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
++#if BUILDFLAG(IS_OHOS)
++  // net::NetworkChangeNotifier::DNSObserver implementation:
++  void OnDNSChanged() override;
++#endif  // BUILDFLAG(IS_OHOS)
+ 
+ #if BUILDFLAG(IS_WIN)
+   // Called when the network service sandbox is enabled.
+diff --git a/net/BUILD.gn b/net/BUILD.gn
+index 5790594..d31dadd 100644
+--- a/net/BUILD.gn
++++ b/net/BUILD.gn
+@@ -1641,7 +1641,7 @@ component("net") {
+     sources += [ "disk_cache/blockfile/mapped_file_posix.cc" ]
+   }
+ 
+-  if (is_android || is_chromeos || is_linux) {
++  if (is_android || is_chromeos || is_linux || is_ohos) {
+     sources += [
+       "base/network_change_notifier_passive.cc",
+       "base/network_change_notifier_passive.h",
+@@ -1776,6 +1776,8 @@ component("net") {
+ 
+   if (is_ohos) {
+     sources += [
++      "base/network_change_notifier_ohos.cc",
++      "base/network_change_notifier_ohos.h",
+       "base/platform_mime_util_ohos.cc",
+       "proxy_resolution/proxy_config_service_ohos_native.cc",
+       "proxy_resolution/proxy_config_service_ohos_native.h",
+diff --git a/net/base/network_change_notifier.cc b/net/base/network_change_notifier.cc
+index 6294bbe..d389f1a 100644
+--- a/net/base/network_change_notifier.cc
++++ b/net/base/network_change_notifier.cc
+@@ -42,6 +42,8 @@
+ #include "net/base/network_change_notifier_passive.h"
+ #elif BUILDFLAG(IS_FUCHSIA)
+ #include "net/base/network_change_notifier_fuchsia.h"
++#elif BUILDFLAG(IS_OHOS)
++#include "net/base/network_change_notifier_ohos.h"
+ #endif
+ 
+ namespace net {
+@@ -313,6 +315,8 @@ std::unique_ptr<NetworkChangeNotifier> NetworkChangeNotifier::CreateIfNeeded(
+ #elif BUILDFLAG(IS_FUCHSIA)
+   return std::make_unique<NetworkChangeNotifierFuchsia>(
+       /*require_wlan=*/false);
++#elif BUILDFLAG(IS_OHOS)
++  return std::make_unique<NetworkChangeNotifierOhos>();
+ #else
+   NOTIMPLEMENTED();
+   return nullptr;
+diff --git a/net/base/network_change_notifier_passive.cc b/net/base/network_change_notifier_passive.cc
+index a5d5495..fd48819 100644
+--- a/net/base/network_change_notifier_passive.cc
++++ b/net/base/network_change_notifier_passive.cc
+@@ -25,6 +25,10 @@
+ #include "net/base/network_change_notifier_linux.h"
+ #endif
+ 
++#if BUILDFLAG(IS_OHOS)
++#include "net/base/network_change_notifier_ohos.h"
++#endif
++
+ namespace net {
+ 
+ NetworkChangeNotifierPassive::NetworkChangeNotifierPassive(
+@@ -119,6 +123,8 @@ NetworkChangeNotifierPassive::NetworkChangeCalculatorParamsPassive() {
+   params = NetworkChangeNotifierAndroid::NetworkChangeCalculatorParamsAndroid();
+ #elif BUILDFLAG(IS_LINUX)
+   params = NetworkChangeNotifierLinux::NetworkChangeCalculatorParamsLinux();
++#elif BUILDFLAG(IS_OHOS)
++  params = NetworkChangeNotifierOhos::NetworkChangeCalculatorParamsOhos();
+ #else
+   NOTIMPLEMENTED();
+ #endif
+diff --git a/net/disk_cache/backend_experiment.h b/net/disk_cache/backend_experiment.h
+index 48230f1..901de20 100644
+--- a/net/disk_cache/backend_experiment.h
++++ b/net/disk_cache/backend_experiment.h
+@@ -15,7 +15,7 @@ namespace disk_cache {
+ // default.
+ constexpr bool IsSimpleBackendEnabledByDefaultPlatform() {
+   return BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) ||
+-         BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_MAC);
++         BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_OHOS);
+ }
+ 
+ // True if assigned to any of disk cache backend experiment groups.
+diff --git a/net/disk_cache/disk_cache.cc b/net/disk_cache/disk_cache.cc
+index 0c4e347..a3af93b 100644
+--- a/net/disk_cache/disk_cache.cc
++++ b/net/disk_cache/disk_cache.cc
+@@ -158,7 +158,7 @@ CacheCreator::CacheCreator(
+ CacheCreator::~CacheCreator() = default;
+ 
+ void CacheCreator::Run() {
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_OHOS)
+   static const bool kSimpleBackendIsDefault = true;
+ #else
+   static const bool kSimpleBackendIsDefault = false;
+diff --git a/net/dns/dns_config_service_posix.cc b/net/dns/dns_config_service_posix.cc
+index 1680138..cacd395 100644
+--- a/net/dns/dns_config_service_posix.cc
++++ b/net/dns/dns_config_service_posix.cc
+@@ -24,7 +24,6 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/threading/scoped_blocking_call.h"
+ #include "base/time/time.h"
+-#include "base/timer/timer.h"
+ #include "net/base/network_change_notifier.h"
+ #include "build/build_config.h"
+ #include "net/base/ip_endpoint.h"
+@@ -61,8 +60,8 @@ class DnsConfigWatcher {
+ #elif BUILDFLAG(IS_OHOS)
+ 
+ // HarmonyOS exposes DNS via NetConn, not /etc/resolv.conf. ScopedResState
+-// already reads NetConn properties. Watch network changes and poll as a
+-// fallback for DNS-only/VPN changes that do not change the interface address.
++// reads NetConn properties; NetworkChangeNotifierOhos drives immediate
++// updates on IP/net transitions and DNS-only refreshes via RefreshConfig().
+ class DnsConfigWatcher : public NetworkChangeNotifier::IPAddressObserver {
+  public:
+   using CallbackType = base::RepeatingCallback<void(bool succeeded)>;
+@@ -77,23 +76,17 @@ class DnsConfigWatcher : public NetworkChangeNotifier::IPAddressObserver {
+     callback_ = callback;
+     NetworkChangeNotifier::AddIPAddressObserver(this);
+     watching_ = true;
+-    timer_.Start(FROM_HERE, base::Seconds(30),
+-                 base::BindRepeating(&DnsConfigWatcher::Poll,
+-                                     base::Unretained(this)));
+     return true;
+   }
+ 
+   void OnIPAddressChanged(
+       NetworkChangeNotifier::IPAddressChangeType) override {
+-    Poll();
++    callback_.Run(true);
+   }
+ 
+  private:
+-  void Poll() { callback_.Run(true); }
+-
+   bool watching_ = false;
+   CallbackType callback_;
+-  base::RepeatingTimer timer_;
+ };
+ 
+ #elif BUILDFLAG(IS_MAC)
+diff --git a/net/dns/dns_hosts.cc b/net/dns/dns_hosts.cc
+index db486b7..f70fa7a 100644
+--- a/net/dns/dns_hosts.cc
++++ b/net/dns/dns_hosts.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "net/dns/dns_hosts.h"
+ 
++#include <cerrno>
+ #include <string>
+ #include <string_view>
+ #include <utility>
+@@ -209,8 +210,15 @@ bool DnsHostsFileParser::ParseHosts(DnsHosts* dns_hosts) const {
+   if (!base::PathExists(hosts_file_path_))
+     return true;
+ 
++  errno = 0;
+   std::optional<int64_t> size = base::GetFileSize(hosts_file_path_);
+   if (!size.has_value()) {
++#if BUILDFLAG(IS_OHOS)
++    if (errno == EACCES || errno == EPERM || errno == ENOENT) {
++      dns_hosts->clear();
++      return true;
++    }
++#endif
+     return false;
+   }
+ 
+@@ -222,8 +230,16 @@ bool DnsHostsFileParser::ParseHosts(DnsHosts* dns_hosts) const {
+   }
+ 
+   std::string contents;
+-  if (!base::ReadFileToString(hosts_file_path_, &contents))
++  errno = 0;
++  if (!base::ReadFileToString(hosts_file_path_, &contents)) {
++#if BUILDFLAG(IS_OHOS)
++    if (errno == EACCES || errno == EPERM || errno == ENOENT) {
++      dns_hosts->clear();
++      return true;
++    }
++#endif
+     return false;
++  }
+ 
+   net::ParseHosts(contents, dns_hosts);
+   return true;
+diff --git a/net/dns/public/BUILD.gn b/net/dns/public/BUILD.gn
+index 0094a9a..2fb01d7 100644
+--- a/net/dns/public/BUILD.gn
++++ b/net/dns/public/BUILD.gn
+@@ -6,10 +6,6 @@ if (is_android) {
+   import("//build/config/android/rules.gni")
+ }
+ 
+-if (is_ohos) {
+-  import("//build/config/ohos/config.gni")
+-}
+-
+ source_set("public") {
+   # Due to circular dependencies, should only be depended on through //net.
+   # Limit visibility to //net and other source_sets with the same access
+@@ -67,8 +63,8 @@ source_set("public") {
+ 
+   deps = [ "//net:net_deps" ]
+ 
+-  if (is_ohos && target_cpu == "arm64") {
+-    libs = [ "${ohos_sysroot}usr/lib/aarch64-linux-ohos/libnet_connection.so" ]
++  if (is_ohos) {
++    libs = [ "net_connection" ]
+   }
+ 
+   public_deps = [ "//net:net_public_deps" ]
+diff --git a/net/dns/public/resolv_reader.cc b/net/dns/public/resolv_reader.cc
+index a28a703..86b44fa 100644
+--- a/net/dns/public/resolv_reader.cc
++++ b/net/dns/public/resolv_reader.cc
+@@ -81,7 +81,7 @@ std::optional<std::vector<IPEndPoint>> GetNameservers(
+     }
+     nameservers.push_back(ipe);
+   }
+-#elif BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || defined(OS_OHOS)
++#elif BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+   static_assert(std::extent<decltype(res.nsaddr_list)>() >= MAXNS &&
+                     std::extent<decltype(res._u._ext.nsaddrs)>() >= MAXNS,
+                 "incompatible libresolv res_state");
+diff --git a/net/dns/public/scoped_res_state.cc b/net/dns/public/scoped_res_state.cc
+index 34157ea..14ad5c7 100644
+--- a/net/dns/public/scoped_res_state.cc
++++ b/net/dns/public/scoped_res_state.cc
+@@ -5,50 +5,95 @@
+ #include "net/dns/public/scoped_res_state.h"
+ 
+ #include <arpa/inet.h>
++#include <net/if.h>
+ 
+ #include <algorithm>
+-#include <cstdio>
+ #include <cstring>
++#include <iterator>
+ #include <memory>
++#include <string>
++#include <string_view>
+ 
+ #include "base/check.h"
+ #include "base/compiler_specific.h"
++#include "base/containers/span.h"
+ #include "build/build_config.h"
+ 
+-#if defined(OS_OHOS)
++#if BUILDFLAG(IS_OHOS)
+ #include "network/netmanager/net_connection.h"
+ #endif
+ 
+ namespace net {
+ 
++namespace {
++
++#if BUILDFLAG(IS_OHOS)
++template <size_t N>
++std::string ReadNetConnString(const char (&value)[N]) {
++  return std::string(std::begin(value),
++                     std::find(std::begin(value), std::end(value), '\0'));
++}
++#endif  // BUILDFLAG(IS_OHOS)
++
++}  // namespace
++
+ ScopedResState::ScopedResState() {
+-#if defined(OS_OHOS)
++#if BUILDFLAG(IS_OHOS)
+   UNSAFE_TODO(memset(&res_, 0, sizeof(res_)));
+ 
+   NetConn_NetHandle net_handle = {};
+-  NetConn_ConnectionProperties properties = {};
++  // NetConn_ConnectionProperties is ~110 KB; always allocate on the heap.
++  auto properties = std::make_unique<NetConn_ConnectionProperties>();
+   if (OH_NetConn_GetDefaultNet(&net_handle) != 0 ||
+-      OH_NetConn_GetConnectionProperties(&net_handle, &properties) != 0) {
++      OH_NetConn_GetConnectionProperties(&net_handle, properties.get()) != 0) {
+     return;
+   }
+ 
+-  const int dns_count = std::clamp(properties.dnsListSize, 0, MAXNS);
+-  int valid_count = 0;
+-  for (int i = 0; i < dns_count; ++i) {
+-    const char* address = properties.dnsList[i].address;
+-    sockaddr_in& ipv4 = res_.nsaddr_list[valid_count];
+-    if (inet_pton(AF_INET, address, &ipv4.sin_addr) == 1) {
++  const size_t dns_count = static_cast<size_t>(
++      std::clamp(properties->dnsListSize, 0, NETCONN_MAX_ADDR_SIZE));
++  auto nsaddr_list = base::span(res_.nsaddr_list);
++  auto nsaddrs = base::span(res_._u._ext.nsaddrs);
++  size_t valid_count = 0;
++  for (const auto& entry : base::span(properties->dnsList).first(dns_count)) {
++    if (valid_count == MAXNS) {
++      break;
++    }
++    const std::string raw_address = ReadNetConnString(entry.address);
++    if (raw_address.empty()) {
++      continue;
++    }
++
++    sockaddr_in ipv4 = {};
++    if (inet_pton(AF_INET, raw_address.c_str(), &ipv4.sin_addr) == 1) {
++      if (ipv4.sin_addr.s_addr == htonl(INADDR_ANY)) {
++        continue;
++      }
+       ipv4.sin_family = AF_INET;
+       ipv4.sin_port = htons(53);
++      nsaddr_list[valid_count] = ipv4;
+       ++valid_count;
+       continue;
+     }
+ 
++    const size_t zone_pos = raw_address.find('%');
++    const std::string host_part = zone_pos == std::string::npos
++                                      ? raw_address
++                                      : raw_address.substr(0, zone_pos);
+     sockaddr_in6& ipv6 = ipv6_nameservers_[valid_count];
+-    if (inet_pton(AF_INET6, address, &ipv6.sin6_addr) == 1) {
++    ipv6 = {};
++    if (inet_pton(AF_INET6, host_part.c_str(), &ipv6.sin6_addr) == 1) {
++      if (IN6_IS_ADDR_UNSPECIFIED(&ipv6.sin6_addr)) {
++        continue;
++      }
+       ipv6.sin6_family = AF_INET6;
+       ipv6.sin6_port = htons(53);
+-      res_._u._ext.nsaddrs[valid_count] = &ipv6;
++      if (zone_pos != std::string::npos) {
++        const std::string zone = raw_address.substr(zone_pos + 1);
++        if (!zone.empty()) {
++          ipv6.sin6_scope_id = if_nametoindex(zone.c_str());
++        }
++      }
++      nsaddrs[valid_count] = &ipv6;
+       ++valid_count;
+     }
+   }
+@@ -59,12 +104,41 @@ ScopedResState::ScopedResState() {
+   res_.retrans = RES_TIMEOUT;
+   res_.retry = RES_DFLRETRY;
+   res_.options = RES_DEFAULT | RES_INIT;
+-  res_.nscount = valid_count;
++  res_.nscount = static_cast<int>(valid_count);
+   res_.ndots = 1;
+   res_._u._ext.nscount = static_cast<uint16_t>(valid_count);
+-  if (properties.domain[0] != '\0') {
+-    snprintf(res_.defdname, sizeof(res_.defdname), "%s", properties.domain);
+-    res_.dnsrch[0] = res_.defdname;
++
++  const std::string domains = ReadNetConnString(properties->domain);
++  auto defdname = base::span(res_.defdname);
++  auto dnsrch = base::span(res_.dnsrch);
++  size_t offset = 0;
++  size_t search_count = 0;
++  size_t pos = 0;
++  while (pos < domains.size() && search_count < MAXDNSRCH) {
++    while (pos < domains.size() &&
++           (domains[pos] == ' ' || domains[pos] == '\t' ||
++            domains[pos] == '\r' || domains[pos] == '\n')) {
++      ++pos;
++    }
++    if (pos >= domains.size()) {
++      break;
++    }
++    size_t end = pos;
++    while (end < domains.size() && domains[end] != ' ' &&
++           domains[end] != '\t' && domains[end] != '\r' &&
++           domains[end] != '\n') {
++      ++end;
++    }
++    const std::string_view token = std::string_view(domains).substr(pos, end - pos);
++    if (offset + token.size() + 1 > defdname.size()) {
++      break;
++    }
++    auto dest = defdname.subspan(offset, token.size() + 1);
++    std::copy(token.begin(), token.end(), dest.begin());
++    dest[token.size()] = '\0';
++    dnsrch[search_count++] = dest.data();
++    offset += token.size() + 1;
++    pos = end;
+   }
+   res_init_result_ = 0;
+ #elif BUILDFLAG(IS_OPENBSD) || BUILDFLAG(IS_FUCHSIA)
+@@ -79,7 +153,7 @@ ScopedResState::ScopedResState() {
+ }
+ 
+ ScopedResState::~ScopedResState() {
+-#if !BUILDFLAG(IS_OPENBSD) && !BUILDFLAG(IS_FUCHSIA) && !defined(OS_OHOS)
++#if !BUILDFLAG(IS_OPENBSD) && !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_OHOS)
+ 
+   // Prefer res_ndestroy where available.
+ #if BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_FREEBSD)
+@@ -88,7 +162,7 @@ ScopedResState::~ScopedResState() {
+   res_nclose(&res_);
+ #endif  // BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_FREEBSD)
+ 
+-#endif  // !IS_OPENBSD && !IS_FUCHSIA && !OS_OHOS
++#endif  // !IS_OPENBSD && !IS_FUCHSIA && !IS_OHOS
+ }
+ 
+ bool ScopedResState::IsValid() const {
+diff --git a/net/dns/public/scoped_res_state.h b/net/dns/public/scoped_res_state.h
+index cb5a373..cd5fb2a 100644
+--- a/net/dns/public/scoped_res_state.h
++++ b/net/dns/public/scoped_res_state.h
+@@ -21,6 +21,8 @@ class NET_EXPORT ScopedResState {
+   // This constructor will call memset and res_init/res_ninit a __res_state, and
+   // store the result in `res_init_result_`.
+   ScopedResState();
++  ScopedResState(const ScopedResState&) = delete;
++  ScopedResState& operator=(const ScopedResState&) = delete;
+ 
+   // Calls res_ndestroy or res_nclose if the platform uses `res_`.
+   virtual ~ScopedResState();
+@@ -37,7 +39,7 @@ class NET_EXPORT ScopedResState {
+   struct __res_state res_;
+ #endif  // !BUILDFLAG(IS_OPENBSD) && !BUILDFLAG(IS_FUCHSIA)
+ 
+-#if defined(OS_OHOS)
++#if BUILDFLAG(IS_OHOS)
+   std::array<sockaddr_in6, MAXNS> ipv6_nameservers_ = {};
+ #endif
+ 
+diff --git a/services/network/BUILD.gn b/services/network/BUILD.gn
+index ebc6e17..429ac86 100644
+--- a/services/network/BUILD.gn
++++ b/services/network/BUILD.gn
+@@ -355,6 +355,11 @@ component("network_service") {
+     sources += [
+       "linux_system_proxy_resolver_mojo.cc",
+       "linux_system_proxy_resolver_mojo.h",
++    ]
++  }
++
++  if (is_linux || is_ohos) {
++    sources += [
+       "network_change_notifier_passive_factory.cc",
+       "network_change_notifier_passive_factory.h",
+     ]
+diff --git a/services/network/network_change_manager.cc b/services/network/network_change_manager.cc
+index 30c144a..be5f32d 100644
+--- a/services/network/network_change_manager.cc
++++ b/services/network/network_change_manager.cc
+@@ -48,7 +48,8 @@ void NetworkChangeManager::RequestNotifications(
+   clients_.push_back(std::move(client_remote));
+ }
+ 
+-#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_OHOS)
+ void NetworkChangeManager::OnNetworkChanged(
+     bool dns_changed,
+     mojom::IPAddressChangeType ip_address_change_type,
+diff --git a/services/network/network_change_manager.h b/services/network/network_change_manager.h
+index a970036..dd27b98 100644
+--- a/services/network/network_change_manager.h
++++ b/services/network/network_change_manager.h
+@@ -55,7 +55,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkChangeManager
+       mojo::PendingRemote<mojom::NetworkChangeManagerClient> client_remote)
+       override;
+ 
+-#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_OHOS)
+   void OnNetworkChanged(
+       bool dns_changed,
+       mojom::IPAddressChangeType ip_address_change_type,
+diff --git a/services/network/network_service.cc b/services/network/network_service.cc
+index 811517e..8b30dae 100644
+--- a/services/network/network_service.cc
++++ b/services/network/network_service.cc
+@@ -106,7 +106,7 @@
+ #include "third_party/boringssl/src/include/openssl/cpu.h"
+ #endif
+ 
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+ #include "services/network/network_change_notifier_passive_factory.h"
+ #endif
+ 
+@@ -426,7 +426,7 @@ NetworkService::NetworkService(
+   // `registry` holds a valid instance when a NetworkService is out-of-process.
+   if (registry_) {
+     mojo::SetDefaultProcessErrorHandler(base::BindRepeating(&HandleBadMessage));
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OHOS)
+     net::NetworkChangeNotifier::SetFactory(
+         new network::NetworkChangeNotifierPassiveFactory());
+ #endif
+diff --git a/services/network/public/mojom/BUILD.gn b/services/network/public/mojom/BUILD.gn
+index ead4a4e..eac80b8 100644
+--- a/services/network/public/mojom/BUILD.gn
++++ b/services/network/public/mojom/BUILD.gn
+@@ -711,7 +711,7 @@ mojom("url_loader_base") {
+   ]
+ 
+   enabled_features = []
+-  if (is_android || is_chromeos || is_linux) {
++  if (is_android || is_chromeos || is_linux || is_ohos) {
+     enabled_features += [ "network_change_notifier_in_browser" ]
+   }
+ 

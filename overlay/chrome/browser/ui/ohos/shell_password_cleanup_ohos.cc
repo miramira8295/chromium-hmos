@@ -4,13 +4,20 @@
 
 #include "chrome/browser/ui/ohos/shell_password_cleanup_ohos.h"
 
+#include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/logging.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
+#include "base/supports_user_data.h"
 #include "base/time/time.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/ohos/url_protection/url_protection.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/ohos/huks_key_provider_ohos.h"
+#include "components/os_crypt/async/browser/os_crypt_async.h"
+#include "components/os_crypt/async/common/encryptor.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
@@ -27,6 +34,60 @@ namespace {
 // same build -- because that would mean the sweep never ran and the old
 // credentials stayed, readable by the key every Chromium build shares.
 constexpr char kSweptPref[] = "ohos.passwords_saved_without_protection_cleared";
+constexpr char kCleanupScheduledKey[] = "ohos.password_cleanup_scheduled";
+
+struct CleanupMarker : public base::SupportsUserData::Data {};
+
+void RunPasswordCleanupAfterOsCryptReady(
+    base::WeakPtr<Profile> weak_profile,
+    scoped_refptr<os_crypt_async::Encryptor>) {
+  Profile* profile = weak_profile.get();
+  if (!profile || profile->IsOffTheRecord()) {
+    return;
+  }
+  PrefService* prefs = profile->GetPrefs();
+  if (!prefs) {
+    return;
+  }
+
+  // Consume only after OSCryptAsync has finished running HuksKeyProvider so
+  // this cannot race with LoadOrCreateKey() on the ThreadPool.
+  const bool replaced = ConsumeWrappedKeyWasReplaced();
+  if (prefs->GetBoolean(kSweptPref) && !replaced) {
+    return;
+  }
+  if (!PasswordsAreProtectedByHuks() && !replaced) {
+    // HUKS experienced a transient failure; keep existing credentials intact.
+    LOG(WARNING) << "OHOS passwords: skipping cleanup while HUKS key is "
+                    "temporarily unavailable";
+    return;
+  }
+
+  scoped_refptr<password_manager::PasswordStoreInterface> store =
+      ProfilePasswordStoreFactory::GetForProfile(
+          profile, ServiceAccessType::EXPLICIT_ACCESS);
+  if (!store) {
+    // Retry on a subsequent call if the password store is not up yet.
+    profile->RemoveUserData(&kCleanupScheduledKey);
+    return;
+  }
+
+  // Everything, not a window: the whole file was written with the lost/shared
+  // key.
+  store->RemoveLoginsCreatedBetween(
+      FROM_HERE, base::Time(), base::Time::Max(),
+      base::BindOnce(
+          [](bool replaced_key, bool success) {
+            LOG(WARNING) << "OHOS passwords: cleared stored credentials -- "
+                         << (replaced_key
+                                 ? "the key that protected them is gone "
+                                   "(new device, restore or reinstall)"
+                                 : "they predate any real protection")
+                         << ", success=" << success;
+          },
+          replaced));
+  prefs->SetBoolean(kSweptPref, true);
+}
 
 }  // namespace
 
@@ -48,39 +109,15 @@ void ClearPasswordsSavedWithoutProtection(Profile* profile) {
   if (!profile || profile->IsOffTheRecord()) {
     return;
   }
-  PrefService* prefs = profile->GetPrefs();
-  if (!prefs) {
+  if (!g_browser_process || !g_browser_process->os_crypt_async()) {
     return;
   }
-  // Swept once -- unless the wrapping key was lost, in which case what is
-  // stored cannot be decrypted by anything and has to go however many times
-  // it happens.
-  if (prefs->GetBoolean(kSweptPref) && !WrappedKeyWasReplaced()) {
+  if (profile->GetUserData(&kCleanupScheduledKey)) {
     return;
   }
-
-  scoped_refptr<password_manager::PasswordStoreInterface> store =
-      ProfilePasswordStoreFactory::GetForProfile(
-          profile, ServiceAccessType::EXPLICIT_ACCESS);
-  if (!store) {
-    // No store, nothing saved, nothing to clear -- and nothing to remember
-    // either: try again next time in case it simply was not up yet.
-    return;
-  }
-
-  // Everything, not a window: the whole file was written with the shared key.
-  store->RemoveLoginsCreatedBetween(
-      FROM_HERE, base::Time(), base::Time::Max(),
-      base::BindOnce(
-          [](bool replaced, bool success) {
-            LOG(WARNING) << "OHOS passwords: cleared stored credentials -- "
-                         << (replaced ? "the key that protected them is gone "
-                                        "(new device, restore or reinstall)"
-                                      : "they predate any real protection")
-                         << ", success=" << success;
-          },
-          WrappedKeyWasReplaced()));
-  prefs->SetBoolean(kSweptPref, true);
+  profile->SetUserData(&kCleanupScheduledKey, std::make_unique<CleanupMarker>());
+  g_browser_process->os_crypt_async()->GetInstance(base::BindOnce(
+      &RunPasswordCleanupAfterOsCryptReady, profile->GetWeakPtr()));
 }
 
 }  // namespace chrome::ohos

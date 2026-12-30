@@ -1,0 +1,91 @@
+diff --git a/rtc_base/physical_socket_server.cc b/rtc_base/physical_socket_server.cc
+index 0fc4cea..9a5580b 100644
+--- a/rtc_base/physical_socket_server.cc
++++ b/rtc_base/physical_socket_server.cc
+@@ -63,7 +63,7 @@
+ #undef SetPort
+ #endif
+ 
+-#if defined(WEBRTC_LINUX)
++#if defined(WEBRTC_LINUX) || defined(OS_OHOS)
+ #include <asm-generic/socket.h>
+ #include <sys/epoll.h>
+ #endif
+@@ -83,7 +83,7 @@ typedef void* SockOptArg;
+ typedef char* SockOptArg;
+ #endif
+ 
+-#if defined(WEBRTC_LINUX)
++#if defined(WEBRTC_LINUX) || defined(OS_OHOS)
+ // POLLRDHUP / EPOLLRDHUP are only defined starting with Linux 2.6.17.
+ #if !defined(POLLRDHUP)
+ #define POLLRDHUP 0x2000
+@@ -381,7 +381,7 @@ int PhysicalSocket::GetOption(Option opt, int* value) {
+     return -1;
+   }
+   if (opt == OPT_DONTFRAGMENT) {
+-#if defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)
++#if (defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)) || defined(OS_OHOS)
+     *value = (*value != IP_PMTUDISC_DONT) ? 1 : 0;
+ #endif
+   } else if (opt == OPT_DSCP) {
+@@ -410,7 +410,7 @@ int PhysicalSocket::SetOption(Option opt, int value) {
+   if (TranslateOption(opt, &slevel, &sopt) == -1)
+     return -1;
+   if (opt == OPT_DONTFRAGMENT) {
+-#if defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)
++#if (defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)) || defined(OS_OHOS)
+     value = (value) ? IP_PMTUDISC_DO : IP_PMTUDISC_DONT;
+ #endif
+   } else if (opt == OPT_DSCP) {
+@@ -445,7 +445,7 @@ int PhysicalSocket::SetOption(Option opt, int value) {
+ int PhysicalSocket::Send(const void* pv, size_t cb) {
+   int sent = DoSend(
+       s_, reinterpret_cast<const char*>(pv), static_cast<int>(cb),
+-#if defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)
++#if (defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)) || defined(OS_OHOS)
+       // Suppress SIGPIPE. Without this, attempting to send on a socket whose
+       // other end is closed will result in a SIGPIPE signal being raised to
+       // our process, which by default will terminate the process, which we
+@@ -474,7 +474,7 @@ int PhysicalSocket::SendTo(const void* buffer,
+   size_t len = addr.ToSockAddrStorage(&saddr);
+   int sent =
+       DoSendTo(s_, static_cast<const char*>(buffer), static_cast<int>(length),
+-#if defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)
++#if (defined(WEBRTC_LINUX) && !defined(WEBRTC_ANDROID)) || defined(OS_OHOS)
+                // Suppress SIGPIPE. See above for explanation.
+                MSG_NOSIGNAL,
+ #else
+@@ -857,7 +857,7 @@ int PhysicalSocket::TranslateOption(Option opt, int* slevel, int* sopt) {
+       *sopt = TCP_KEEPINTVL;
+       break;
+     case OPT_TCP_USER_TIMEOUT:
+-#if defined(WEBRTC_LINUX) || defined(WEBRTC_ANDROID)
++#if defined(WEBRTC_LINUX) || defined(WEBRTC_ANDROID) || defined(OS_OHOS)
+       *slevel = IPPROTO_TCP;
+       *sopt = TCP_USER_TIMEOUT;
+       break;
+@@ -1536,7 +1536,7 @@ static void ProcessPollEvents(Dispatcher* dispatcher, const pollfd& pfd) {
+ 
+   // Linux and Fuchsia define POLLRDHUP, which is set when the peer has
+   // disconnected. On other platforms, we only check for POLLHUP.
+-#if defined(WEBRTC_LINUX) || defined(WEBRTC_FUCHSIA)
++#if defined(WEBRTC_LINUX) || defined(WEBRTC_FUCHSIA) || defined(OS_OHOS)
+   constexpr short kEvents = POLLRDHUP | POLLERR | POLLHUP;
+ #else
+   constexpr short kEvents = POLLERR | POLLHUP;
+diff --git a/rtc_base/physical_socket_server.h b/rtc_base/physical_socket_server.h
+index 327930d..4696b82 100644
+--- a/rtc_base/physical_socket_server.h
++++ b/rtc_base/physical_socket_server.h
+@@ -22,8 +22,8 @@
+ #include "rtc_base/socket_address.h"
+ 
+ #if defined(WEBRTC_POSIX)
+-#if defined(WEBRTC_LINUX)
+-// On Linux, use epoll.
++#if defined(WEBRTC_LINUX) || defined(OS_OHOS)
++// On Linux and HarmonyOS, use epoll.
+ #include <sys/epoll.h>
+ 
+ #define WEBRTC_USE_EPOLL 1
