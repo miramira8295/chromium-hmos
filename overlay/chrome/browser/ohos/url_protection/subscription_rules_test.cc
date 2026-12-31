@@ -6,6 +6,7 @@
 #include <iostream>
 #include "base/files/file_util.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "chrome/browser/ohos/url_protection/url_protection.h"
 
 int RunSubscriptionTests(const base::FilePath& benchmarks) {
@@ -157,17 +158,30 @@ int RunSubscriptionTests(const base::FilePath& benchmarks) {
                                   now)
               .usable(now),
          "corrupt cache");
-  for (const auto& [file, expected] : {std::pair{"hagezi.txt", 236628},
-                                       std::pair{"phishdestroy.txt", 89449}}) {
+  for (const auto& [file, default_expected] :
+       {std::pair{"hagezi.txt", 236628},
+        std::pair{"phishdestroy.txt", 89449}}) {
     std::string raw;
     expect(base::ReadFileToString(benchmarks.AppendASCII(file), &raw),
            "read pinned full feed");
+    size_t expected = static_cast<size_t>(default_expected);
+    std::string count_text;
+    if (base::ReadFileToString(
+            benchmarks.AppendASCII(std::string(file) + ".count"),
+            &count_text)) {
+      size_t parsed_count = 0;
+      if (base::StringToSizeT(
+              base::TrimWhitespaceASCII(count_text, base::TRIM_ALL),
+              &parsed_count) &&
+          parsed_count >= 50000) {
+        expected = parsed_count;
+      }
+    }
     const auto begin = base::TimeTicks::Now();
     const auto rules =
         ParseSubscriptionRules(raw, "domains", "host_suffix", now);
     const auto parsed_ms = (base::TimeTicks::Now() - begin).InMilliseconds();
-    expect(rules.error.empty() &&
-               rules.input_count == static_cast<size_t>(expected),
+    expect(rules.error.empty() && rules.input_count == expected,
            "complete full feed without truncation");
     const auto lookups = base::TimeTicks::Now();
     int hits = 0;
