@@ -599,18 +599,30 @@ void OhosChromeMainRunner::SetVisible(const std::string& component_id,
         jit_disabled, /*allow_compatibility=*/true,
         &base::internal::ProbeOhosJitMemoryPage, &RequestJitCompatibility);
     if (!jit.disabled && (jit.request_attempted || !jit.after.available)) {
-      AURA_LOG_E("AuraShell JIT resume available=%{public}d "
-                 "requested=%{public}d request_errno=%{public}d "
-                 "before_stage=%{public}s protect_errno=%{public}d "
-                 "after_stage=%{public}s map=%{public}d "
-                 "protect=%{public}d discard=%{public}d unmap=%{public}d",
-                 jit.after.available, jit.request_attempted,
-                 jit.request.error,
-                 jit.before.failure_stage ? jit.before.failure_stage : "none",
-                 jit.before.protect_error,
-                 jit.after.failure_stage ? jit.after.failure_stage : "none",
-                 jit.after.map_error, jit.after.protect_error,
-                 jit.after.discard_error, jit.after.unmap_error);
+      if (jit.after.available) {
+        AURA_LOG_I("AuraShell JIT resume available=%{public}d "
+                   "requested=%{public}d request_errno=%{public}d "
+                   "before_stage=%{public}s protect_errno=%{public}d "
+                   "after_stage=%{public}s",
+                   jit.after.available, jit.request_attempted,
+                   jit.request.error,
+                   jit.before.failure_stage ? jit.before.failure_stage : "none",
+                   jit.before.protect_error,
+                   jit.after.failure_stage ? jit.after.failure_stage : "none");
+      } else {
+        AURA_LOG_E("AuraShell JIT resume available=%{public}d "
+                   "requested=%{public}d request_errno=%{public}d "
+                   "before_stage=%{public}s protect_errno=%{public}d "
+                   "after_stage=%{public}s map=%{public}d "
+                   "protect=%{public}d discard=%{public}d unmap=%{public}d",
+                   jit.after.available, jit.request_attempted,
+                   jit.request.error,
+                   jit.before.failure_stage ? jit.before.failure_stage : "none",
+                   jit.before.protect_error,
+                   jit.after.failure_stage ? jit.after.failure_stage : "none",
+                   jit.after.map_error, jit.after.protect_error,
+                   jit.after.discard_error, jit.after.unmap_error);
+      }
     }
   }
   const gfx::AcceleratedWidget widget =

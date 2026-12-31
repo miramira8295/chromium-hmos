@@ -1,0 +1,48 @@
+diff --git a/chrome/browser/ui/views/tabs/tab/alert_indicator_button.cc b/chrome/browser/ui/views/tabs/tab/alert_indicator_button.cc
+index 58ea764..e13a95a 100644
+--- a/chrome/browser/ui/views/tabs/tab/alert_indicator_button.cc
++++ b/chrome/browser/ui/views/tabs/tab/alert_indicator_button.cc
+@@ -10,6 +10,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/metrics/user_metrics.h"
+ #include "base/time/time.h"
++#include "build/build_config.h"
+ #include "cc/paint/skottie_wrapper.h"
+ #include "chrome/browser/actor/resources/grit/actor_browser_resources.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+@@ -236,10 +237,15 @@ void AlertIndicatorButton::TransitionToAlertState(
+     UpdateIconForAlertState(next_state.value());
+   }
+ 
+-  if ((alert_state_ == tabs::TabAlert::kAudioPlaying &&
++  const bool skip_fade_animation =
++#if BUILDFLAG(IS_OHOS)
++      !GetWidget() || !GetWidget()->IsVisible() || !IsDrawn() ||
++#endif
++      (alert_state_ == tabs::TabAlert::kAudioPlaying &&
+        next_state == tabs::TabAlert::kAudioMuting) ||
+       (alert_state_ == tabs::TabAlert::kAudioMuting &&
+-       next_state == tabs::TabAlert::kAudioPlaying)) {
++       next_state == tabs::TabAlert::kAudioPlaying);
++  if (skip_fade_animation) {
+     // Instant user feedback: No fade animation.
+     showing_alert_state_ = next_state;
+     fade_animation_.reset();
+diff --git a/chrome/browser/ui/webui/ntp/new_tab_ui.cc b/chrome/browser/ui/webui/ntp/new_tab_ui.cc
+index 4eb4b4f..dec2560 100644
+--- a/chrome/browser/ui/webui/ntp/new_tab_ui.cc
++++ b/chrome/browser/ui/webui/ntp/new_tab_ui.cc
+@@ -51,8 +51,13 @@ bool NewTabUIConfig::IsWebUIEnabled(content::BrowserContext* browser_context) {
+   // NTPResourceCache::GetNewTabHTML!
+   switch (NTPResourceCache::GetWindowType(profile)) {
+     case NTPResourceCache::NORMAL:
++#if BUILDFLAG(IS_OHOS)
++      DVLOG(1) << "Requested load of chrome://newtab/ for incorrect "
++                  "profile type.";
++#else
+       LOG(ERROR) << "Requested load of chrome://newtab/ for incorrect "
+                     "profile type.";
++#endif
+       // TODO(crbug.com/40244589): Add DumpWithoutCrashing() here.
+       return false;
+     case NTPResourceCache::INCOGNITO:

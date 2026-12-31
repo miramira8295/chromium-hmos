@@ -68,8 +68,11 @@ bool VulkanImplementationOhos::InitializeVulkanInstance(bool using_surface) {
   // Enable colorspace only after enumeration, and request no validation layers.
   const bool initialized =
       vulkan_instance_.InitializeInstance(required_extensions, {});
-  LOG(ERROR) << "OHOS Vulkan: instance "
-               << (initialized ? "initialized" : "failed to initialize");
+  if (initialized) {
+    LOG(INFO) << "OHOS Vulkan: instance initialized";
+  } else {
+    LOG(ERROR) << "OHOS Vulkan: instance failed to initialize";
+  }
   return initialized;
 }
 
