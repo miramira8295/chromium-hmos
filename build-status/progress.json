@@ -1,0 +1,14 @@
+{
+  "status": "ok",
+  "phase": "finished",
+  "steps": 2,
+  "total": 2,
+  "percent": 100.0,
+  "target": "LINK clang_x64/ohos_url_protection_format_tests",
+  "commit": "8c34e5de9238667c6657d5efe880bd922e9d456e",
+  "run_id": "52908747210",
+  "run_attempt": "1",
+  "updated_at": "2026-12-31T05:42:56.742291+00:00",
+  "url": "https://github.com/miramira8295/chromium-hmos/actions/runs/52908747210",
+  "pipeline_status": "success"
+}
