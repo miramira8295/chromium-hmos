@@ -1,5 +1,5 @@
 diff --git a/BUILD.gn b/BUILD.gn
-index a00ce51d43a5c3353fd3cebee6bc9d06a37ab0cc..2d52bae15ed6d112df99956e3432eb589e64ae97 100644
+index d4a3c8f219d6756c213c06bb03967adcdc551e9d..14837b5b0eaa1c520ccc6fe43a9736984120c87a 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
 @@ -84,6 +84,10 @@ if (has_nasm_deps) {
@@ -13,7 +13,7 @@ index a00ce51d43a5c3353fd3cebee6bc9d06a37ab0cc..2d52bae15ed6d112df99956e3432eb58
  config("ffmpeg_dependent_config") {
    include_dirs = [
      platform_config_root,
-@@ -296,6 +300,10 @@ target(link_target_type, "ffmpeg_internal") {
+@@ -306,6 +310,10 @@ target(link_target_type, "ffmpeg_internal") {
    # when for example it tries to link an ARM symbol on X86.
    configs -= [ "//build/config/compiler:default_optimization" ]
    configs += [ "//build/config/compiler:optimize_max" ]
@@ -25,7 +25,7 @@ index a00ce51d43a5c3353fd3cebee6bc9d06a37ab0cc..2d52bae15ed6d112df99956e3432eb58
    if (ffmpeg_use_unsafe_atomics) {
      if (is_posix || is_fuchsia) {
 diff --git a/ffmpeg_generated.gni b/ffmpeg_generated.gni
-index ba2c2b258440a6b9199295e3d3e249df85cfe7b8..a791819985042cfe89252f3c0b78053c3943035e 100644
+index 108f25ed383b8c3ea35438aad1aed7bbc4175d65..c4b2cb473656ee941ca3d0a7103e9b06e68b38c8 100644
 --- a/ffmpeg_generated.gni
 +++ b/ffmpeg_generated.gni
 @@ -16,7 +16,7 @@ ffmpeg_nasm_include_dirs = []

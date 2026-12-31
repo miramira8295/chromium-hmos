@@ -217,11 +217,11 @@ index a2dadad790365808aaad3f67fb0069dda5bf497f..29182482f9f5728994c966656fe3a9af
  #endif
  
 diff --git a/src/dawn/native/Toggles.cpp b/src/dawn/native/Toggles.cpp
-index 740f7a606939af6c01bdc204c705231fd4c737be..d9e9f5eb49619c07d3c549c76c76d2cb869a48a3 100644
+index 50cabec977c7894dae9dfaa0273e9beb8f52844e..0771bf330669080171806a952986ed773a3594ad 100644
 --- a/src/dawn/native/Toggles.cpp
 +++ b/src/dawn/native/Toggles.cpp
-@@ -1039,6 +1039,12 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
-       "https://crbug.com/588864303", ToggleStage::Device}},
+@@ -1050,6 +1050,12 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
+       "https://crbug.com/589368929", ToggleStage::Device}},
  
      // Comment to separate the }} so it is clearer what to copy-paste to add a toggle.
 +    {Toggle::OhosMaleoonPointSplitRenderPassProbe,
@@ -234,12 +234,12 @@ index 740f7a606939af6c01bdc204c705231fd4c737be..d9e9f5eb49619c07d3c549c76c76d2cb
  
  }  // anonymous namespace
 diff --git a/src/dawn/native/Toggles.h b/src/dawn/native/Toggles.h
-index 3760b0dbcfa1ef1c0cab6f678ed4ead9dfe9595c..745ae418a6dda2c325fa3e69d69262c773198615 100644
+index 93cae0b8470079e843b0b2323eb9f0200c81cf4c..cb4296ffc5eebefbd1d3f947d5a802509f729a8d 100644
 --- a/src/dawn/native/Toggles.h
 +++ b/src/dawn/native/Toggles.h
-@@ -246,6 +246,8 @@ enum class Toggle {
-     PolyfillPow,
-     GLLimitStorageBufferKeyLength,
+@@ -248,6 +248,8 @@ enum class Toggle {
+     VulkanForkExplicitLayoutMatrixStructs,
+     VulkanGuardControlFlowConditions,
  
 +    OhosMaleoonPointSplitRenderPassProbe,
 +
@@ -656,7 +656,7 @@ index 2524d1d24194233ead83df76ed7a942d860625e9..ff7941ef46c2abbf10766aefa90408c7
      // Entries can be appended without holding the device mutex.
      MutexProtected<SerialQueue<ExecutionSerial, Ref<DescriptorSetAllocator>>>
 diff --git a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
-index 301c2aa04f073b13223deb37b7748e817b3b82f2..1cf9e487ac62a29436e0393716fcd889587f223b 100644
+index 108d1ec19169e6af29aee31e73b9b1c23ec2d895..169ee3ce6f0da1d599d85ca08708702383c7be13 100644
 --- a/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
 +++ b/src/dawn/native/vulkan/PhysicalDeviceVk.cpp
 @@ -30,6 +30,7 @@
@@ -704,8 +704,8 @@ index 301c2aa04f073b13223deb37b7748e817b3b82f2..1cf9e487ac62a29436e0393716fcd889
      // TODO(crbug.com/dawn/857): tighten this workaround when this issue is fixed in both
      // Vulkan SPEC and drivers.
      deviceToggles->Default(Toggle::UseTemporaryBufferInCompressedTextureToTextureCopy, true);
-@@ -1175,7 +1199,8 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
-         }
+@@ -1186,7 +1210,8 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
+         deviceToggles->Default(Toggle::VulkanGuardControlFlowConditions, true);
      }
  
 -    if (IsAndroidSamsung() || IsAndroidQualcomm() || IsAndroidHuawei()) {
@@ -1219,7 +1219,7 @@ index 1dc32bd44216ce048dc4f2405f774a1c6f5ad522..44ef7d2ea26ba47bdf9bdfdd918abae0
      DAWN_UNREACHABLE();
  #endif  // DAWN_PLATFORM_IS(ANDROID)
 diff --git a/src/dawn/native/vulkan/TextureVk.cpp b/src/dawn/native/vulkan/TextureVk.cpp
-index 26678f33f976c8148d6d44310414e31b4485770b..1d4b8c54e97029a8b3b05d0791cf6d0d3f7a9852 100644
+index fd7f2944f0a31f4e0a219af16f823ce84bf6461d..85713ce120443cf8d64beffa0a491450b92cd887 100644
 --- a/src/dawn/native/vulkan/TextureVk.cpp
 +++ b/src/dawn/native/vulkan/TextureVk.cpp
 @@ -747,6 +747,15 @@ VkImageLayout VulkanImageLayout(const Format& format,
@@ -1255,8 +1255,8 @@ index 26678f33f976c8148d6d44310414e31b4485770b..1d4b8c54e97029a8b3b05d0791cf6d0d
      }
 +#endif
  
-     // We have to manually trigger a transition if the texture hasn't been actually used or if we
-     // need a layout transition.
+     Queue* queue = ToBackend(GetDevice()->GetQueue());
+     bool hasPendingCommands = !GetDevice()->IsLost() && mLastSharedTextureMemoryUsageSerial >
 diff --git a/src/dawn/native/vulkan/UtilsVulkan.cpp b/src/dawn/native/vulkan/UtilsVulkan.cpp
 index a6160a0cb388f6c2a3ff622b80789865220f7576..182d5f34a8cadcf574841c789c14429d595fb5ab 100644
 --- a/src/dawn/native/vulkan/UtilsVulkan.cpp
@@ -1957,7 +1957,7 @@ index 3d37639ee26d3ba852887cca4752a36f00db7bb9..4ecd71edb5614cf9e91984be08db8035
  }
  )";
 diff --git a/src/tint/lang/spirv/writer/raise/raise.cc b/src/tint/lang/spirv/writer/raise/raise.cc
-index f70e650897b895b6f16c18aabba89987d6979308..8ac73555af10e0689f8aa35f11c2a1ced8d270d8 100644
+index 6a27f8cf4f983e4fbd9d0be157e1cf5cebd72b89..ec546cf0368f0314fd0351e4947c7802c2d2a338 100644
 --- a/src/tint/lang/spirv/writer/raise/raise.cc
 +++ b/src/tint/lang/spirv/writer/raise/raise.cc
 @@ -27,7 +27,11 @@
@@ -1983,7 +1983,7 @@ index f70e650897b895b6f16c18aabba89987d6979308..8ac73555af10e0689f8aa35f11c2a1ce
  #include "src/tint/lang/spirv/writer/common/option_helpers.h"
  #include "src/tint/lang/spirv/writer/raise/builtin_polyfill.h"
  #include "src/tint/lang/spirv/writer/raise/case_switch_to_if_else.h"
-@@ -75,6 +83,108 @@
+@@ -76,6 +84,108 @@
  
  namespace tint::spirv::writer {
  
@@ -2092,7 +2092,7 @@ index f70e650897b895b6f16c18aabba89987d6979308..8ac73555af10e0689f8aa35f11c2a1ce
  Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
      TINT_CHECK_RESULT(core::ir::transform::SingleEntryPoint(module, options.entry_point_name));
  
-@@ -174,10 +284,22 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
+@@ -191,10 +301,22 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
      // flattened.
      TINT_CHECK_RESULT(core::ir::transform::MultiplanarExternalTexture(module, multiplanar_map));
  
@@ -2116,7 +2116,7 @@ index f70e650897b895b6f16c18aabba89987d6979308..8ac73555af10e0689f8aa35f11c2a1ce
          TINT_CHECK_RESULT(raise::KeepBindingArrayAsPointer(module));
      }
  
-@@ -323,6 +445,10 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
+@@ -345,6 +467,10 @@ Result<SuccessType> Raise(core::ir::Module& module, const Options& options) {
  
      TINT_CHECK_RESULT(raise::VarForDynamicIndex(module));
  

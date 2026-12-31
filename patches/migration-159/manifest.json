@@ -1,20 +1,20 @@
 {
   "source_adapter": "5fe510c40c44c3ffa2f2021450573eb3dbf6ee93",
   "source_chromium": "158.0.8127.107",
-  "target_chromium": "159.0.8154.102",
-  "target_revision": "ae6123d9913418135bb46a44cb8ceaea1f626601",
+  "target_chromium": "159.0.8154.112",
+  "target_revision": "320e043c27115e490236803d38a3bac84239eff5",
   "repositories": [
     {
       "path": ".",
       "patch": "chromium.patch",
-      "source_base": "ae6123d9913418135bb46a44cb8ceaea1f626601",
-      "sha256": "fae979eef2b8b9b80f89051d0886308153090a762ca69b8cc528615823790db5",
-      "bytes": 1894660
+      "source_base": "320e043c27115e490236803d38a3bac84239eff5",
+      "sha256": "d5bff60ac00c58981fcce8f36c115ca22b39f8409b45b82ce220427187b4418b",
+      "bytes": 1894653
     },
     {
       "path": "v8",
       "patch": "v8.patch",
-      "source_base": "1b85fe9f0245de21031daaaf386d20525c50a84d",
+      "source_base": "ac27cdef9f6b34eb0df0842974001cc4fcca4dbc",
       "sha256": "e5270379983f377194abf4234467c158d1efa2d107ed19f4a15d4f2a535773b8",
       "bytes": 15097
     },
@@ -28,15 +28,15 @@
     {
       "path": "third_party/dawn",
       "patch": "third_party_dawn.patch",
-      "source_base": "f06e27eee95fe671cbf46a8de7aa0c09c9de78ca",
-      "sha256": "1431752b47849c93d2548be10698bbea1d85b91e1f73048baba7d34e0f5e5123",
-      "bytes": 103197
+      "source_base": "0538bada48babf48af3401c0a34706536fd46a3d",
+      "sha256": "999b992c8968fcc0a2843fdc6db29c220171be618b2671d098546bb9ef4e286c",
+      "bytes": 103314
     },
     {
       "path": "third_party/ffmpeg",
       "patch": "third_party_ffmpeg.patch",
-      "source_base": "50888952b9399d6f95316f19916d1a8ba31765d5",
-      "sha256": "ffd988cdfca5a12cb1006ec89a98c59fe3ffaa83af295de1af1791d45e17fd0b",
+      "source_base": "69fcec9338cdd9f1c48ee80851c2edbb337328b7",
+      "sha256": "281a06a8e78a8efeb531ac2ff8c15c92e1ab65280aefc1447ce9f6046907dc81",
       "bytes": 5056
     },
     {
@@ -56,7 +56,7 @@
     {
       "path": "third_party/skia",
       "patch": "third_party_skia.patch",
-      "source_base": "8dd5129a33854d117f550aa9e2fb495a6d4b209c",
+      "source_base": "9512aca3e71f1f5b9d8148e3936b43e7213d3c91",
       "sha256": "5d2856fa5c9974b68f6591541681b57ac1d41a65aef54d112c13ced3e8a46692",
       "bytes": 17855
     },

@@ -2412,10 +2412,10 @@ index f51333e43c61f03c9b3fd270e71c691865e5e955..54a1e385244fa06f11d00458d4596ed9
  
    PlatformThreadId tid_;
 diff --git a/base/threading/platform_thread_posix.cc b/base/threading/platform_thread_posix.cc
-index a4248a906e19b59c171a9166859499dfe242fd86..b21f85f55d199f87b83568aa5bb9f0482550f77f 100644
+index d6655846a0473680f1a0aef662f81e0d1d7d7f8e..821fc94b6fd92a730d8d3ff317979fb6eff03fd4 100644
 --- a/base/threading/platform_thread_posix.cc
 +++ b/base/threading/platform_thread_posix.cc
-@@ -255,7 +255,7 @@ PlatformThreadId PlatformThreadBase::CurrentId() {
+@@ -268,7 +268,7 @@ PlatformThreadId PlatformThreadBase::CurrentId() {
  #endif
    }
    return PlatformThreadId(g_thread_id);
@@ -3090,7 +3090,7 @@ index 6560ac50c90f8ed2eb57af01d2cd743fc5900187..748f7791ecee1e02e78a68cfe9d67339
  </translationbundle>
 \ No newline at end of file
 diff --git a/chrome/app/resources/generated_resources_zh-TW.xtb b/chrome/app/resources/generated_resources_zh-TW.xtb
-index 0ae2a80c3ac38671ebf833da1caeb55237cc96a3..1074d3114b63bb865153d891a39e7026c3395fcd 100644
+index 6bf82703922b68a6cf88891aabbd13ed20d512bd..32cd72b13e6ba18cda2f33ccdfc681b25e1dbaa0 100644
 --- a/chrome/app/resources/generated_resources_zh-TW.xtb
 +++ b/chrome/app/resources/generated_resources_zh-TW.xtb
 @@ -9584,4 +9584,5 @@
@@ -4979,7 +4979,7 @@ index 084c1427a65384a4cf8bb55c52a816cdaa9e9750..fb6458447d73b306534b31fd9e3f05bd
    }
  
 diff --git a/chrome/browser/download/BUILD.gn b/chrome/browser/download/BUILD.gn
-index e53bae850645e3a7960eebbbf744badedb1154db..eaf55b5a7de8e0363b8aae2d9f781e646b4dd815 100644
+index 8f8529646299f04d518e5742a41713a502e1165e..6c35410736cfb63147c081c779d04458ca41fb82 100644
 --- a/chrome/browser/download/BUILD.gn
 +++ b/chrome/browser/download/BUILD.gn
 @@ -386,11 +386,12 @@ source_set("impl") {
@@ -5049,7 +5049,7 @@ index e1ad7a503c462090d2fe8588b6ec4994adbf9254..ab1abc9a156804f3eee8cf29d30ebf3c
    // bubble and the toolbar icon.
    return DownloadCoreServiceFactory::GetForBrowserContext(
 diff --git a/chrome/browser/download/chrome_download_manager_delegate.cc b/chrome/browser/download/chrome_download_manager_delegate.cc
-index c3785cf658042f9d4d08dc26e449553b853545e0..b65a8d8b534ff21c138eff59655f8bcfdd452e02 100644
+index d652fd1930d9f7401a068f6177829ede61fdd3c6..947abc5453a0d784a8a5796d563cab3d8d5903dd 100644
 --- a/chrome/browser/download/chrome_download_manager_delegate.cc
 +++ b/chrome/browser/download/chrome_download_manager_delegate.cc
 @@ -36,6 +36,9 @@
@@ -5062,7 +5062,7 @@ index c3785cf658042f9d4d08dc26e449553b853545e0..b65a8d8b534ff21c138eff59655f8bcf
  #include "chrome/browser/download/download_dialog_types.h"
  #include "chrome/browser/download/download_file_picker.h"
  #include "chrome/browser/download/download_history.h"
-@@ -1205,6 +1208,18 @@ bool ChromeDownloadManagerDelegate::ShouldOpenDownload(
+@@ -1206,6 +1209,18 @@ bool ChromeDownloadManagerDelegate::ShouldOpenDownload(
      DownloadItem* item,
      content::DownloadOpenDelayedCallback callback) {
  #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
@@ -9521,7 +9521,7 @@ index ce0f03d8c6a17f5deff92cddf07d20784a37f9fd..79069006fefd827e36a51f1a3b4f28eb
  }
  
 diff --git a/chrome/browser/ui/commerce/BUILD.gn b/chrome/browser/ui/commerce/BUILD.gn
-index 0b8c65007c06e46881c75e3760bcee5c8e11d4dd..64e4a00627d5a575de9031026302d45a7408fc57 100644
+index 0f1e6a75b0dc60b5945590031ef138a7de2f8525..6986d3ee9f6ef860fabbd6d8998ec941dbd3502c 100644
 --- a/chrome/browser/ui/commerce/BUILD.gn
 +++ b/chrome/browser/ui/commerce/BUILD.gn
 @@ -2,7 +2,7 @@
@@ -9561,7 +9561,7 @@ index dcfe5f85f2b6586b4be8e3a14a3b99fdd9933937..c8a055b6c743abb6614f4f1b13d5e777
  #else
    // The system-level location permission is not supported on Linux.
 diff --git a/chrome/browser/ui/contextual_search/BUILD.gn b/chrome/browser/ui/contextual_search/BUILD.gn
-index 2f698e17610f476f54c9ed8dd6a59f4d478bc485..b0e110e6cce2364162b3eb76f3f344c15534c798 100644
+index 36bdb1ab1af1b710971c2031619c76113abf745b..1b82eceec7da61944b646afdb68e0c16d0e05c7c 100644
 --- a/chrome/browser/ui/contextual_search/BUILD.gn
 +++ b/chrome/browser/ui/contextual_search/BUILD.gn
 @@ -4,7 +4,7 @@
@@ -10158,7 +10158,7 @@ index c79d5257126d27c4d07999652c7b222dce19a577..4e7351c8950514f078740ad6db3c6765
  // NavigateParams object.
  content::NavigationController::LoadURLParams LoadURLParamsFromNavigateParams(
 diff --git a/chrome/browser/ui/omnibox/BUILD.gn b/chrome/browser/ui/omnibox/BUILD.gn
-index 5ef6b73b4f83ebf13b63d6cd963c307fa359e877..f9e084b144d371b0f874ff1213e724386160f63c 100644
+index b8401f810bdb55f394e340023456273dfc5b3dca..30c43d186a3a1ea7e79fe5f16d8b414f593d9f1a 100644
 --- a/chrome/browser/ui/omnibox/BUILD.gn
 +++ b/chrome/browser/ui/omnibox/BUILD.gn
 @@ -5,7 +5,7 @@
@@ -11255,7 +11255,7 @@ index 420af86a443db39e1b80cb8b138e37f278032a73..47001ec5827cb749e9365820a9a4a570
  source_set("animations") {
    sources = [
 diff --git a/chrome/browser/ui/views/app_menu/BUILD.gn b/chrome/browser/ui/views/app_menu/BUILD.gn
-index fddadf8c1a60f15cbb29d9fef831aeb030de9811..b84071d7a5b9703eac98e7e976e17a515a301308 100644
+index 8fd54e71a91cf93b2f3c60da15388f2c51588d66..51f6b9bdb91758d73b86624323d2eb7af74490cc 100644
 --- a/chrome/browser/ui/views/app_menu/BUILD.gn
 +++ b/chrome/browser/ui/views/app_menu/BUILD.gn
 @@ -2,7 +2,7 @@
@@ -12061,7 +12061,7 @@ index 7752581d8c64779278829b5a263d9c5cee5ee914..da787b5626807d72793a6a0ade877686
    return CreateBrowserFrameViewLinux(widget, browser_view);
  #endif
 diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
-index 0dabb7764594611945a317120e64a8cfa50f2751..797a46b9b8297eb5d6777445fe58d239de86dd89 100644
+index bac0151e6196b9606e0fd5ddd58e67f81aea6662..7b6da8f9b8c51cbaadda7ea17f1373dea4a6328e 100644
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
 @@ -38,6 +38,9 @@
@@ -12156,7 +12156,7 @@ index 0dabb7764594611945a317120e64a8cfa50f2751..797a46b9b8297eb5d6777445fe58d239
  }
  
  bool BrowserView::IsVerticalTabStripCollapsed() const {
-@@ -2427,6 +2489,11 @@ void BrowserView::SetFocusToLocationBar(bool is_user_initiated) {
+@@ -2433,6 +2495,11 @@ void BrowserView::SetFocusToLocationBar(bool is_user_initiated) {
    if (!IsActive()) {
      return;
    }
@@ -12168,7 +12168,7 @@ index 0dabb7764594611945a317120e64a8cfa50f2751..797a46b9b8297eb5d6777445fe58d239
  #endif
    if (!IsLocationBarVisible()) {
      return;
-@@ -3134,6 +3201,11 @@ void BrowserView::DisableTabStripEditingForTesting() {
+@@ -3140,6 +3207,11 @@ void BrowserView::DisableTabStripEditingForTesting() {
  }
  
  bool BrowserView::IsToolbarVisible() const {
@@ -12180,7 +12180,7 @@ index 0dabb7764594611945a317120e64a8cfa50f2751..797a46b9b8297eb5d6777445fe58d239
  #if BUILDFLAG(IS_MAC)
    // Immersive full screen makes it possible to display the toolbar when
    // kShowFullscreenToolbar is not set.
-@@ -3161,6 +3233,11 @@ bool BrowserView::IsToolbarShowing() const {
+@@ -3167,6 +3239,11 @@ bool BrowserView::IsToolbarShowing() const {
  }
  
  bool BrowserView::IsLocationBarVisible() const {
@@ -12192,7 +12192,7 @@ index 0dabb7764594611945a317120e64a8cfa50f2751..797a46b9b8297eb5d6777445fe58d239
    return WindowFeatureController::From(browser_)->SupportsWindowFeature(
               WindowFeatureController::WindowFeature::kFeatureLocationBar) &&
           GetLocationBar()->IsVisible();
-@@ -4411,7 +4488,7 @@ void BrowserView::ShowSplitView(bool focus_active_view) {
+@@ -4417,7 +4494,7 @@ void BrowserView::ShowSplitView(bool focus_active_view) {
  
    std::vector<tabs::TabInterface*> split_tabs = split_data->ListTabs();
  
@@ -12201,7 +12201,7 @@ index 0dabb7764594611945a317120e64a8cfa50f2751..797a46b9b8297eb5d6777445fe58d239
      multi_contents_view_->SetWebContentsAtIndex(tab->GetContents(), i++);
    }
    const int first_split_tab_index =
-@@ -5279,6 +5356,9 @@ void BrowserView::AddedToWidget() {
+@@ -5285,6 +5362,9 @@ void BrowserView::AddedToWidget() {
            views::features::kSkipRedundantSetNativeThemeUpdate)) {
      FrameColorsChanged();
    }
@@ -12211,7 +12211,7 @@ index 0dabb7764594611945a317120e64a8cfa50f2751..797a46b9b8297eb5d6777445fe58d239
  }
  
  void BrowserView::RemovedFromWidget() {
-@@ -5369,6 +5449,16 @@ bool BrowserView::AcceleratorPressed(const ui::Accelerator& accelerator) {
+@@ -5375,6 +5455,16 @@ bool BrowserView::AcceleratorPressed(const ui::Accelerator& accelerator) {
  
    UpdateAcceleratorMetrics(accelerator, command_id);
  
@@ -12228,7 +12228,7 @@ index 0dabb7764594611945a317120e64a8cfa50f2751..797a46b9b8297eb5d6777445fe58d239
    if (command_id == IDC_CLEAR_BROWSING_DATA) {
      views::ElementTrackerViews::GetInstance()->NotifyCustomEvent(
          browsing_data_important_sites_util::
-@@ -5449,10 +5539,20 @@ BrowserViewLayout* BrowserView::GetBrowserViewLayout() const {
+@@ -5455,10 +5545,20 @@ BrowserViewLayout* BrowserView::GetBrowserViewLayout() const {
  }
  
  bool BrowserView::MaybeShowBookmarkBar(WebContents* contents) {
@@ -16752,7 +16752,7 @@ index 45e89c83ee07196552e084ac95422545dce46576..c4b41d6a6b0030cef491ce54c4568a8a
  };
  
 diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
-index 307358f3adda69e6f853f41835618addaf9742c0..69c0956d5d1bf4e446fe91a44c864f1a56a951fe 100644
+index e9a33edc7fba6faafd065fe02ff93a7f7f00cbd7..1c4c6a27c9901b069db73c4add299182c031048a 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
 @@ -1338,7 +1338,6 @@ if (!is_android) {
@@ -19375,7 +19375,7 @@ index 0c26172d8a43472387c40719a72f9b53bc48dda6..bd0d8501540d299a17fd8c1f80ad953f
    // Fall back to |MutableProfileOAuth2TokenServiceDelegate| on all platforms
    // other than Android, iOS, and Chrome OS (Ash).
 diff --git a/components/signin/public/base/signin_switches.cc b/components/signin/public/base/signin_switches.cc
-index b53015963cf7b66d2348a0482fa7bbb71d78c494..c63f86a4e1bb26ffeb9777a3e05787428220a02f 100644
+index 8344674a91961e7e8ebd457542034e52144e385a..ecdffb83b9a4da1553de0a4f720a9df42524fba6 100644
 --- a/components/signin/public/base/signin_switches.cc
 +++ b/components/signin/public/base/signin_switches.cc
 @@ -39,8 +39,8 @@ const char kForceFreDefaultBrowserStep[] = "force-fre-default-browser-step";
@@ -19550,7 +19550,7 @@ index b53015963cf7b66d2348a0482fa7bbb71d78c494..c63f86a4e1bb26ffeb9777a3e0578742
  BASE_FEATURE(kFirstRunDesktopRevampSurvey, base::FEATURE_DISABLED_BY_DEFAULT);
  #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
  
-@@ -844,7 +857,8 @@ BASE_FEATURE(kOpenSystemAccountSettingsDirectly,
+@@ -852,7 +865,8 @@ BASE_FEATURE(kOpenSystemAccountSettingsDirectly,
               base::FEATURE_ENABLED_BY_DEFAULT);
  #endif  // BUILDFLAG(IS_ANDROID)
  
@@ -19560,7 +19560,7 @@ index b53015963cf7b66d2348a0482fa7bbb71d78c494..c63f86a4e1bb26ffeb9777a3e0578742
  BASE_FEATURE(kPreFirstRunDesktopRefresh, base::FEATURE_DISABLED_BY_DEFAULT);
  bool IsPreFirstRunDesktopRefreshEnabled() {
    return base::FeatureList::IsEnabled(kFirstRunDesktopRefresh) &&
-@@ -854,17 +868,20 @@ bool IsPreFirstRunDesktopRefreshEnabled() {
+@@ -862,17 +876,20 @@ bool IsPreFirstRunDesktopRefreshEnabled() {
  }
  #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
  
@@ -19584,7 +19584,7 @@ index b53015963cf7b66d2348a0482fa7bbb71d78c494..c63f86a4e1bb26ffeb9777a3e0578742
  BASE_FEATURE(kProfileCreationDeclineSigninCTAExperiment,
               base::FEATURE_ENABLED_BY_DEFAULT);
  #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
-@@ -919,9 +936,10 @@ BASE_FEATURE(kSigninInterceptGraphicUpdate, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -927,9 +944,10 @@ BASE_FEATURE(kSigninInterceptGraphicUpdate, base::FEATURE_DISABLED_BY_DEFAULT);
  BASE_FEATURE(kSigninLevelUpButton, base::FEATURE_ENABLED_BY_DEFAULT);
  #endif  // BUILDFLAG(IS_ANDROID)
  
@@ -19597,7 +19597,7 @@ index b53015963cf7b66d2348a0482fa7bbb71d78c494..c63f86a4e1bb26ffeb9777a3e0578742
  
  BASE_FEATURE(kSigninWindows10DepreciationStateBypassForTesting,
               base::FEATURE_DISABLED_BY_DEFAULT);
-@@ -986,10 +1004,11 @@ BASE_FEATURE(kStableDeviceId, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -994,10 +1012,11 @@ BASE_FEATURE(kStableDeviceId, base::FEATURE_DISABLED_BY_DEFAULT);
  BASE_FEATURE(kSupportAddSessionEmailPrefill, base::FEATURE_ENABLED_BY_DEFAULT);
  #endif
  
@@ -24083,7 +24083,7 @@ index 2ebca75bda957fd7ea2134adbc8a5466ccc8fd55..b625ebaffd87624a50d908e4ef5eb865
    // from Win API. In some cases, we get a long tail of inertial events for a
    // couple of seconds. The overscroll animation feels like stuck in these
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 969623754cdf9df867c6d5ee40bce4d7124bc1a1..5aa05b1668096c16d19a87c0c603e951250516c8 100644
+index 71d681df0897272027b3e152dff023b0f1f3b308..f4aee47eeb5ddb3401acc5910d0899fe1875c830 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
 @@ -4,6 +4,13 @@
@@ -24100,7 +24100,7 @@ index 969623754cdf9df867c6d5ee40bce4d7124bc1a1..5aa05b1668096c16d19a87c0c603e951
  #include <algorithm>
  #include <cstdint>
  #include <limits>
-@@ -10390,6 +10397,21 @@ void RenderFrameHostImpl::BubbleLogicalScrollInParentFrame(
+@@ -10396,6 +10403,21 @@ void RenderFrameHostImpl::BubbleLogicalScrollInParentFrame(
    }
  }
  
@@ -24122,7 +24122,7 @@ index 969623754cdf9df867c6d5ee40bce4d7124bc1a1..5aa05b1668096c16d19a87c0c603e951
  void RenderFrameHostImpl::ShowPopupMenu(
      mojo::PendingRemote<blink::mojom::PopupMenuClient> popup_client,
      const gfx::Rect& bounds,
-@@ -10445,6 +10467,19 @@ void RenderFrameHostImpl::ShowPopupMenu(
+@@ -10451,6 +10473,19 @@ void RenderFrameHostImpl::ShowPopupMenu(
    view->ShowPopupMenu(this, std::move(popup_client), transformed_bounds,
                        font_size, selected_item, std::move(menu_items),
                        right_aligned, allow_multiple_selection);
@@ -24142,7 +24142,7 @@ index 969623754cdf9df867c6d5ee40bce4d7124bc1a1..5aa05b1668096c16d19a87c0c603e951
  #endif
  }
  
-@@ -16676,6 +16711,16 @@ bool RenderFrameHostImpl::ValidateURLAndOrigin(
+@@ -16697,6 +16732,16 @@ bool RenderFrameHostImpl::ValidateURLAndOrigin(
        // The origin and URL are safe to commit.
        break;
      case CanCommitStatus::CANNOT_COMMIT_URL:
@@ -24159,7 +24159,7 @@ index 969623754cdf9df867c6d5ee40bce4d7124bc1a1..5aa05b1668096c16d19a87c0c603e951
        DLOG(ERROR) << "CANNOT_COMMIT_URL url '" << url << "'"
                    << " origin '" << origin << "'"
                    << " lock '" << process->GetProcessLock().ToString() << "'";
-@@ -16688,6 +16733,14 @@ bool RenderFrameHostImpl::ValidateURLAndOrigin(
+@@ -16709,6 +16754,14 @@ bool RenderFrameHostImpl::ValidateURLAndOrigin(
                                        bad_message::RFH_CAN_COMMIT_URL_BLOCKED);
        return false;
      case CanCommitStatus::CANNOT_COMMIT_ORIGIN:
@@ -27446,7 +27446,7 @@ index c26af3af07d07b75a98a7495d24678b565156d84..fc6527de72d03a7fc1e0dfe12ebf3c5f
        "$root_out_dir/content_shell.pak",
        "data/",
 diff --git a/content/utility/utility_main.cc b/content/utility/utility_main.cc
-index fc974f87ae99a82eb4ffb12c81032406c80b2212..e421512681de926884e577341c32b39554a95717 100644
+index 7439e6276cc3f2343e17702026ac98611b9c9efd..ef7456e31ce6804b4a55a4a5259f3a9576ce9ead 100644
 --- a/content/utility/utility_main.cc
 +++ b/content/utility/utility_main.cc
 @@ -240,6 +240,13 @@ void SetUtilityThreadName(const std::string& utility_sub_type) {
@@ -27474,7 +27474,7 @@ index fc974f87ae99a82eb4ffb12c81032406c80b2212..e421512681de926884e577341c32b395
    SetUtilityThreadName(utility_sub_type);
  
    // Some utility services (e.g. data_decoder, print_compositor,
-@@ -517,13 +528,25 @@ int UtilityMain(MainFunctionParams parameters) {
+@@ -520,13 +531,25 @@ int UtilityMain(MainFunctionParams parameters) {
            webrtc::features::kWebRTCBoostMediaIOThreads)) {
      io_thread_type = base::ThreadType::kPresentation;
    }
@@ -27500,7 +27500,7 @@ index fc974f87ae99a82eb4ffb12c81032406c80b2212..e421512681de926884e577341c32b395
    // Both utility process and service utility process would come
    // here, but the later is launched without connection to service manager, so
    // there has no base::PowerMonitor be created(See ChildThreadImpl::Init()).
-@@ -544,6 +567,10 @@ int UtilityMain(MainFunctionParams parameters) {
+@@ -547,6 +570,10 @@ int UtilityMain(MainFunctionParams parameters) {
    base::allocator::PartitionAllocSupport::Get()->ReconfigureAfterTaskRunnerInit(
        switches::kUtilityProcess);
  
@@ -29011,7 +29011,7 @@ index 3a7acfd23324775983a778abb9be058001e97e53..83b4f13ca69e6ef76c9cbc4028719615
      return static_cast<CompoundImageBacking*>(backing());
    }
 diff --git a/gpu/command_buffer/service/shared_image/dawn_ozone_image_representation.cc b/gpu/command_buffer/service/shared_image/dawn_ozone_image_representation.cc
-index b1cf8912af9e09c8ead578bbf81652fa390d1121..0d6abfec7cd664695a2c2531e309885a7c173a34 100644
+index 003d878b0db599e9d42c596ce0079bcff5d6a745..127ab4b01a61a0d561c2773cba886d5a97b1ae47 100644
 --- a/gpu/command_buffer/service/shared_image/dawn_ozone_image_representation.cc
 +++ b/gpu/command_buffer/service/shared_image/dawn_ozone_image_representation.cc
 @@ -5,14 +5,29 @@
@@ -29193,7 +29193,7 @@ index b1cf8912af9e09c8ead578bbf81652fa390d1121..0d6abfec7cd664695a2c2531e309885a
    return texture_;
  }
  
-@@ -223,6 +314,47 @@ void DawnOzoneImageRepresentation::EndAccess() {
+@@ -220,6 +311,47 @@ void DawnOzoneImageRepresentation::EndAccess() {
    // signaled after the WGPUTexture's last use, or it should re-export
    // the begin fences if the WGPUTexture was unused.
    gfx::GpuFenceHandle fence;
@@ -29241,7 +29241,7 @@ index b1cf8912af9e09c8ead578bbf81652fa390d1121..0d6abfec7cd664695a2c2531e309885a
    if (end_access_desc.fenceCount) {
      wgpu::SharedFenceExportInfo export_info;
      wgpu::SharedFenceSyncFDExportInfo sync_fd_export_info;
-@@ -246,6 +378,7 @@ void DawnOzoneImageRepresentation::EndAccess() {
+@@ -243,6 +375,7 @@ void DawnOzoneImageRepresentation::EndAccess() {
  
    ozone_backing()->EndAccess(
        is_readonly_, OzoneImageBacking::AccessStream::kWebGPU, std::move(fence));
@@ -32282,12 +32282,12 @@ index 2854acc63625a941aa4975acd148864c89684bd8..d322f6923bf7aa4dbe295c28d7e245a3
      kOsAny
    };
 diff --git a/gpu/config/gpu_driver_bug_list.json b/gpu/config/gpu_driver_bug_list.json
-index b3b09f1a13ccb84967379f068482de537b400478..f7434ae984cae0fb7c208564f0064ddcf0c8c40e 100644
+index 4f6d3f295f24627586b4abaf90a0bb2d99fa89c3..3a05f78092377ddb20a5fbc4a0304617fc635322 100644
 --- a/gpu/config/gpu_driver_bug_list.json
 +++ b/gpu/config/gpu_driver_bug_list.json
-@@ -3585,6 +3585,1115 @@
+@@ -3601,6 +3601,1115 @@
        "features": [
-         "d3d12_persistent_upload_buffer_map"
+         "dont_use_d3d11_initial_data"
        ]
 +    },
 +    {
@@ -36370,7 +36370,7 @@ index 5a36a90a6c4e7d8fd54bd8a344b123a0eb273b6a..2451aa6abb3c709bf9c746956fddb613
      sources += [
        "socket/unix_domain_client_socket_posix.cc",
 diff --git a/net/base/features.cc b/net/base/features.cc
-index 8a0219c4356981ae1e43fd4b4bcba97c21aa7cab..22b1d11567007f6964562f1a24916d6109fd48e8 100644
+index e3e7fba8cebeecabb89c656b9c1d05ceb7b13ec8..07faa2b94a4a85339b7ce906f2c37447cac79c62 100644
 --- a/net/base/features.cc
 +++ b/net/base/features.cc
 @@ -40,7 +40,7 @@ BASE_FEATURE(kDeriveConnectionTypeFromCapabilities,
@@ -40839,7 +40839,7 @@ index 26681d0fbc07f60ea3253d724037b9b281793b20..0637742a4b56c1b78e8ea89bdff28d7d
    return "MacIntel";
  #elif BUILDFLAG(IS_WIN)
 diff --git a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
-index 09c4ad490c092d8e2043ab25d40f5da23c1f9f18..751aa1824472897c942f444f9f89fcb51523de28 100644
+index 31dc363472aa14c61ba3a116c1b96b414fdf1fc1..d38f12e76479e72f357057edf21015f92bc1c869 100644
 --- a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
 +++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
 @@ -587,6 +587,14 @@ CanvasRenderingContext* HTMLCanvasElement::GetCanvasRenderingContextInternal(
@@ -41030,7 +41030,7 @@ index 4a74c97052f507e4f36e1e511ea071acc68eb10d..809009269f19d9f5b27642010aa2669b
        static_cast<CompositedScrollingPreference>(
            full_context_.composited_scrolling_preference);
 diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
-index 95fa446219588ce7f39e0e14e85007d566c09362..ff14afe6ffc9c537ba3adbc8775a544794539458 100644
+index aa563c4ad3d7afb7f1fd6538967626547199f67a..f92a2e20cc04a269b2d8919548f28267e786b558 100644
 --- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
 +++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
 @@ -445,7 +445,7 @@ void BaseRenderingContext2D::CreateSharedImageProvider(
@@ -41094,7 +41094,7 @@ index 850349c70e76399db13517346ffe4ac589e00c90..04cdbc87671a533eff912c8a523b7783
    void InitializeForRecording(cc::PaintCanvas* canvas) const override;
    void RecordingCleared() override;
 diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc
-index 08ca839c3d2b593c865ad23b1452da64669f2fe1..c736a5acfb8a44b642fa22a3814b0bd59fd35267 100644
+index 8b40a493d3aed5a98243f837c0c4878d09767e4b..baabf9adc688b129cc35dbb2feebfa614f1ca5fa 100644
 --- a/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc
 +++ b/third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.cc
 @@ -989,6 +989,24 @@ void CanvasRenderingContext2D::UpdateElementAccessibility(const Path& path,
@@ -41204,10 +41204,10 @@ index 3608837758b40f02b78631c3d709a2b7561cea7e..e017cd9fa06ad606d039db7cd45e1f84
    // TODO(crbug.com/556858610, crbug.com/556857897): Other desktop platforms
    // dynamically check whether PDF viewing is handled by an extension or
 diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-index 44aa417551fd45617f3e6edbea354b63de371a50..3ea61c86efccc6bb457125370bd05d32b6d51abe 100644
+index afc98792b62968f98c3a5eb5349fae4672f46c44..cfac00b8372fde3922ea0b377334e84bc8fb2dfb 100644
 --- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 +++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
-@@ -6583,7 +6583,18 @@ void WebGLRenderingContextBase::TexImageHelperCanvasRenderingContextHost(
+@@ -6571,7 +6571,18 @@ void WebGLRenderingContextBase::TexImageHelperCanvasRenderingContextHost(
        DynamicTo<StaticBitmapImage>(image.get());
    DCHECK(static_bitmap_image);
  
@@ -41922,7 +41922,7 @@ index dc43c94c92555ee6dc3f81c300dc41f8aa363fc5..4fee37ce7cbc5abdf11b46a3e038c811
    if (current_swap_buffer_ && current_swap_buffer_->mailbox_texture) {
      current_swap_buffer_->mailbox_texture->SetNeedsPresent(false);
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-index 786e4f95af70be5147cdf792b802d28f30200f88..5cd3806ed7a0ad70abf6f1a7ff03cd17bd7cd08c 100644
+index 1ecb4016cb92ed1f9a25f2783f173940efd6b561..d987d8b212acdc041dd41942a014344b90f8f5b3 100644
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 @@ -37,7 +37,7 @@
@@ -41934,7 +41934,7 @@ index 786e4f95af70be5147cdf792b802d28f30200f88..5cd3806ed7a0ad70abf6f1a7ff03cd17
      },
  
      // "implied_by" or "depends_on" specifies relationship to other features:
-@@ -7691,6 +7691,7 @@
+@@ -7718,6 +7718,7 @@
          "iOS": "stable",
          "Mac": "stable",
          "Win": "stable",
